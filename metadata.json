@@ -1,0 +1,6 @@
+{
+  "name": "The Meridian Dispatch",
+  "description": "Independent global news platform featuring trending investigations, breaking dispatches, and in-depth reporting across world affairs, technology, business, and culture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
