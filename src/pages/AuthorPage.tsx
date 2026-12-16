@@ -3,6 +3,7 @@ import { UserCheck } from 'lucide-react';
 import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard } from '../components/ArticleCard.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { getCanonicalOrigin } from '../lib/seo.ts';
 import { getAuthorArticles } from '../lib/newsStore.ts';
 import { Link } from '../lib/router.tsx';
 import type { Article, BootstrapData } from '../types/news.ts';
@@ -54,7 +55,7 @@ export function AuthorPage({
   }, [slug, page]);
 
   const siteName = bootstrap?.settings?.siteName || 'Trend Khabar';
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const origin = getCanonicalOrigin();
   const canonicalPath = `/author/${slug}`;
   const canonicalUrl = `${origin}${canonicalPath}`;
   const displayAuthor = authorName || slug.replace(/-/g, ' ');
@@ -63,9 +64,10 @@ export function AuthorPage({
     return (
       <div className="max-w-[1400px] mx-auto px-4 py-24 text-center">
         <SeoHead
-          title={`Author Not Found — ${siteName}`}
-          description={`Journalist archive on ${siteName}.`}
+          title={`Author Archive Not Found — ${siteName}`}
+          description={`No published articles were found for this author archive on ${siteName}.`}
           canonicalPath={canonicalPath}
+          noIndex
           siteName={siteName}
           twitterSite={bootstrap?.settings?.twitterHandle}
         />
@@ -114,8 +116,8 @@ export function AuthorPage({
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] pb-20">
       <SeoHead
-        title={`${displayAuthor} — Journalist Archive — ${siteName}`}
-        description={`Read published articles and investigative reporting by ${displayAuthor} at ${siteName}.`}
+        title={`Articles by ${displayAuthor} — ${siteName}`}
+        description={`Published articles attributed to ${displayAuthor} at ${siteName}.`}
         canonicalPath={canonicalPath}
         image={items[0]?.featuredImage}
         siteName={siteName}
@@ -129,13 +131,13 @@ export function AuthorPage({
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-white text-xs font-bold uppercase tracking-wider mb-3 backdrop-blur-md border border-white/15">
               <UserCheck className="w-3.5 h-3.5 text-[#FF9138]" />
-              <span>Newsroom Correspondent</span>
+              <span>Author Archive</span>
             </div>
             <h1 className="font-headline text-[36px] sm:text-[48px] font-black leading-[1.08] tracking-[-0.03em] text-white">
               {displayAuthor}
             </h1>
             <p className="mt-2.5 text-base sm:text-lg text-white/75 leading-relaxed max-w-2xl font-normal">
-              Published dispatches, investigations, and editorial reporting filed for {siteName}. All work adheres to our{' '}
+              Published articles attributed to {displayAuthor} at {siteName}. Our{' '}
               <Link to="/editorial-policy" className="text-[#FF9138] hover:underline font-semibold">
                 Editorial Policy &amp; Verification Standards
               </Link>

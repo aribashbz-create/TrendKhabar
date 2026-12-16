@@ -11,13 +11,9 @@ import {
   buildNewsSitemapXml,
   buildRobotsTxt,
   buildSitemapXml,
-  clearRuntimeServiceAccountJson,
-  getIndexingConfigSummary,
   getPublicSeoSnapshot,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
-  publishUrlToGoogleIndexing,
-  setRuntimeServiceAccountJson,
   verifyAuthorizedFirebaseAdminBearer,
 } from './server/seoService.ts';
 
@@ -388,102 +384,17 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/admin/indexing-config', async (req, res) => {
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
-    return;
-  }
-  res.json(getIndexingConfigSummary());
-});
+app.all('/api/admin/indexing-config', (_req, res) =>
+  res.status(410).json({
+    error: 'Google Indexing API support is disabled for ordinary news articles. Service account keys are not accepted here.',
+  }),
+);
 
-app.post('/api/admin/indexing-config', async (req, res) => {
-  if (!isTrustedRequest(req)) {
-    res.status(403).json({ error: 'Forbidden request origin.' });
-    return;
-  }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
-    return;
-  }
-  const body = (req.body || {}) as { serviceAccountJson?: unknown };
-  const rawJson = typeof body.serviceAccountJson === 'string' ? body.serviceAccountJson.trim() : '';
-  if (!rawJson) {
-    res.status(400).json({ error: 'Service Account JSON payload is required.' });
-    return;
-  }
-  try {
-    const summary = setRuntimeServiceAccountJson(rawJson);
-    res.json(summary);
-  } catch (err) {
-    res.status(400).json({
-      error: err instanceof Error ? err.message : 'Invalid Google Service Account JSON.',
-    });
-  }
-});
-
-app.delete('/api/admin/indexing-config', async (req, res) => {
-  if (!isTrustedRequest(req)) {
-    res.status(403).json({ error: 'Forbidden request origin.' });
-    return;
-  }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
-    return;
-  }
-  res.json(clearRuntimeServiceAccountJson());
-});
-
-app.post('/api/admin/indexing/publish', async (req, res) => {
-  if (!isTrustedRequest(req)) {
-    res.status(403).json({ error: 'Forbidden request origin.' });
-    return;
-  }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
-    return;
-  }
-
-  const body = (req.body || {}) as { url?: unknown; type?: unknown };
-  const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
-  const type = body.type === 'URL_DELETED' ? 'URL_DELETED' : 'URL_UPDATED';
-  if (!rawUrl) {
-    res.status(400).json({ error: 'Article URL or path is required for indexing.' });
-    return;
-  }
-
-  const requestBaseUrl = getBaseUrl(req);
-  const snap = await getPublicSeoSnapshot().catch(() => null);
-  const gscSiteUrl = snap?.settings?.gscSiteUrl?.trim() || '';
-  const preferredOrigin = /^https?:\/\//i.test(gscSiteUrl)
-    ? gscSiteUrl.replace(/\/+$/, '')
-    : requestBaseUrl;
-
-  let resolvedUrl = '';
-  try {
-    if (rawUrl.startsWith('/')) {
-      resolvedUrl = new URL(rawUrl, preferredOrigin).toString();
-    } else {
-      const parsed = new URL(rawUrl);
-      const allowedHosts = new Set([
-        new URL(requestBaseUrl).host,
-        new URL(preferredOrigin).host,
-      ]);
-      if (!/^https?:$/i.test(parsed.protocol) || !allowedHosts.has(parsed.host)) {
-        res.status(400).json({ error: 'Target URL host does not match this publication.' });
-        return;
-      }
-      resolvedUrl = parsed.toString();
-    }
-  } catch {
-    res.status(400).json({ error: 'Invalid target URL format.' });
-    return;
-  }
-
-  invalidateSeoSnapshotCache();
-  const attempt = await publishUrlToGoogleIndexing(resolvedUrl, type);
-  res.json(attempt);
-});
-
+app.all('/api/admin/indexing/publish', (_req, res) =>
+  res.status(410).json({
+    error: 'Google Indexing API does not support ordinary news articles. Use XML sitemaps and Search Console crawling.',
+  }),
+);
 app.post('/api/seo/invalidate-cache', async (req, res) => {
   if (!isTrustedRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
@@ -539,6 +450,22 @@ app.get('/sitemap.xml', async (req, res) => {
       .send(buildSitemapXml(getBaseUrl(req), snap));
   } catch {
     res.status(500).type('text/plain').send('Unable to generate sitemap.');
+  }
+});
+
+app.get(/^\/sitemap-([1-9]\d*)\.xml$/, async (req, res) => {
+  try {
+    const snap = await getPublicSeoSnapshot();
+    const page = Number(req.path.match(/^\/sitemap-(\d+)\.xml$/)?.[1] || '1') - 1;
+    res
+      .status(200)
+      .set({
+        'Content-Type': 'application/xml; charset=utf-8',
+        'Cache-Control': 'public, max-age=60',
+      })
+      .send(buildSitemapXml(getBaseUrl(req), snap, page));
+  } catch {
+    res.status(500).type('text/plain').send('Unable to generate sitemap shard.');
   }
 });
 

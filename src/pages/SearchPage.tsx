@@ -91,6 +91,7 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         title={`Search Archive${initialQ ? `: ${initialQ}` : ''} — ${siteName}`}
         description="Search articles, investigations, topics, categories, and tags across Trend Khabar."
         canonicalPath="/search"
+        noIndex
       />
 
       {/* Aurora Search Header Banner */}

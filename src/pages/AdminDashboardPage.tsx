@@ -14,7 +14,6 @@ import {
   LogOut,
   Menu,
   RefreshCw,
-  Send,
   Settings,
   ShieldCheck,
   Trash2,
@@ -66,7 +65,7 @@ import {
   setSecretAdminSessionActive,
   subscribeLiveSessions,
 } from '../lib/newsStore.ts';
-import { invalidateSeoCache, requestUrlIndexing } from '../lib/indexingClient.ts';
+import { invalidateSeoCache } from '../lib/indexingClient.ts';
 import { Link } from '../lib/router.tsx';
 import type {
   ActiveSessionRecord,
@@ -153,7 +152,6 @@ export function AdminDashboardPage({
   const [confirmDeleteArticleId, setConfirmDeleteArticleId] = useState<string | null>(null);
   const [confirmDeleteInquiryId, setConfirmDeleteInquiryId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
-  const [busyIndexingId, setBusyIndexingId] = useState<string | null>(null);
 
   const [articleFilterStatus, setArticleFilterStatus] = useState('all');
   const [articleSearch, setArticleSearch] = useState('');
@@ -487,40 +485,15 @@ export function AdminDashboardPage({
         article,
       );
       await invalidateSeoCache();
-      const idxAttempt = await requestUrlIndexing(`/post/${article.slug}`, 'URL_UPDATED');
       await loadAllAdminData();
       await onRefreshBootstrap();
-      setAdminNotice(
-        idxAttempt.ok
-          ? 'Article Published and sent to Google Indexing.'
-          : 'Article Published.',
-      );
+      setAdminNotice('Article Published. Search engines can discover it through the XML sitemap.');
     } catch (err) {
       setAdminError(
         err instanceof Error ? err.message : 'Unable to publish scheduled article.',
       );
     } finally {
       setBusyDeleteId(null);
-    }
-  };
-
-  const handlePingGoogleIndexing = async (article: Article) => {
-    setBusyIndexingId(article.id);
-    setAdminError('');
-    setAdminNotice('');
-    try {
-      const res = await requestUrlIndexing(`/post/${article.slug}`, 'URL_UPDATED');
-      if (res.ok) {
-        setAdminNotice(`Google notified to index "${article.title}".`);
-      } else {
-        setAdminError(res.message);
-      }
-    } catch (err) {
-      setAdminError(
-        err instanceof Error ? err.message : 'Unable to request Google indexing.',
-      );
-    } finally {
-      setBusyIndexingId(null);
     }
   };
 
@@ -1091,7 +1064,7 @@ export function AdminDashboardPage({
                         Manage All Posts
                       </div>
                       <div className="text-sm text-[#6E6E73] mt-0.5">
-                        Edit drafts, update headlines, or ping Google Indexing in one click.
+                        Edit drafts and update headlines; sitemap feeds support search crawling.
                       </div>
                     </button>
 
@@ -1294,20 +1267,6 @@ export function AdminDashboardPage({
                                   )}
                                   {art.status === 'published' && (
                                     <>
-                                      <button
-                                        type="button"
-                                        disabled={busyIndexingId === art.id}
-                                        onClick={() => void handlePingGoogleIndexing(art)}
-                                        title="Ask Google to index this article now"
-                                        className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white text-[#0071E3] hover:bg-[#EFF6FF] cursor-pointer disabled:opacity-50"
-                                      >
-                                        <Send className="w-3.5 h-3.5" />
-                                        <span>
-                                          {busyIndexingId === art.id
-                                            ? 'Sending...'
-                                            : 'Ping Google'}
-                                        </span>
-                                      </button>
                                       <Link
                                         to={`/post/${art.slug}`}
                                         className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5EA] text-[#6E6E73] hover:text-[#0071E3] hover:bg-white"

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard } from '../components/ArticleCard.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { getCanonicalOrigin } from '../lib/seo.ts';
 import { getCategoryArticles } from '../lib/newsStore.ts';
 import { Link } from '../lib/router.tsx';
 import type { Article, BootstrapData, Category } from '../types/news.ts';
@@ -77,7 +78,7 @@ export function CategoryPage({
 
   const featured = page === 1 && items.length > 0 ? items[0] : null;
   const rest = featured ? items.slice(1) : items;
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const origin = getCanonicalOrigin();
   const canonicalPath = `/category/${slug}`;
   const canonicalUrl = `${origin}${canonicalPath}`;
   const catDisplayName = category?.name || slug;

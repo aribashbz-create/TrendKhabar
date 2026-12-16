@@ -19,6 +19,7 @@ import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard } from '../components/ArticleCard.tsx';
 import { GoogleSignInButton } from '../components/GoogleSignInButton.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { getCanonicalOrigin } from '../lib/seo.ts';
 import { auth, googleWorkspaceSignIn } from '../lib/firebase.ts';
 import {
   DEFAULT_CATEGORIES_SEED,
@@ -139,7 +140,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
       ? bootstrap.categories
       : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug }));
 
-  const homeOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const homeOrigin = getCanonicalOrigin();
   const orgSchema = [
     {
       '@context': 'https://schema.org',

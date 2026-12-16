@@ -8,7 +8,6 @@ import {
   Image as ImageIcon,
   Plus,
   Save,
-  Send,
   X,
 } from 'lucide-react';
 import {
@@ -22,7 +21,7 @@ import {
   openGoogleDriveImagePicker,
   type PickedDriveImage,
 } from '../../lib/googlePicker.ts';
-import { invalidateSeoCache, requestUrlIndexing } from '../../lib/indexingClient.ts';
+import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import {
   addAdminMediaAsset,
   estimateReadingTimeMinutes,
@@ -112,8 +111,6 @@ export function ArticleEditor({
   const [newTagNames, setNewTagNames] = useState<string[]>([]);
 
   const [saving, setSaving] = useState(false);
-  const [pinging, setPinging] = useState(false);
-  const [pingStatus, setPingStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [driveBusy, setDriveBusy] = useState(false);
   const [needsDriveAuth, setNeedsDriveAuth] = useState(false);
   const [pendingPublicShare, setPendingPublicShare] = useState<PickedDriveImage | null>(null);
@@ -304,12 +301,7 @@ export function ArticleEditor({
       await invalidateSeoCache();
       let savedNotice = 'Draft Saved.';
       if (targetStatus === 'published') {
-        const idxAttempt = await requestUrlIndexing(`/post/${finalSlug}`, 'URL_UPDATED');
-        if (idxAttempt.ok) {
-          savedNotice = 'Article Published and sent to Google Indexing.';
-        } else {
-          savedNotice = 'Article Published.';
-        }
+        savedNotice = 'Article Published. Search engines can discover it through the XML sitemap.';
       } else if (targetStatus === 'scheduled') {
         savedNotice = 'Article Scheduled.';
       }
@@ -318,24 +310,6 @@ export function ArticleEditor({
       setError(err instanceof Error ? err.message : 'Unable to save article.');
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleManualPingGoogle = async () => {
-    const targetSlug = (initialArticle?.slug || slug).trim();
-    if (!targetSlug || pinging) return;
-    setPinging(true);
-    setPingStatus(null);
-    try {
-      const res = await requestUrlIndexing(`/post/${targetSlug}`, 'URL_UPDATED');
-      setPingStatus({ ok: res.ok, message: res.message });
-    } catch (err) {
-      setPingStatus({
-        ok: false,
-        message: err instanceof Error ? err.message : 'Unable to request Google indexing.',
-      });
-    } finally {
-      setPinging(false);
     }
   };
 
@@ -383,17 +357,6 @@ export function ArticleEditor({
           >
             Save Draft
           </button>
-          {initialArticle?.status === 'published' && (
-            <button
-              type="button"
-              disabled={pinging || saving}
-              onClick={() => void handleManualPingGoogle()}
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white text-[#0071E3] hover:bg-[#EFF6FF] cursor-pointer disabled:opacity-50"
-            >
-              <Send className="w-4 h-4" />
-              <span>{pinging ? 'Sending...' : 'Ping Google'}</span>
-            </button>
-          )}
           <button
             type="button"
             disabled={saving}
@@ -413,18 +376,6 @@ export function ArticleEditor({
           </button>
         </div>
       </div>
-
-      {pingStatus && (
-        <div
-          className={`px-5 py-4 rounded-2xl text-[15px] font-medium border ${
-            pingStatus.ok
-              ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#15803D]'
-              : 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
-          }`}
-        >
-          {pingStatus.message}
-        </div>
-      )}
 
       {error && (
         <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-2xl px-5 py-4 text-[15px] font-medium text-[#DC2626]">
