@@ -42,7 +42,7 @@ export function IndexingServiceAccountBox({ compact = false }: { compact?: boole
   const handleSaveCredentials = async () => {
     const trimmed = jsonInput.trim();
     if (!trimmed) {
-      setError('Paste your Google Indexing API Service Account JSON or upload a .json key file.');
+      setError('Paste your Google Indexing JSON key or upload a .json file.');
       return;
     }
     setSaving(true);
@@ -52,9 +52,7 @@ export function IndexingServiceAccountBox({ compact = false }: { compact?: boole
       const next = await saveIndexingServiceAccount(trimmed);
       setSummary(next);
       setJsonInput('');
-      setNotice(
-        `Service Account (${next.clientEmailMasked}) stored securely on server for Instant News Indexing.`,
-      );
+      setNotice('Instant Indexing Key Saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to validate Service Account JSON.');
     } finally {
@@ -69,7 +67,7 @@ export function IndexingServiceAccountBox({ compact = false }: { compact?: boole
     try {
       const next = await clearIndexingServiceAccount();
       setSummary(next);
-      setNotice('Runtime Service Account credentials cleared.');
+      setNotice('Instant Indexing Key Removed.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to clear Service Account.');
     } finally {
@@ -96,49 +94,48 @@ export function IndexingServiceAccountBox({ compact = false }: { compact?: boole
     { label: 'News Sitemap (48h)', href: '/news-sitemap.xml' },
     { label: 'robots.txt', href: '/robots.txt' },
     { label: 'llms.txt', href: '/llms.txt' },
-    { label: 'llms-full.txt', href: '/llms-full.txt' },
   ];
 
   return (
     <div
       className={
         compact
-          ? 'border-t border-[#E5DFD5] pt-4 space-y-3'
-          : 'bg-white border border-[#E5DFD5] p-6 space-y-4 max-w-3xl'
+          ? 'border-t border-[#E5E5EA] pt-5 space-y-4'
+          : 'bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4'
       }
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#141210]">
-            <Key className="w-3.5 h-3.5 text-[#6a24d2]" />
-            <span>Google Indexing API Service Account JSON</span>
-          </h4>
-          <p className="text-[11px] text-[#57534E] mt-1 leading-relaxed">
-            Stored securely on the Express backend (never exposed to browsers or Firestore) to automatically notify Google when articles are published or updated.
+          <h3 className="flex items-center gap-2 text-xl font-semibold text-[#1D1D1F]">
+            <Key className="w-5 h-5 text-[#0071E3]" />
+            <span>Google Instant Indexing</span>
+          </h3>
+          <p className="text-sm text-[#6E6E73] mt-1 leading-relaxed">
+            Optional: Add your Google Service Account JSON key so Google is notified right away whenever you publish a new article.
           </p>
         </div>
         <button
           type="button"
           onClick={() => void loadConfig()}
           disabled={loading}
-          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-[#E5DFD5] bg-white text-[#44403C] hover:border-[#6a24d2] cursor-pointer disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl text-sm font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] hover:bg-[#F5F5F7] cursor-pointer disabled:opacity-50"
         >
-          <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           <span>Refresh</span>
         </button>
       </div>
 
       {summary && (
-        <div className="bg-[#FFFFFF] border border-[#E5DFD5] p-3 text-xs space-y-1">
+        <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl p-4 text-sm space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-[#141210]">
+            <span className="font-medium text-[#1D1D1F]">
               Status:{' '}
               {summary.configured ? (
-                <span className="text-emerald-700">
-                  Configured ({summary.source === 'env' ? 'Environment Secret' : 'Server Runtime'})
+                <span className="text-[#15803D] font-semibold">
+                  Connected ({summary.source === 'env' ? 'Environment Secret' : 'Saved Key'})
                 </span>
               ) : (
-                <span className="text-[#57534E]">Not configured yet</span>
+                <span className="text-[#6E6E73]">Not configured</span>
               )}
             </span>
             {summary.configured && summary.source === 'runtime' && (
@@ -146,22 +143,22 @@ export function IndexingServiceAccountBox({ compact = false }: { compact?: boole
                 type="button"
                 disabled={saving}
                 onClick={() => void handleClearCredentials()}
-                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold border border-[#E5DFD5] text-[#57534E] hover:text-[#6a24d2] hover:border-[#6a24d2] cursor-pointer"
+                className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
               >
-                <Trash2 className="w-3 h-3" />
-                <span>Clear</span>
+                <Trash2 className="w-4 h-4" />
+                <span>Remove Key</span>
               </button>
             )}
           </div>
           {summary.configured && (
-            <div className="text-[11px] font-tabular text-[#57534E]">
+            <div className="text-[13px] font-tabular text-[#6E6E73]">
               Project: {summary.projectId} · Account: {summary.clientEmailMasked}
             </div>
           )}
           {summary.lastAttempt && (
-            <div className="text-[11px] text-[#57534E] pt-1 border-t border-[#E5DFD5] mt-1">
-              Last ping ({summary.lastAttempt.type}):{' '}
-              <span className={summary.lastAttempt.ok ? 'text-emerald-700 font-semibold' : 'text-[#881337] font-semibold'}>
+            <div className="text-[13px] text-[#6E6E73] pt-1.5 border-t border-[#E5E5EA]">
+              Last request:{' '}
+              <span className={summary.lastAttempt.ok ? 'text-[#15803D] font-medium' : 'text-[#DC2626] font-medium'}>
                 {summary.lastAttempt.message}
               </span>
             </div>
@@ -170,31 +167,31 @@ export function IndexingServiceAccountBox({ compact = false }: { compact?: boole
       )}
 
       {error && (
-        <div className="flex items-start gap-2 bg-[#F5F0FF] border border-[#FECDD3] px-3 py-2 text-[11px] font-medium text-[#881337]">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#6a24d2]" />
+        <div className="flex items-start gap-2.5 bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm font-medium text-[#DC2626]">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{error}</span>
         </div>
       )}
 
       {notice && (
-        <div className="flex items-center gap-2 bg-[#F5F0FF] border border-[#E5DFD5] px-3 py-2 text-[11px] font-semibold text-[#141210]">
-          <Check className="w-3.5 h-3.5 text-[#6a24d2] shrink-0" />
+        <div className="flex items-center gap-2.5 bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-4 py-3 text-sm font-medium text-[#15803D]">
+          <Check className="w-4 h-4 shrink-0" />
           <span>{notice}</span>
         </div>
       )}
 
-      <div className="space-y-2">
+      <div className="space-y-3">
         <textarea
           rows={compact ? 3 : 4}
           value={jsonInput}
           onChange={(e) => setJsonInput(e.target.value)}
-          placeholder='Paste Service Account JSON here ({"type":"service_account","project_id":"...","private_key":"...","client_email":"..."})'
-          className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-[11px] font-tabular focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+          placeholder='Paste Google Service Account JSON here ({"type":"service_account",...})'
+          className="w-full rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-sm font-tabular text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
         />
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold border border-[#E5DFD5] bg-white text-[#141210] hover:border-[#6a24d2] cursor-pointer">
-            <Upload className="w-3.5 h-3.5 text-[#6a24d2]" />
-            <span>Upload .json Key File</span>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-xl text-sm font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] hover:bg-[#F5F5F7] cursor-pointer">
+            <Upload className="w-4 h-4 text-[#0071E3]" />
+            <span>Upload .json File</span>
             <input
               type="file"
               accept=".json,application/json"
@@ -206,16 +203,16 @@ export function IndexingServiceAccountBox({ compact = false }: { compact?: boole
             type="button"
             disabled={saving || !jsonInput.trim()}
             onClick={() => void handleSaveCredentials()}
-            className="px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer disabled:opacity-50"
+            className="min-h-[42px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
           >
-            {saving ? 'Validating...' : 'Save Service Account JSON'}
+            {saving ? 'Saving...' : 'Save Indexing Key'}
           </button>
         </div>
       </div>
 
-      <div className="pt-2 border-t border-[#E5DFD5]">
-        <div className="text-[11px] font-bold uppercase tracking-wider text-[#57534E] mb-2">
-          Live Search &amp; AI Crawler Endpoints
+      <div className="pt-3 border-t border-[#E5E5EA]">
+        <div className="text-sm font-medium text-[#6E6E73] mb-2.5">
+          Live Sitemaps &amp; Crawler Files
         </div>
         <div className="flex flex-wrap gap-2">
           {machineEndpoints.map((ep) => (
@@ -224,10 +221,10 @@ export function IndexingServiceAccountBox({ compact = false }: { compact?: boole
               href={ep.href}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-[#E5DFD5] bg-[#FFFFFF] text-[#6a24d2] hover:border-[#6a24d2]"
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-xl text-sm font-medium border border-[#E5E5EA] bg-[#F5F5F7] text-[#0071E3] hover:bg-[#EFF6FF]"
             >
               <span>{ep.label}</span>
-              <ExternalLink className="w-3 h-3" />
+              <ExternalLink className="w-3.5 h-3.5" />
             </a>
           ))}
         </div>

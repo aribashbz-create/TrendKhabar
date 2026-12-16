@@ -22,12 +22,15 @@ import { IndexingServiceAccountBox } from './IndexingServiceAccountBox.tsx';
 function ErrorAlert({ message }: { message: string }) {
   if (!message) return null;
   return (
-    <div className="flex items-start gap-2 bg-[#F5F0FF] border border-[#FECDD3] px-4 py-3 text-xs font-medium text-[#881337]">
-      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#6a24d2]" />
+    <div className="flex items-start gap-2.5 bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-[15px] font-medium text-[#DC2626]">
+      <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
       <span>{message}</span>
     </div>
   );
 }
+
+const inputClass =
+  'w-full min-h-[42px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20';
 
 export function CategoriesManager({
   categories,
@@ -42,6 +45,7 @@ export function CategoriesManager({
   const [displayOrder, setDisplayOrder] = useState('0');
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [error, setError] = useState('');
 
@@ -58,6 +62,7 @@ export function CategoriesManager({
     if (!name.trim()) return;
     setSaving(true);
     setError('');
+    setSavedNotice('');
     try {
       await saveCategory(
         {
@@ -68,8 +73,10 @@ export function CategoriesManager({
         },
         editingSlug,
       );
+      setSavedNotice(editingSlug ? 'Category Updated' : 'Category Added');
       resetForm();
       await onRefresh();
+      window.setTimeout(() => setSavedNotice(''), 3000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save category.');
     } finally {
@@ -94,65 +101,82 @@ export function CategoriesManager({
   return (
     <div className="space-y-4">
       <ErrorAlert message={error} />
+      {savedNotice && (
+        <div className="inline-flex items-center gap-2 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] px-4 py-2.5 text-[15px] font-medium text-[#15803D]">
+          <Check className="w-4 h-4" />
+          <span>{savedNotice}</span>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <form
           onSubmit={handleSubmit}
-          className="lg:col-span-4 bg-white border border-[#E5DFD5] p-5 space-y-4"
+          className="lg:col-span-4 bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4"
         >
-          <h3 className="text-sm font-bold uppercase tracking-wider text-[#141210]">
+          <h2 className="text-xl font-semibold text-[#1D1D1F]">
             {editingSlug ? 'Edit Category' : 'Add Category'}
-          </h3>
+          </h2>
           <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">Name *</label>
+            <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+              Category Name *
+            </label>
             <input
               type="text"
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+              placeholder="e.g. Technology"
+              className={inputClass}
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">Slug</label>
+            <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+              URL Slug
+            </label>
             <input
               type="text"
               value={slug}
               onChange={(e) => setSlug(e.target.value)}
-              placeholder="Auto-generated from name"
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+              placeholder="Auto-generated if left blank"
+              className={`${inputClass} font-tabular`}
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">Description</label>
+            <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+              Short Description
+            </label>
             <textarea
-              rows={3}
+              rows={2}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+              placeholder="What stories belong in this section..."
+              className="w-full rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">Sort Order</label>
+            <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+              Menu Order
+            </label>
             <input
               type="number"
               value={displayOrder}
               onChange={(e) => setDisplayOrder(e.target.value)}
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+              className={`${inputClass} font-tabular`}
             />
           </div>
-          <div className="flex gap-2">
+          <div className="flex gap-2.5 pt-1">
             <button
               type="submit"
               disabled={saving}
-              className="flex-1 py-2.5 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer disabled:opacity-50"
+              className="flex-1 min-h-[42px] rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
             >
-              {saving ? 'Saving...' : editingSlug ? 'Save Category' : 'Create Category'}
+              {saving ? 'Saving...' : editingSlug ? 'Save Category' : 'Add Category'}
             </button>
             {editingSlug && (
               <button
                 type="button"
                 onClick={resetForm}
-                className="px-3 py-2 text-xs border border-[#E5DFD5] cursor-pointer hover:border-[#141210]"
+                className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] cursor-pointer hover:bg-[#F5F5F7]"
               >
                 Cancel
               </button>
@@ -160,59 +184,61 @@ export function CategoriesManager({
           </div>
         </form>
 
-        <div className="lg:col-span-8 bg-white border border-[#E5DFD5] overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[#FFFFFF] border-b border-[#E5DFD5] text-[#57534E]">
+        <div className="lg:col-span-8 bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] overflow-x-auto">
+          <table className="w-full text-left">
+            <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73]">
               <tr>
-                <th className="py-3 px-4 font-bold uppercase tracking-wider">Order</th>
-                <th className="py-3 px-4 font-bold uppercase tracking-wider">Category</th>
-                <th className="py-3 px-4 font-bold uppercase tracking-wider">Slug</th>
-                <th className="py-3 px-4 font-bold uppercase tracking-wider text-right">Actions</th>
+                <th className="py-3.5 px-4">Order</th>
+                <th className="py-3.5 px-4">Category</th>
+                <th className="py-3.5 px-4">Page Link</th>
+                <th className="py-3.5 px-4 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E5DFD5]">
+            <tbody className="divide-y divide-[#E5E5EA] text-[15px]">
               {categories.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-8 text-center text-[#57534E]">
-                    No editorial categories created yet.
+                  <td colSpan={4} className="py-10 text-center text-[#6E6E73]">
+                    No news categories added yet.
                   </td>
                 </tr>
               ) : (
                 categories.map((cat) => (
-                  <tr key={cat.id} className="hover:bg-[#FFFFFF]/60">
-                    <td className="py-3 px-4 font-tabular text-[#57534E]">
+                  <tr key={cat.id} className="hover:bg-[#F5F5F7]/60">
+                    <td className="py-4 px-4 font-tabular text-[#6E6E73]">
                       {cat.displayOrder}
                     </td>
-                    <td className="py-3 px-4">
-                      <div className="font-semibold text-[#141210]">{cat.name}</div>
-                      <div className="text-[11px] text-[#57534E] line-clamp-1">
-                        {cat.description}
-                      </div>
+                    <td className="py-4 px-4">
+                      <div className="font-medium text-[#1D1D1F]">{cat.name}</div>
+                      {cat.description && (
+                        <div className="text-[13px] text-[#6E6E73] line-clamp-1">
+                          {cat.description}
+                        </div>
+                      )}
                     </td>
-                    <td className="py-3 px-4 font-tabular text-[#57534E]">
+                    <td className="py-4 px-4 font-tabular text-sm text-[#6E6E73]">
                       /category/{cat.slug}
                     </td>
-                    <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap">
+                    <td className="py-4 px-4 text-right whitespace-nowrap">
                       {confirmDeleteId === cat.id ? (
-                        <span className="inline-flex items-center gap-1.5">
+                        <span className="inline-flex items-center gap-2">
                           <button
                             type="button"
                             disabled={saving}
                             onClick={() => void handleDelete(cat.id)}
-                            className="px-2 py-1 text-[11px] font-semibold bg-[#6a24d2] text-white cursor-pointer"
+                            className="min-h-[36px] px-3 rounded-lg text-sm font-medium bg-[#DC2626] text-white cursor-pointer"
                           >
-                            Confirm
+                            Delete
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
-                            className="px-2 py-1 text-[11px] border border-[#E5DFD5] bg-white cursor-pointer"
+                            className="min-h-[36px] px-3 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white cursor-pointer"
                           >
                             Cancel
                           </button>
                         </span>
                       ) : (
-                        <>
+                        <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => {
@@ -222,20 +248,20 @@ export function CategoriesManager({
                               setDescription(cat.description);
                               setDisplayOrder(String(cat.displayOrder));
                             }}
-                            className="p-1.5 text-[#57534E] hover:text-[#141210] cursor-pointer"
+                            className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5EA] text-[#6E6E73] hover:text-[#1D1D1F] cursor-pointer"
                             aria-label="Edit category"
                           >
-                            <Edit3 className="w-3.5 h-3.5" />
+                            <Edit3 className="w-4 h-4" />
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(cat.id)}
-                            className="p-1.5 text-[#57534E] hover:text-[#6a24d2] cursor-pointer"
+                            className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5EA] text-[#6E6E73] hover:text-[#DC2626] cursor-pointer"
                             aria-label="Delete category"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-4 h-4" />
                           </button>
-                        </>
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -293,7 +319,7 @@ export function TagsManager({
   };
 
   return (
-    <div className="bg-white border border-[#E5DFD5] p-6 space-y-6">
+    <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 space-y-6">
       <ErrorAlert message={error} />
       <form onSubmit={handleAdd} className="flex flex-col sm:flex-row gap-3 max-w-lg">
         <input
@@ -301,30 +327,30 @@ export function TagsManager({
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="New topic tag name..."
-          className="flex-1 border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+          className={inputClass}
         />
         <button
           type="submit"
           disabled={busy}
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer disabled:opacity-50"
+          className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
         >
-          <Plus className="w-3.5 h-3.5" />
+          <Plus className="w-4 h-4" />
           <span>{busy ? 'Adding...' : 'Add Tag'}</span>
         </button>
       </form>
 
       {tags.length === 0 ? (
-        <p className="text-xs text-[#57534E]">No topic tags created yet.</p>
+        <p className="text-[15px] text-[#6E6E73]">No topic tags created yet.</p>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
           {tags.map((t) => (
             <div
               key={t.id}
-              className="flex items-center justify-between border border-[#E5DFD5] px-3.5 py-2.5 bg-[#FFFFFF]"
+              className="flex items-center justify-between border border-[#E5E5EA] rounded-xl px-4 py-3 bg-[#F5F5F7]/50"
             >
               <div>
-                <div className="text-xs font-semibold text-[#141210]">{t.name}</div>
-                <div className="text-[11px] font-tabular text-[#57534E]">{t.slug}</div>
+                <div className="text-[15px] font-medium text-[#1D1D1F]">{t.name}</div>
+                <div className="text-[13px] font-tabular text-[#6E6E73]">{t.slug}</div>
               </div>
               {confirmDeleteId === t.id ? (
                 <span className="inline-flex items-center gap-1.5">
@@ -332,14 +358,14 @@ export function TagsManager({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleDelete(t.id)}
-                    className="px-2 py-0.5 text-[11px] font-semibold bg-[#6a24d2] text-white cursor-pointer disabled:opacity-50"
+                    className="px-2.5 py-1 rounded-lg text-[13px] font-medium bg-[#DC2626] text-white cursor-pointer"
                   >
-                    Confirm
+                    Delete
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteId(null)}
-                    className="px-2 py-0.5 text-[11px] border border-[#E5DFD5] bg-white cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg text-[13px] border border-[#D2D2D7] bg-white cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -349,10 +375,10 @@ export function TagsManager({
                   type="button"
                   disabled={busy}
                   onClick={() => setConfirmDeleteId(t.id)}
-                  className="p-1 text-[#57534E] hover:text-[#6a24d2] cursor-pointer disabled:opacity-50"
+                  className="p-1.5 text-[#6E6E73] hover:text-[#DC2626] cursor-pointer"
                   aria-label={`Delete tag ${t.name}`}
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Trash2 className="w-4 h-4" />
                 </button>
               )}
             </div>
@@ -450,118 +476,114 @@ export function NavigationManager({
       <ErrorAlert message={error} />
       <form
         onSubmit={handleAdd}
-        className="bg-[#FFFFFF] border border-[#E5DFD5] p-5 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end"
+        className="bg-white border border-[#E5E5EA] rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end"
       >
         <div>
-          <label className="block text-xs font-semibold text-[#141210] mb-1">Label</label>
+          <label className="block text-sm font-medium text-[#1D1D1F] mb-1">Label</label>
           <input
             type="text"
             required
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder="e.g. Science"
-            className="w-full border border-[#E5DFD5] bg-white px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2]"
+            className={inputClass}
           />
         </div>
         <div>
-          <label className="block text-xs font-semibold text-[#141210] mb-1">
-            Destination Path
-          </label>
+          <label className="block text-sm font-medium text-[#1D1D1F] mb-1">URL Path</label>
           <input
             type="text"
             required
             value={href}
             onChange={(e) => setHref(e.target.value)}
             placeholder="/category/science"
-            className="w-full border border-[#E5DFD5] bg-white px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2]"
+            className={`${inputClass} font-tabular`}
           />
         </div>
         <div>
-          <label className="block text-xs font-semibold text-[#141210] mb-1">Placement</label>
+          <label className="block text-sm font-medium text-[#1D1D1F] mb-1">Location</label>
           <select
             value={location}
             onChange={(e) => setLocation(e.target.value as 'header' | 'footer')}
-            className="w-full border border-[#E5DFD5] bg-white px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2]"
+            className={inputClass}
           >
-            <option value="header">Header Nav</option>
-            <option value="footer">Footer Links</option>
+            <option value="header">Header</option>
+            <option value="footer">Footer</option>
           </select>
         </div>
         <div>
-          <label className="block text-xs font-semibold text-[#141210] mb-1">Order</label>
+          <label className="block text-sm font-medium text-[#1D1D1F] mb-1">Order</label>
           <input
             type="number"
             value={displayOrder}
             onChange={(e) => setDisplayOrder(e.target.value)}
-            className="w-full border border-[#E5DFD5] bg-white px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2]"
+            className={`${inputClass} font-tabular`}
           />
         </div>
         <button
           type="submit"
           disabled={busy}
-          className="py-2.5 px-4 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer disabled:opacity-50"
+          className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
         >
           {busy ? 'Saving...' : 'Add Link'}
         </button>
       </form>
 
-      <div className="bg-white border border-[#E5DFD5] overflow-x-auto">
-        <table className="w-full text-left text-xs">
-          <thead className="bg-[#FFFFFF] border-b border-[#E5DFD5] text-[#57534E]">
+      <div className="bg-white border border-[#E5E5EA] rounded-2xl overflow-x-auto">
+        <table className="w-full text-left">
+          <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73]">
             <tr>
-              <th className="py-3 px-4 font-bold uppercase tracking-wider">Location</th>
-              <th className="py-3 px-4 font-bold uppercase tracking-wider">Order</th>
-              <th className="py-3 px-4 font-bold uppercase tracking-wider">Label</th>
-              <th className="py-3 px-4 font-bold uppercase tracking-wider">URL</th>
-              <th className="py-3 px-4 font-bold uppercase tracking-wider">Status</th>
-              <th className="py-3 px-4 font-bold uppercase tracking-wider text-right">Actions</th>
+              <th className="py-3.5 px-4">Location</th>
+              <th className="py-3.5 px-4">Order</th>
+              <th className="py-3.5 px-4">Label</th>
+              <th className="py-3.5 px-4">URL</th>
+              <th className="py-3.5 px-4">Status</th>
+              <th className="py-3.5 px-4 text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#E5DFD5]">
+          <tbody className="divide-y divide-[#E5E5EA] text-[15px]">
             {items.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-8 text-center text-[#57534E]">
+                <td colSpan={6} className="py-8 text-center text-[#6E6E73]">
                   No navigation items configured yet.
                 </td>
               </tr>
             ) : (
               items.map((item) => (
-                <tr key={item.id} className="hover:bg-[#FFFFFF]/60">
-                  <td className="py-3 px-4 uppercase font-semibold text-[11px] text-[#57534E]">
-                    {item.location}
-                  </td>
-                  <td className="py-3 px-4 font-tabular">{item.displayOrder}</td>
-                  <td className="py-3 px-4 font-semibold text-[#141210]">{item.label}</td>
-                  <td className="py-3 px-4 font-tabular text-[#57534E]">{item.href}</td>
-                  <td className="py-3 px-4">
+                <tr key={item.id} className="hover:bg-[#F5F5F7]/60">
+                  <td className="py-3.5 px-4 capitalize text-[#6E6E73]">{item.location}</td>
+                  <td className="py-3.5 px-4 font-tabular">{item.displayOrder}</td>
+                  <td className="py-3.5 px-4 font-medium text-[#1D1D1F]">{item.label}</td>
+                  <td className="py-3.5 px-4 font-tabular text-[#6E6E73]">{item.href}</td>
+                  <td className="py-3.5 px-4">
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void toggleActive(item)}
-                      className={`px-2.5 py-0.5 text-[11px] font-semibold cursor-pointer ${
+                      className={`px-3 py-1 rounded-lg text-sm font-medium cursor-pointer ${
                         item.isActive
-                          ? 'bg-[#F5F0FF] text-[#881337] border border-[#FECDD3]'
-                          : 'bg-[#FFFFFF] text-[#57534E] border border-[#E5DFD5]'
+                          ? 'bg-[#ECFDF5] text-[#15803D]'
+                          : 'bg-[#F5F5F7] text-[#6E6E73]'
                       }`}
                     >
                       {item.isActive ? 'Visible' : 'Hidden'}
                     </button>
                   </td>
-                  <td className="py-3 px-4 text-right whitespace-nowrap">
+                  <td className="py-3.5 px-4 text-right whitespace-nowrap">
                     {confirmDeleteId === item.id ? (
                       <span className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
                           disabled={busy}
                           onClick={() => void handleDelete(item.id)}
-                          className="px-2 py-0.5 text-[11px] font-semibold bg-[#6a24d2] text-white cursor-pointer disabled:opacity-50"
+                          className="px-2.5 py-1 rounded-lg text-[13px] font-medium bg-[#DC2626] text-white cursor-pointer"
                         >
-                          Confirm
+                          Delete
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="px-2 py-0.5 text-[11px] border border-[#E5DFD5] bg-white cursor-pointer"
+                          className="px-2.5 py-1 rounded-lg text-[13px] border border-[#D2D2D7] bg-white cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -571,10 +593,10 @@ export function NavigationManager({
                         type="button"
                         disabled={busy}
                         onClick={() => setConfirmDeleteId(item.id)}
-                        className="p-1 text-[#57534E] hover:text-[#6a24d2] cursor-pointer disabled:opacity-50"
+                        className="p-1.5 text-[#6E6E73] hover:text-[#DC2626] cursor-pointer"
                         aria-label={`Remove ${item.label}`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     )}
                   </td>
@@ -616,7 +638,7 @@ export function SettingsPanel({
 
   if (!settings) {
     return (
-      <div className="h-40 bg-[#FFFFFF] border border-[#E5DFD5] animate-pulse" />
+      <div className="h-44 bg-white border border-[#E5E5EA] rounded-2xl animate-pulse" />
     );
   }
 
@@ -632,7 +654,7 @@ export function SettingsPanel({
       await onRefreshBootstrap();
       setTimeout(() => setSaved(false), 3000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save settings to Firestore.');
+      setError(err instanceof Error ? err.message : 'Failed to save settings.');
     } finally {
       setSaving(false);
     }
@@ -642,86 +664,69 @@ export function SettingsPanel({
     <div className="space-y-6 max-w-3xl">
       <form
         onSubmit={handleSave}
-        className="bg-white border border-[#E5DFD5] p-6 space-y-5"
+        className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5"
       >
-      <ErrorAlert message={error} />
+        <ErrorAlert message={error} />
 
-      {mode === 'comments' && (
-        <div className="space-y-4">
-          <h3 className="font-serif-headline text-xl font-bold text-[#141210]">
-            Reader Comments Policy
-          </h3>
-          <p className="text-sm text-[#57534E]">
-            Reader comments are disabled by default to preserve editorial focus and single-publisher quality.
-          </p>
-          <label className="flex items-center gap-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={settings.commentsEnabled}
-              onChange={(e) =>
-                setSettings({ ...settings, commentsEnabled: e.target.checked })
-              }
-              className="accent-[#6a24d2]"
-            />
-            <span className="text-sm font-medium text-[#141210]">
-              Enable Comments Module (currently{' '}
-              {settings.commentsEnabled ? 'Enabled' : 'Disabled'})
-            </span>
-          </label>
-        </div>
-      )}
+        {mode === 'comments' && (
+          <div className="space-y-4">
+            <h2 className="text-xl font-semibold text-[#1D1D1F]">
+              Reader Comments Policy
+            </h2>
+            <p className="text-[15px] text-[#6E6E73]">
+              Reader comments are turned off by default to keep articles clean and fast.
+            </p>
+            <label className="flex items-center gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.commentsEnabled}
+                onChange={(e) =>
+                  setSettings({ ...settings, commentsEnabled: e.target.checked })
+                }
+                className="w-4 h-4 accent-[#0071E3]"
+              />
+              <span className="text-[15px] font-medium text-[#1D1D1F]">
+                Enable reader comments (currently{' '}
+                {settings.commentsEnabled ? 'Enabled' : 'Disabled'})
+              </span>
+            </label>
+          </div>
+        )}
 
-      {mode === 'seo' && (
-        <div className="space-y-4">
-          <h3 className="font-serif-headline text-xl font-bold text-[#141210]">
-            Global SEO &amp; Structured Metadata Settings
-          </h3>
-          <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">
-              Default Meta Title
-            </label>
-            <input
-              type="text"
-              value={settings.defaultSeoTitle}
-              onChange={(e) =>
-                setSettings({ ...settings, defaultSeoTitle: e.target.value })
-              }
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">
-              Default Meta Description
-            </label>
-            <textarea
-              rows={3}
-              value={settings.defaultSeoDescription}
-              onChange={(e) =>
-                setSettings({ ...settings, defaultSeoDescription: e.target.value })
-              }
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">
-              Twitter / X Publication Handle
-            </label>
-            <input
-              type="text"
-              value={settings.twitterHandle}
-              onChange={(e) =>
-                setSettings({ ...settings, twitterHandle: e.target.value })
-              }
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
-            />
-          </div>
-          <div className="pt-3 border-t border-[#E5DFD5] space-y-4">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-[#141210]">
-              Google Analytics 4 &amp; Search Console
-            </h4>
+        {mode === 'seo' && (
+          <div className="space-y-4">
+            <h2 className="text-xl font-semibold text-[#1D1D1F]">
+              Search Engine &amp; Google Settings
+            </h2>
             <div>
-              <label className="block text-xs font-semibold text-[#141210] mb-1">
-                GA4 Measurement ID (G-XXXXXXXXXX)
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Default Website Title
+              </label>
+              <input
+                type="text"
+                value={settings.defaultSeoTitle}
+                onChange={(e) =>
+                  setSettings({ ...settings, defaultSeoTitle: e.target.value })
+                }
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Default Website Description
+              </label>
+              <textarea
+                rows={3}
+                value={settings.defaultSeoDescription}
+                onChange={(e) =>
+                  setSettings({ ...settings, defaultSeoDescription: e.target.value })
+                }
+                className="w-full rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3]"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Google Analytics 4 ID
               </label>
               <input
                 type="text"
@@ -730,12 +735,12 @@ export function SettingsPanel({
                   setSettings({ ...settings, ga4MeasurementId: e.target.value })
                 }
                 placeholder="G-XXXXXXXXXX"
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+                className={`${inputClass} font-tabular`}
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#141210] mb-1">
-                Google Search Console Verification Meta Tag
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Search Console Verification Meta Tag
               </label>
               <input
                 type="text"
@@ -744,171 +749,138 @@ export function SettingsPanel({
                   setSettings({ ...settings, gscVerificationTag: e.target.value })
                 }
                 placeholder='<meta name="google-site-verification" content="your-token" />'
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2] focus:bg-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#141210] mb-1">
-                Search Console Site Property URL
-              </label>
-              <input
-                type="text"
-                value={settings.gscSiteUrl || ''}
-                onChange={(e) =>
-                  setSettings({ ...settings, gscSiteUrl: e.target.value })
-                }
-                placeholder="https://trendkhabar.com/ or sc-domain:trendkhabar.com"
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+                className={`${inputClass} font-tabular`}
               />
             </div>
           </div>
-          <div className="pt-2 border-t border-[#E5DFD5] text-xs text-[#57534E] space-y-1">
-            <p>
-              Canonical Article Route Pattern:{' '}
-              <span className="font-tabular font-medium text-[#6a24d2]">/post/[slug]</span>
-            </p>
-            <p>
-              Robots Policy:{' '}
-              <a
-                href="/robots.txt"
-                target="_blank"
-                rel="noreferrer"
-                className="underline text-[#6a24d2] font-medium"
-              >
-                /robots.txt
-              </a>
-            </p>
-          </div>
-        </div>
-      )}
-
-      {mode === 'website' && (
-        <div className="space-y-4">
-          <h3 className="font-serif-headline text-xl font-bold text-[#141210]">
-            Publication Identity &amp; Masthead Settings
-          </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-[#141210] mb-1">
-                Publication Name
-              </label>
-              <input
-                type="text"
-                value={settings.siteName}
-                onChange={(e) => setSettings({ ...settings, siteName: e.target.value })}
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#141210] mb-1">
-                Header Wordmark
-              </label>
-              <input
-                type="text"
-                value={settings.logoText}
-                onChange={(e) => setSettings({ ...settings, logoText: e.target.value })}
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">
-              Publication Tagline
-            </label>
-            <input
-              type="text"
-              value={settings.tagline}
-              onChange={(e) => setSettings({ ...settings, tagline: e.target.value })}
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">
-              Top News Wire Copy
-            </label>
-            <input
-              type="text"
-              value={settings.tickerText}
-              onChange={(e) => setSettings({ ...settings, tickerText: e.target.value })}
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">
-              Editorial Contact Email
-            </label>
-            <input
-              type="email"
-              value={settings.contactEmail}
-              onChange={(e) =>
-                setSettings({ ...settings, contactEmail: e.target.value })
-              }
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">
-              Newsletter Heading
-            </label>
-            <input
-              type="text"
-              value={settings.newsletterHeading}
-              onChange={(e) =>
-                setSettings({ ...settings, newsletterHeading: e.target.value })
-              }
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">
-              Newsletter Subheading
-            </label>
-            <input
-              type="text"
-              value={settings.newsletterSubheading}
-              onChange={(e) =>
-                setSettings({ ...settings, newsletterSubheading: e.target.value })
-              }
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">
-              Footer About Text
-            </label>
-            <textarea
-              rows={3}
-              value={settings.footerAbout}
-              onChange={(e) =>
-                setSettings({ ...settings, footerAbout: e.target.value })
-              }
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
-            />
-          </div>
-        </div>
-      )}
-
-      <div className="flex items-center gap-4 pt-2">
-        <button
-          type="submit"
-          disabled={saving}
-          className="px-5 py-2.5 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer disabled:opacity-50"
-        >
-          {saving ? 'Saving...' : 'Save Settings'}
-        </button>
-        {saved && (
-          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#881337] bg-[#F5F0FF] border border-[#FECDD3] px-3 py-1">
-            <Check className="w-3.5 h-3.5" />
-            Saved to Firestore
-          </span>
         )}
-      </div>
+
+        {mode === 'website' && (
+          <div className="space-y-5">
+            <div className="pb-3 border-b border-[#E5E5EA]">
+              <h2 className="text-xl font-semibold text-[#1D1D1F]">
+                Site Identity &amp; Branding
+              </h2>
+              <p className="text-sm text-[#6E6E73] mt-1">
+                Update your publication title, logo text, contact email, and footer summary.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                  Site Title
+                </label>
+                <input
+                  type="text"
+                  value={settings.siteName}
+                  onChange={(e) => setSettings({ ...settings, siteName: e.target.value })}
+                  placeholder="Trend Khabar"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                  Header Logo Text
+                </label>
+                <input
+                  type="text"
+                  value={settings.logoText}
+                  onChange={(e) => setSettings({ ...settings, logoText: e.target.value })}
+                  placeholder="Trend Khabar"
+                  className={inputClass}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Tagline
+              </label>
+              <input
+                type="text"
+                value={settings.tagline}
+                onChange={(e) => setSettings({ ...settings, tagline: e.target.value })}
+                placeholder="Fast, clear coverage of global technology, business, and markets."
+                className={inputClass}
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Contact Email
+              </label>
+              <input
+                type="email"
+                value={settings.contactEmail}
+                onChange={(e) =>
+                  setSettings({ ...settings, contactEmail: e.target.value })
+                }
+                placeholder="contact@trendkhabar.com"
+                className={inputClass}
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Footer About Text
+              </label>
+              <textarea
+                rows={3}
+                value={settings.footerAbout}
+                onChange={(e) =>
+                  setSettings({ ...settings, footerAbout: e.target.value })
+                }
+                placeholder="Short description shown in the website footer..."
+                className="w-full rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Homepage Search Title
+              </label>
+              <input
+                type="text"
+                value={settings.defaultSeoTitle}
+                onChange={(e) =>
+                  setSettings({ ...settings, defaultSeoTitle: e.target.value })
+                }
+                className={inputClass}
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Homepage Search Description
+              </label>
+              <textarea
+                rows={2}
+                value={settings.defaultSeoDescription}
+                onChange={(e) =>
+                  setSettings({ ...settings, defaultSeoDescription: e.target.value })
+                }
+                className="w-full rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-4 pt-2">
+          <button
+            type="submit"
+            disabled={saving}
+            className="min-h-[44px] px-6 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
+          >
+            {saving ? 'Saving...' : 'Save Settings'}
+          </button>
+          {saved && (
+            <span className="inline-flex items-center gap-1.5 rounded-xl text-[15px] font-medium text-[#15803D] bg-[#ECFDF5] border border-[#A7F3D0] px-4 py-2">
+              <Check className="w-4 h-4" />
+              <span>Settings Saved</span>
+            </span>
+          )}
+        </div>
       </form>
       {mode === 'seo' && <IndexingServiceAccountBox />}
     </div>
@@ -939,7 +911,7 @@ export function AdminProfileView({
     e.preventDefault();
     const user = auth.currentUser;
     if (!user) {
-      setError('Connect your authorized Google publisher account to update your Firestore profile.');
+      setError('Connect your Google account to update your profile.');
       return;
     }
     setSaving(true);
@@ -951,7 +923,7 @@ export function AdminProfileView({
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update publisher profile.');
+      setError(err instanceof Error ? err.message : 'Unable to update profile.');
     } finally {
       setSaving(false);
     }
@@ -960,65 +932,58 @@ export function AdminProfileView({
   return (
     <form
       onSubmit={handleSave}
-      className="bg-white border border-[#E5DFD5] p-6 space-y-4 max-w-2xl"
+      className="bg-white border border-[#E5E5EA] rounded-2xl p-6 space-y-4 max-w-2xl"
     >
-      <div className="pb-4 border-b border-[#E5DFD5]">
-        <h3 className="font-serif-headline text-xl font-bold text-[#141210]">
-          Publisher Profile
-        </h3>
-        <p className="text-xs text-[#57534E] mt-1">
+      <div className="pb-4 border-b border-[#E5E5EA]">
+        <h3 className="text-xl font-semibold text-[#1D1D1F]">Publisher Profile</h3>
+        <p className="text-sm text-[#6E6E73] mt-1">
           Signed in as{' '}
-          <span className="font-medium text-[#141210]">
+          <span className="font-medium text-[#1D1D1F]">
             {sanitizePublicEmail(profile.email)}
-          </span>{' '}
-          (Role: {profile.role})
+          </span>
         </p>
       </div>
       <ErrorAlert message={error} />
       <div>
-        <label className="block text-xs font-semibold text-[#141210] mb-1">Full Name</label>
+        <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">Full Name</label>
         <input
           type="text"
           required
           value={fullName}
           onChange={(e) => setFullName(e.target.value)}
-          className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+          className={inputClass}
         />
       </div>
       <div>
-        <label className="block text-xs font-semibold text-[#141210] mb-1">
-          Editorial Title
-        </label>
+        <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">Role Title</label>
         <input
           type="text"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+          className={inputClass}
         />
       </div>
       <div>
-        <label className="block text-xs font-semibold text-[#141210] mb-1">
-          Editorial Bio
-        </label>
+        <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">Short Bio</label>
         <textarea
           rows={3}
           value={bio}
           onChange={(e) => setBio(e.target.value)}
-          className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+          className="w-full rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3]"
         />
       </div>
       <div className="flex items-center gap-3">
         <button
           type="submit"
           disabled={saving}
-          className="px-5 py-2.5 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer disabled:opacity-50"
+          className="min-h-[42px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
         >
-          {saving ? 'Updating...' : 'Update Profile'}
+          {saving ? 'Updating...' : 'Save Profile'}
         </button>
         {saved && (
-          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#881337] bg-[#F5F0FF] border border-[#FECDD3] px-2.5 py-1">
-            <Check className="w-3.5 h-3.5" />
-            Profile updated
+          <span className="inline-flex items-center gap-1.5 text-sm font-medium text-[#15803D] bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-3.5 py-2">
+            <Check className="w-4 h-4" />
+            <span>Profile Saved</span>
           </span>
         )}
       </div>

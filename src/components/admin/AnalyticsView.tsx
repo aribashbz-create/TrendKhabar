@@ -1,30 +1,29 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
-  CheckCircle2,
+  Check,
   Clock,
   Edit3,
   ExternalLink,
-  FlaskConical,
   Globe,
+  LineChart,
   Monitor,
   RefreshCw,
   Search,
-  Settings2,
   Smartphone,
-  TrendingUp,
 } from 'lucide-react';
 import {
   extractGscVerificationContent,
   normalizeGa4MeasurementId,
 } from '../GoogleIntegrationsHead.tsx';
 import { DottedWorldMap } from './DottedWorldMap.tsx';
-import { GoogleSeoSettingsModal } from './GoogleSeoSettingsModal.tsx';
-import { recordTestAnalyticsVisit } from '../../lib/analyticsTracker.ts';
+import { IndexingServiceAccountBox } from './IndexingServiceAccountBox.tsx';
 import { getWorkspaceAccessToken } from '../../lib/firebase.ts';
+import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import {
   getAdminSettings,
   getAnalyticsPageVisits,
+  saveAdminSettings,
   subscribeLiveSessions,
 } from '../../lib/newsStore.ts';
 import { Link } from '../../lib/router.tsx';
@@ -41,7 +40,6 @@ interface AnalyticsViewProps {
   articles: Article[];
   onEditArticle?: (article: Article) => void;
   onRefreshBootstrap: () => Promise<void>;
-  onRefreshArticles?: () => Promise<void>;
 }
 
 const ACTIVE_WINDOW_MS = 90_000;
@@ -57,16 +55,18 @@ function formatDwellSeconds(seconds: number | null): string {
 
 function formatAgo(lastSeenMs: number, nowMs: number): string {
   const diffSec = Math.max(0, Math.round((nowMs - lastSeenMs) / 1000));
-  if (diffSec < 5) return 'just now';
+  if (diffSec < 5) return 'Just now';
   if (diffSec < 60) return `${diffSec}s ago`;
   return `${Math.floor(diffSec / 60)}m ago`;
 }
+
+const inputClass =
+  'w-full min-h-[42px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2 text-[15px] font-tabular text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20';
 
 export function AnalyticsView({
   articles,
   onEditArticle,
   onRefreshBootstrap,
-  onRefreshArticles,
 }: AnalyticsViewProps) {
   const [liveSessionsRaw, setLiveSessionsRaw] = useState<ActiveSessionRecord[]>([]);
   const [pageVisits, setPageVisits] = useState<PageVisitRecord[]>([]);
@@ -74,16 +74,19 @@ export function AnalyticsView({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [siteSettings, setSiteSettings] = useState<SiteSettings | null>(null);
+  const [ga4Input, setGa4Input] = useState('');
+  const [gscTagInput, setGscTagInput] = useState('');
+  const [gscUrlInput, setGscUrlInput] = useState('');
+  const [savingSeo, setSavingSeo] = useState(false);
+  const [seoSaved, setSeoSaved] = useState(false);
+  const [seoError, setSeoError] = useState('');
+
   const [searchConsole, setSearchConsole] = useState<SearchConsoleOverview | null>(null);
   const [loadingGsc, setLoadingGsc] = useState(false);
 
-  const [seoModalOpen, setSeoModalOpen] = useState(false);
   const [geoMode, setGeoMode] = useState<'countries' | 'cities'>('countries');
   const [geoSortBy, setGeoSortBy] = useState<'visits' | 'share' | 'name'>('visits');
   const [geoSortDir, setGeoSortDir] = useState<'asc' | 'desc'>('desc');
-
-  const [simulatingVisit, setSimulatingVisit] = useState(false);
-  const [simFeedback, setSimFeedback] = useState('');
   const [analyticsError, setAnalyticsError] = useState('');
 
   const loadAnalyticsSnapshot = useCallback(async () => {
@@ -96,6 +99,9 @@ export function AnalyticsView({
       ]);
       setPageVisits(visits);
       setSiteSettings(settings);
+      setGa4Input(settings.ga4MeasurementId || '');
+      setGscTagInput(settings.gscVerificationTag || '');
+      setGscUrlInput(settings.gscSiteUrl || '');
 
       setLoadingGsc(true);
       const gsc = await fetchSearchConsoleOverview(
@@ -105,7 +111,7 @@ export function AnalyticsView({
       setSearchConsole(gsc);
     } catch (err) {
       setAnalyticsError(
-        err instanceof Error ? err.message : 'Unable to load analytics records.',
+        err instanceof Error ? err.message : 'Unable to load analytics data.',
       );
     } finally {
       setLoadingVisits(false);
@@ -288,209 +294,156 @@ export function AnalyticsView({
     }
   };
 
-  const handleSimulateTestVisit = async () => {
-    if (simulatingVisit) return;
-    setSimulatingVisit(true);
-    setSimFeedback('');
-    setAnalyticsError('');
+  const handleSaveGoogleSeo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!siteSettings) return;
+    setSeoError('');
+    setSeoSaved(false);
+
+    const trimmedGa4 = ga4Input.trim();
+    const parsedGa4 = normalizeGa4MeasurementId(trimmedGa4);
+    const trimmedGscTag = gscTagInput.trim();
+    const parsedGscToken = extractGscVerificationContent(trimmedGscTag);
+    const cleanUrl = gscUrlInput.trim();
+
+    if (trimmedGa4 && !parsedGa4) {
+      setSeoError('GA4 Measurement ID should follow the format G-XXXXXXXXXX.');
+      return;
+    }
+    if (trimmedGscTag && !parsedGscToken) {
+      setSeoError(
+        'Enter a valid Google Search Console verification tag or token.',
+      );
+      return;
+    }
+    if (cleanUrl && !/^(https?:\/\/.+|sc-domain:.+)$/i.test(cleanUrl)) {
+      setSeoError('Site URL must start with https://, http://, or sc-domain:.');
+      return;
+    }
+
+    setSavingSeo(true);
     try {
-      const targetArticle = topArticles[0] || articles[0];
-      const presets = [
-        { country: 'Pakistan', countryCode: 'PK', city: 'Lahore', source: 'Google Search', deviceType: 'Mobile' as const },
-        { country: 'United States', countryCode: 'US', city: 'New York', source: 'Direct', deviceType: 'Desktop' as const },
-        { country: 'United Kingdom', countryCode: 'GB', city: 'London', source: 'X', deviceType: 'Desktop' as const },
-        { country: 'United Arab Emirates', countryCode: 'AE', city: 'Dubai', source: 'WhatsApp', deviceType: 'Mobile' as const },
-      ];
-      const chosen = presets[Math.floor(Math.random() * presets.length)];
-      await recordTestAnalyticsVisit({
-        path: targetArticle ? `/post/${targetArticle.slug}` : '/',
-        articleSlug: targetArticle?.slug || '',
-        articleTitle: targetArticle?.title || 'Front Page',
-        country: chosen.country,
-        countryCode: chosen.countryCode,
-        city: chosen.city,
-        source: chosen.source,
-        deviceType: chosen.deviceType,
-        dwellSeconds: 118,
-        incrementArticleViews: Boolean(targetArticle && targetArticle.status === 'published'),
-      });
-      await loadAnalyticsSnapshot();
-      await onRefreshArticles?.();
-      setSimFeedback(
-        `Recorded test visit from ${chosen.city}, ${chosen.country} via ${chosen.source}.`,
-      );
+      const next: SiteSettings = {
+        ...siteSettings,
+        ga4MeasurementId: parsedGa4,
+        gscVerificationTag: trimmedGscTag,
+        gscSiteUrl: cleanUrl,
+      };
+      await saveAdminSettings(next);
+      await invalidateSeoCache();
+      await onRefreshBootstrap();
+      setSiteSettings(next);
+      setSeoSaved(true);
+      void loadAnalyticsSnapshot();
+      window.setTimeout(() => setSeoSaved(false), 3000);
     } catch (err) {
-      setAnalyticsError(
-        err instanceof Error ? err.message : 'Unable to record test visit.',
-      );
+      setSeoError(err instanceof Error ? err.message : 'Unable to save Google SEO settings.');
     } finally {
-      setSimulatingVisit(false);
+      setSavingSeo(false);
     }
   };
 
-  const ga4ActiveId = normalizeGa4MeasurementId(siteSettings?.ga4MeasurementId);
-  const gscMetaToken = extractGscVerificationContent(siteSettings?.gscVerificationTag);
-
   return (
-    <div className="space-y-8 max-w-6xl">
-      {/* Clean Header Bar */}
-      <div className="pb-4 border-b border-[#E5DFD5] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="font-serif-headline text-2xl sm:text-3xl font-bold text-[#141210] flex items-center gap-2.5">
-            <TrendingUp className="w-6 h-6 text-[#6a24d2]" />
-            <span>Analytics &amp; SEO</span>
-          </h2>
-          <p className="text-sm text-[#57534E] mt-1">
-            Real-time readers, geographic reach, article engagement, and Google Search integration.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={simulatingVisit}
-            onClick={() => void handleSimulateTestVisit()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-[#E5DFD5] bg-white hover:border-[#6a24d2] text-[#141210] cursor-pointer disabled:opacity-50"
-          >
-            <FlaskConical className="w-3.5 h-3.5 text-[#6a24d2]" />
-            <span>{simulatingVisit ? 'Recording...' : 'Record Test Visit'}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={loadingVisits}
-            onClick={() => void loadAnalyticsSnapshot()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-[#E5DFD5] bg-white hover:border-[#141210] text-[#44403C] cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingVisits ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSeoModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer"
-          >
-            <Settings2 className="w-3.5 h-3.5" />
-            <span>SEO &amp; Google Settings</span>
-          </button>
-        </div>
-      </div>
-
+    <div className="space-y-8">
       {analyticsError && (
-        <div className="bg-[#F5F0FF] border border-[#FECDD3] px-4 py-3 text-xs font-medium text-[#881337]">
+        <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-2xl px-5 py-4 text-[15px] font-medium text-[#DC2626]">
           {analyticsError}
         </div>
       )}
 
-      {simFeedback && (
-        <div className="bg-white border border-[#E5DFD5] border-t-2 border-t-emerald-600 px-4 py-3 text-xs font-medium text-[#141210] flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>{simFeedback}</span>
-        </div>
-      )}
-
-      {/* SECTION 1: LIVE TRAFFIC */}
+      {/* LIVE TRAFFIC */}
       <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-bold uppercase tracking-[0.14em] text-[#57534E]">
-            1. Live Traffic
-          </h3>
-          <span className="text-[11px] text-[#57534E] font-tabular">
-            90-second active heartbeat window
-          </span>
-        </div>
-
-        <div className="bg-white border border-[#E5DFD5] border-t-2 border-t-emerald-600">
-          <div className="p-5 border-b border-[#E5DFD5] flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3.5">
-              <span className="relative flex h-3 w-3 shrink-0" aria-hidden="true">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500" />
+        <div className="bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] overflow-hidden">
+          <div className="p-6 border-b border-[#E5E5EA] flex flex-wrap items-center justify-between gap-6">
+            <div className="flex items-center gap-4">
+              <span className="relative flex h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#16A34A] opacity-60" />
+                <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-[#16A34A]" />
               </span>
               <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#57534E]">
-                  Active Users Right Now
+                <div className="text-sm font-medium text-[#6E6E73]">
+                  Live Visitors Right Now
                 </div>
-                <div className="text-3xl font-bold font-tabular text-[#141210] leading-tight">
+                <div className="text-[32px] font-bold font-tabular text-[#1D1D1F] leading-tight">
                   {activeSessions.length}
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-6 text-xs text-[#57534E] font-tabular">
+            <div className="flex flex-wrap items-center gap-8 font-tabular">
               <div>
-                <span className="block text-[11px] uppercase tracking-wider">Reading Articles</span>
-                <span className="text-sm font-bold text-[#141210]">
+                <span className="block text-sm text-[#6E6E73]">Reading Articles</span>
+                <span className="text-xl font-semibold text-[#1D1D1F]">
                   {activeSessions.filter((s) => Boolean(s.articleSlug)).length}
                 </span>
               </div>
               <div>
-                <span className="block text-[11px] uppercase tracking-wider">Mobile / Desktop</span>
-                <span className="text-sm font-bold text-[#141210]">
+                <span className="block text-sm text-[#6E6E73]">Mobile / Desktop</span>
+                <span className="text-xl font-semibold text-[#1D1D1F]">
                   {activeSessions.filter((s) => s.deviceType === 'Mobile').length} /{' '}
                   {activeSessions.filter((s) => s.deviceType === 'Desktop').length}
                 </span>
               </div>
+              <button
+                type="button"
+                disabled={loadingVisits}
+                onClick={() => void loadAnalyticsSnapshot()}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${loadingVisits ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
             </div>
           </div>
 
           {activeSessions.length === 0 ? (
-            <div className="p-6 text-center text-xs text-[#57534E]">
-              No active visitors on the public site in the last 90 seconds. Open any public story or click &ldquo;Record Test Visit&rdquo; to verify live tracking.
+            <div className="p-8 text-center text-[15px] text-[#6E6E73]">
+              No active visitors right now. Live reader activity appears here automatically.
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#FAF9F7] border-b border-[#E5DFD5] text-[#57534E]">
+              <table className="w-full text-left">
+                <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73]">
                   <tr>
-                    <th className="py-2.5 px-4 font-bold uppercase tracking-wider">Currently Reading</th>
-                    <th className="py-2.5 px-4 font-bold uppercase tracking-wider">Location</th>
-                    <th className="py-2.5 px-4 font-bold uppercase tracking-wider">Source</th>
-                    <th className="py-2.5 px-4 font-bold uppercase tracking-wider">Device</th>
-                    <th className="py-2.5 px-4 font-bold uppercase tracking-wider text-right">Ping</th>
+                    <th className="py-3.5 px-5">Currently Reading</th>
+                    <th className="py-3.5 px-4">Location</th>
+                    <th className="py-3.5 px-4">Source</th>
+                    <th className="py-3.5 px-4">Device</th>
+                    <th className="py-3.5 px-5 text-right">Active</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5DFD5]">
-                  {activeSessions.slice(0, 12).map((sess) => (
-                    <tr key={sess.id} className="hover:bg-[#FAF9F7]">
-                      <td className="py-2.5 px-4 max-w-md">
-                        {sess.articleSlug ? (
-                          <Link
-                            to={`/post/${sess.articleSlug}`}
-                            className="font-semibold text-[#141210] hover:text-[#6a24d2] block truncate"
-                          >
-                            {sess.articleTitle || sess.articleSlug}
-                          </Link>
-                        ) : (
-                          <Link
-                            to={sess.path || '/'}
-                            className="font-semibold text-[#141210] hover:text-[#6a24d2] block truncate"
-                          >
-                            {sess.path === '/' ? 'Front Page (/)' : sess.path}
-                          </Link>
-                        )}
-                        <span className="text-[11px] font-tabular text-[#57534E]">
-                          {sess.path}
-                        </span>
+                <tbody className="divide-y divide-[#E5E5EA] text-[15px]">
+                  {activeSessions.slice(0, 10).map((sess) => (
+                    <tr key={sess.id} className="hover:bg-[#F5F5F7]/60">
+                      <td className="py-3.5 px-5 max-w-md">
+                        <Link
+                          to={sess.articleSlug ? `/post/${sess.articleSlug}` : sess.path || '/'}
+                          className="font-medium text-[#1D1D1F] hover:text-[#0071E3] block truncate"
+                        >
+                          {sess.articleSlug
+                            ? sess.articleTitle || sess.articleSlug
+                            : sess.path === '/'
+                              ? 'Homepage (/)'
+                              : sess.path}
+                        </Link>
                       </td>
-                      <td className="py-2.5 px-4 text-[#44403C] whitespace-nowrap">
+                      <td className="py-3.5 px-4 text-[#6E6E73] whitespace-nowrap">
                         {sess.city}, {sess.country}
                       </td>
-                      <td className="py-2.5 px-4 text-[#44403C] whitespace-nowrap">
+                      <td className="py-3.5 px-4 text-[#6E6E73] whitespace-nowrap">
                         {sess.source}
                       </td>
-                      <td className="py-2.5 px-4 text-[#44403C] whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1">
+                      <td className="py-3.5 px-4 text-[#1D1D1F] whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5">
                           {sess.deviceType === 'Mobile' ? (
-                            <Smartphone className="w-3.5 h-3.5 text-[#6a24d2]" />
+                            <Smartphone className="w-4 h-4 text-[#0071E3]" />
                           ) : (
-                            <Monitor className="w-3.5 h-3.5 text-[#6a24d2]" />
+                            <Monitor className="w-4 h-4 text-[#0071E3]" />
                           )}
-                          {sess.deviceType}
+                          <span>{sess.deviceType}</span>
                         </span>
                       </td>
-                      <td className="py-2.5 px-4 text-right font-tabular text-emerald-700 font-semibold whitespace-nowrap">
+                      <td className="py-3.5 px-5 text-right font-tabular text-[#15803D] font-medium whitespace-nowrap">
                         {formatAgo(sess.lastSeenMs, nowMs)}
                       </td>
                     </tr>
@@ -502,18 +455,9 @@ export function AnalyticsView({
         </div>
       </section>
 
-      {/* SECTION 2: AUDIENCE & LOCATIONS */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-bold uppercase tracking-[0.14em] text-[#57534E]">
-            2. Audience &amp; Locations
-          </h3>
-          <span className="text-[11px] text-[#57534E] font-tabular">
-            Based on {totalLoggedVisits.toLocaleString()} logged public visits
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+      {/* AUDIENCE LOCATIONS & SOURCES */}
+      <section className="space-y-5">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           <div className="lg:col-span-7">
             <DottedWorldMap
               countries={countryBreakdown}
@@ -521,19 +465,19 @@ export function AnalyticsView({
             />
           </div>
 
-          <div className="lg:col-span-5 bg-white border border-[#E5DFD5] flex flex-col">
-            <div className="px-4 py-3.5 border-b border-[#E5DFD5] flex items-center justify-between gap-2">
-              <h4 className="text-sm font-bold uppercase tracking-wider text-[#141210]">
+          <div className="lg:col-span-5 bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E5E5EA] flex items-center justify-between gap-3">
+              <h3 className="text-xl font-semibold text-[#1D1D1F]">
                 Top {geoMode === 'countries' ? 'Countries' : 'Cities'}
-              </h4>
-              <div className="inline-flex border border-[#E5DFD5]">
+              </h3>
+              <div className="inline-flex bg-[#F5F5F7] p-1 rounded-xl">
                 <button
                   type="button"
                   onClick={() => setGeoMode('countries')}
-                  className={`px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-lg text-sm font-medium cursor-pointer ${
                     geoMode === 'countries'
-                      ? 'bg-[#6a24d2] text-white'
-                      : 'bg-white text-[#57534E] hover:text-[#141210]'
+                      ? 'bg-white text-[#1D1D1F] shadow-xs'
+                      : 'text-[#6E6E73] hover:text-[#1D1D1F]'
                   }`}
                 >
                   Countries
@@ -541,10 +485,10 @@ export function AnalyticsView({
                 <button
                   type="button"
                   onClick={() => setGeoMode('cities')}
-                  className={`px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-lg text-sm font-medium cursor-pointer ${
                     geoMode === 'cities'
-                      ? 'bg-[#6a24d2] text-white'
-                      : 'bg-white text-[#57534E] hover:text-[#141210]'
+                      ? 'bg-white text-[#1D1D1F] shadow-xs'
+                      : 'text-[#6E6E73] hover:text-[#1D1D1F]'
                   }`}
                 >
                   Cities
@@ -554,60 +498,60 @@ export function AnalyticsView({
 
             <div className="flex-1 overflow-x-auto max-h-[340px] overflow-y-auto">
               {sortedGeoRows.length === 0 ? (
-                <div className="p-8 text-center text-xs text-[#57534E]">
-                  No geographic visits logged yet.
+                <div className="p-8 text-center text-[15px] text-[#6E6E73]">
+                  No location visits recorded yet.
                 </div>
               ) : (
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#FAF9F7] border-b border-[#E5DFD5] text-[#57534E] sticky top-0">
+                <table className="w-full text-left">
+                  <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73] sticky top-0">
                     <tr>
-                      <th className="py-2.5 px-4 font-bold uppercase tracking-wider">
+                      <th className="py-3 px-4">
                         <button
                           type="button"
                           onClick={() => toggleGeoSort('name')}
-                          className="inline-flex items-center gap-1 cursor-pointer hover:text-[#141210]"
+                          className="inline-flex items-center gap-1 cursor-pointer hover:text-[#1D1D1F]"
                         >
                           <span>{geoMode === 'countries' ? 'Country' : 'City'}</span>
-                          <ArrowUpDown className="w-3 h-3" />
+                          <ArrowUpDown className="w-3.5 h-3.5" />
                         </button>
                       </th>
-                      <th className="py-2.5 px-3 font-bold uppercase tracking-wider text-right">
+                      <th className="py-3 px-3 text-right">
                         <button
                           type="button"
                           onClick={() => toggleGeoSort('visits')}
-                          className="inline-flex items-center gap-1 cursor-pointer hover:text-[#141210]"
+                          className="inline-flex items-center gap-1 cursor-pointer hover:text-[#1D1D1F]"
                         >
                           <span>Visits</span>
-                          <ArrowUpDown className="w-3 h-3" />
+                          <ArrowUpDown className="w-3.5 h-3.5" />
                         </button>
                       </th>
-                      <th className="py-2.5 px-4 font-bold uppercase tracking-wider text-right">
+                      <th className="py-3 px-4 text-right">
                         <button
                           type="button"
                           onClick={() => toggleGeoSort('share')}
-                          className="inline-flex items-center gap-1 cursor-pointer hover:text-[#141210]"
+                          className="inline-flex items-center gap-1 cursor-pointer hover:text-[#1D1D1F]"
                         >
                           <span>Share</span>
-                          <ArrowUpDown className="w-3 h-3" />
+                          <ArrowUpDown className="w-3.5 h-3.5" />
                         </button>
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E5DFD5]">
+                  <tbody className="divide-y divide-[#E5E5EA] text-[15px]">
                     {sortedGeoRows.slice(0, 12).map((row) => {
                       const label =
                         geoMode === 'countries'
                           ? `${row.country} (${row.countryCode})`
                           : `${'city' in row ? row.city : ''}, ${row.countryCode}`;
                       return (
-                        <tr key={label} className="hover:bg-[#FAF9F7]">
-                          <td className="py-2.5 px-4 font-medium text-[#141210] truncate max-w-[170px]">
+                        <tr key={label} className="hover:bg-[#F5F5F7]/60">
+                          <td className="py-3 px-4 font-medium text-[#1D1D1F] truncate max-w-[170px]">
                             {label}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-tabular font-semibold text-[#141210]">
+                          <td className="py-3 px-3 text-right font-tabular font-semibold text-[#1D1D1F]">
                             {row.visits.toLocaleString()}
                           </td>
-                          <td className="py-2.5 px-4 text-right font-tabular text-[#57534E]">
+                          <td className="py-3 px-4 text-right font-tabular text-[#6E6E73]">
                             {row.sharePct.toFixed(1)}%
                           </td>
                         </tr>
@@ -620,30 +564,28 @@ export function AnalyticsView({
           </div>
         </div>
 
-        {/* Traffic Sources + Device Split */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div className="bg-white border border-[#E5DFD5] p-5 space-y-3">
-            <div className="flex items-center justify-between pb-2.5 border-b border-[#E5DFD5]">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-[#141210]">
-                Traffic Sources
-              </h4>
-              <span className="text-[11px] text-[#57534E] font-tabular">Referrer &amp; UTM</span>
+        {/* Traffic Sources + Device Breakdown */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E5E5EA]">
+              <h3 className="text-xl font-semibold text-[#1D1D1F]">Traffic Sources</h3>
+              <span className="text-sm text-[#6E6E73]">Where readers come from</span>
             </div>
             {trafficSources.length === 0 ? (
-              <p className="text-xs text-[#57534E] py-2">No traffic sources recorded yet.</p>
+              <p className="text-[15px] text-[#6E6E73] py-2">No visits recorded yet.</p>
             ) : (
-              <div className="space-y-2.5">
+              <div className="space-y-3.5">
                 {trafficSources.map((src) => (
-                  <div key={src.source} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[#141210]">{src.source}</span>
-                      <span className="font-tabular text-[#57534E]">
+                  <div key={src.source} className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[15px]">
+                      <span className="font-medium text-[#1D1D1F]">{src.source}</span>
+                      <span className="font-tabular text-[#6E6E73]">
                         {src.count.toLocaleString()} ({src.pct.toFixed(1)}%)
                       </span>
                     </div>
-                    <div className="w-full h-1.5 bg-[#E5DFD5]">
+                    <div className="w-full h-2 rounded-full bg-[#F5F5F7] overflow-hidden">
                       <div
-                        className="h-full bg-[#6a24d2]"
+                        className="h-full rounded-full bg-[#0071E3]"
                         style={{ width: `${Math.max(4, src.pct)}%` }}
                       />
                     </div>
@@ -653,49 +595,51 @@ export function AnalyticsView({
             )}
           </div>
 
-          <div className="bg-white border border-[#E5DFD5] p-5 space-y-3">
-            <div className="flex items-center justify-between pb-2.5 border-b border-[#E5DFD5]">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-[#141210]">
-                Device Breakdown
-              </h4>
-              <span className="text-[11px] text-[#57534E] font-tabular">Mobile vs Desktop</span>
+          <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E5E5EA]">
+              <h3 className="text-xl font-semibold text-[#1D1D1F]">Devices</h3>
+              <span className="text-sm text-[#6E6E73]">Mobile vs Desktop</span>
             </div>
             {totalLoggedVisits === 0 ? (
-              <p className="text-xs text-[#57534E] py-2">No device telemetry recorded yet.</p>
+              <p className="text-[15px] text-[#6E6E73] py-2">No visits recorded yet.</p>
             ) : (
-              <div className="space-y-3 pt-1">
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#141210]">
-                      <MobileIcon />
-                      Mobile
+              <div className="space-y-4 pt-1">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[15px]">
+                    <span className="inline-flex items-center gap-2 font-medium text-[#1D1D1F]">
+                      <Smartphone className="w-4 h-4 text-[#0071E3]" />
+                      <span>Mobile</span>
                     </span>
-                    <span className="font-tabular text-[#57534E]">
+                    <span className="font-tabular text-[#6E6E73]">
                       {deviceSplit.mobile.toLocaleString()} ({deviceSplit.mobilePct.toFixed(1)}%)
                     </span>
                   </div>
-                  <div className="w-full h-2 bg-[#E5DFD5]">
+                  <div className="w-full h-2.5 rounded-full bg-[#F5F5F7] overflow-hidden">
                     <div
-                      className="h-full bg-[#6a24d2]"
-                      style={{ width: `${deviceSplit.mobile > 0 ? Math.max(4, deviceSplit.mobilePct) : 0}%` }}
+                      className="h-full rounded-full bg-[#0071E3]"
+                      style={{
+                        width: `${deviceSplit.mobile > 0 ? Math.max(4, deviceSplit.mobilePct) : 0}%`,
+                      }}
                     />
                   </div>
                 </div>
 
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#141210]">
-                      <Monitor className="w-3.5 h-3.5 text-[#6a24d2]" />
-                      Desktop
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[15px]">
+                    <span className="inline-flex items-center gap-2 font-medium text-[#1D1D1F]">
+                      <Monitor className="w-4 h-4 text-[#1D1D1F]" />
+                      <span>Desktop</span>
                     </span>
-                    <span className="font-tabular text-[#57534E]">
+                    <span className="font-tabular text-[#6E6E73]">
                       {deviceSplit.desktop.toLocaleString()} ({deviceSplit.desktopPct.toFixed(1)}%)
                     </span>
                   </div>
-                  <div className="w-full h-2 bg-[#E5DFD5]">
+                  <div className="w-full h-2.5 rounded-full bg-[#F5F5F7] overflow-hidden">
                     <div
-                      className="h-full bg-[#141210]"
-                      style={{ width: `${deviceSplit.desktop > 0 ? Math.max(4, deviceSplit.desktopPct) : 0}%` }}
+                      className="h-full rounded-full bg-[#1D1D1F]"
+                      style={{
+                        width: `${deviceSplit.desktop > 0 ? Math.max(4, deviceSplit.desktopPct) : 0}%`,
+                      }}
                     />
                   </div>
                 </div>
@@ -705,44 +649,30 @@ export function AnalyticsView({
         </div>
       </section>
 
-      {/* SECTION 3: TOP PERFORMING ARTICLES */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-bold uppercase tracking-[0.14em] text-[#57534E]">
-            3. Top Performing Articles
-          </h3>
-          <span className="text-[11px] text-[#57534E] font-tabular">
-            Ranked by verified total views
-          </span>
+      {/* TOP PERFORMING ARTICLES */}
+      <section className="bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] overflow-hidden">
+        <div className="px-6 py-4 border-b border-[#E5E5EA] flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xl font-semibold text-[#1D1D1F]">Top Performing Articles</h3>
+          <span className="text-sm text-[#6E6E73]">Ranked by total reads</span>
         </div>
 
-        <div className="bg-white border border-[#E5DFD5] overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[#FAF9F7] border-b border-[#E5DFD5] text-[#57534E]">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73]">
               <tr>
-                <th className="py-3 px-4 font-bold uppercase tracking-wider">Article</th>
-                <th className="py-3 px-4 font-bold uppercase tracking-wider text-right">
-                  Total Views
-                </th>
-                <th className="py-3 px-4 font-bold uppercase tracking-wider text-right">
-                  Live Readers
-                </th>
-                <th className="py-3 px-4 font-bold uppercase tracking-wider text-right">
-                  Avg Read Time
-                </th>
-                <th className="py-3 px-4 font-bold uppercase tracking-wider">
-                  Top Source
-                </th>
-                <th className="py-3 px-4 font-bold uppercase tracking-wider text-right">
-                  Actions
-                </th>
+                <th className="py-3.5 px-5">Article</th>
+                <th className="py-3.5 px-4 text-right">Total Reads</th>
+                <th className="py-3.5 px-4 text-right">Live Now</th>
+                <th className="py-3.5 px-4 text-right">Avg Time</th>
+                <th className="py-3.5 px-4">Top Source</th>
+                <th className="py-3.5 px-5 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E5DFD5]">
+            <tbody className="divide-y divide-[#E5E5EA] text-[15px]">
               {topArticles.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-[#57534E]">
-                    No published articles recorded yet.
+                  <td colSpan={6} className="py-10 text-center text-[#6E6E73]">
+                    No published articles yet.
                   </td>
                 </tr>
               ) : (
@@ -758,57 +688,57 @@ export function AnalyticsView({
                     articleMetricsMap.topSourceBySlug.get(art.slug) || '—';
 
                   return (
-                    <tr key={art.id} className="hover:bg-[#FAF9F7]">
-                      <td className="py-3 px-4 max-w-sm">
+                    <tr key={art.id} className="hover:bg-[#F5F5F7]/60">
+                      <td className="py-3.5 px-5 max-w-sm">
                         <Link
                           to={`/post/${art.slug}`}
-                          className="font-bold text-[#141210] hover:text-[#6a24d2] block truncate"
+                          className="font-medium text-[#1D1D1F] hover:text-[#0071E3] block truncate"
                         >
                           {art.title}
                         </Link>
-                        <div className="text-[11px] text-[#57534E]">
-                          {art.categoryName || 'News'} · /post/{art.slug}
+                        <div className="text-[13px] text-[#6E6E73]">
+                          {art.categoryName || 'News'}
                         </div>
                       </td>
-                      <td className="py-3 px-4 text-right font-tabular font-bold text-[#141210] whitespace-nowrap">
+                      <td className="py-3.5 px-4 text-right font-tabular font-semibold text-[#1D1D1F] whitespace-nowrap">
                         {(art.viewsCount || 0).toLocaleString()}
                       </td>
-                      <td className="py-3 px-4 text-right font-tabular whitespace-nowrap">
+                      <td className="py-3.5 px-4 text-right font-tabular whitespace-nowrap">
                         {liveReaders > 0 ? (
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
-                            <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                          <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D]">
+                            <span className="w-2 h-2 rounded-full bg-[#16A34A]" />
                             {liveReaders}
                           </span>
                         ) : (
-                          <span className="text-[#A8A29E]">0</span>
+                          <span className="text-[#86868B]">0</span>
                         )}
                       </td>
-                      <td className="py-3 px-4 text-right font-tabular text-[#44403C] whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1 justify-end">
-                          <Clock className="w-3 h-3 text-[#57534E]" />
+                      <td className="py-3.5 px-4 text-right font-tabular text-[#6E6E73] whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5 justify-end">
+                          <Clock className="w-3.5 h-3.5" />
                           {formatDwellSeconds(avgDwell)}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-[#44403C] whitespace-nowrap">
+                      <td className="py-3.5 px-4 text-[#1D1D1F] whitespace-nowrap">
                         {topSource}
                       </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
+                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
                           <Link
                             to={`/post/${art.slug}`}
-                            className="p-1.5 text-[#57534E] hover:text-[#6a24d2] border border-[#E5DFD5] bg-white"
+                            className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5EA] text-[#6E6E73] hover:text-[#0071E3]"
                             ariaLabel={`Open ${art.title}`}
                           >
-                            <ExternalLink className="w-3.5 h-3.5" />
+                            <ExternalLink className="w-4 h-4" />
                           </Link>
                           {onEditArticle && (
                             <button
                               type="button"
                               onClick={() => onEditArticle(art)}
-                              className="p-1.5 text-[#57534E] hover:text-[#141210] border border-[#E5DFD5] bg-white cursor-pointer"
+                              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5EA] text-[#6E6E73] hover:text-[#1D1D1F] cursor-pointer"
                               aria-label={`Edit ${art.title}`}
                             >
-                              <Edit3 className="w-3.5 h-3.5" />
+                              <Edit3 className="w-4 h-4" />
                             </button>
                           )}
                         </div>
@@ -822,281 +752,169 @@ export function AnalyticsView({
         </div>
       </section>
 
-      {/* SECTION 4: GOOGLE SEO (SEARCH CONSOLE) */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-bold uppercase tracking-[0.14em] text-[#57534E]">
-            4. Google SEO (Search Console &amp; GA4)
-          </h3>
-          <button
-            type="button"
-            onClick={() => setSeoModalOpen(true)}
-            className="text-xs font-semibold text-[#6a24d2] hover:underline cursor-pointer"
-          >
-            Configure GA4 &amp; Search Console →
-          </button>
-        </div>
-
-        {/* Integration Status Banner */}
-        <div className="bg-white border border-[#E5DFD5] p-5 grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="border border-[#E5DFD5] p-3.5">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#57534E]">
-              GA4 Tracking Tag
-            </div>
-            <div className="text-sm font-bold font-tabular text-[#141210] mt-1">
-              {ga4ActiveId ? ga4ActiveId : 'Not configured'}
-            </div>
-            <div className="text-[11px] text-[#57534E] mt-0.5">
-              {ga4ActiveId
-                ? 'Active in live site <head>'
-                : 'Add G-XXXXXXXXXX in SEO & Google Settings'}
-            </div>
+      {/* GOOGLE ANALYTICS & SEARCH CONSOLE SETTINGS */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <form
+          onSubmit={handleSaveGoogleSeo}
+          className="lg:col-span-6 bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5"
+        >
+          <div className="pb-3 border-b border-[#E5E5EA]">
+            <h3 className="text-xl font-semibold text-[#1D1D1F]">
+              Google Analytics &amp; Search Console
+            </h3>
+            <p className="text-sm text-[#6E6E73] mt-1">
+              Add your GA4 ID and Google Search Console tag. Changes apply to all public pages right away.
+            </p>
           </div>
 
-          <div className="border border-[#E5DFD5] p-3.5">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#57534E]">
-              Site Verification Meta Tag
+          {seoError && (
+            <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm font-medium text-[#DC2626]">
+              {seoError}
             </div>
-            <div className="text-sm font-bold font-tabular text-[#141210] mt-1 truncate">
-              {gscMetaToken ? 'Active in <head>' : 'Not configured'}
-            </div>
-            <div className="text-[11px] text-[#57534E] mt-0.5 truncate font-tabular">
-              {gscMetaToken
-                ? `Token: ${gscMetaToken}`
-                : 'Paste google-site-verification tag in Settings'}
-            </div>
-          </div>
+          )}
 
-          <div className="border border-[#E5DFD5] p-3.5">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#57534E]">
-              Search Console API Status
-            </div>
-            <div className="text-sm font-bold text-[#141210] mt-1 truncate">
-              {loadingGsc
-                ? 'Checking Search Console...'
-                : searchConsole?.status === 'linked'
-                  ? 'Connected (28-day window)'
-                  : searchConsole?.status === 'needs_auth'
-                    ? 'Authorization Required'
-                    : searchConsole?.status === 'error'
-                      ? 'Connection Error'
-                      : 'Not Linked'}
-            </div>
-            <div className="text-[11px] text-[#57534E] mt-0.5 truncate">
-              {searchConsole?.siteUrl
-                ? searchConsole.siteUrl
-                : 'Set Property URL in SEO & Google Settings'}
-            </div>
-          </div>
-        </div>
-
-        {/* 4 Search Console KPI Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            {
-              label: 'Total Clicks',
-              value:
-                searchConsole?.status === 'linked'
-                  ? searchConsole.totalClicks.toLocaleString()
-                  : '—',
-            },
-            {
-              label: 'Total Impressions',
-              value:
-                searchConsole?.status === 'linked'
-                  ? searchConsole.totalImpressions.toLocaleString()
-                  : '—',
-            },
-            {
-              label: 'Average CTR',
-              value:
-                searchConsole?.status === 'linked'
-                  ? `${(searchConsole.averageCtr * 100).toFixed(2)}%`
-                  : '—',
-            },
-            {
-              label: 'Average Position',
-              value:
-                searchConsole?.status === 'linked' && searchConsole.averagePosition > 0
-                  ? searchConsole.averagePosition.toFixed(1)
-                  : '—',
-            },
-          ].map((metric) => (
-            <div
-              key={metric.label}
-              className="bg-white border border-[#E5DFD5] p-4 border-t-2 border-t-[#141210]"
+          <div>
+            <label
+              htmlFor="analytics-ga4-id"
+              className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
             >
-              <div className="text-[11px] font-bold uppercase tracking-wider text-[#57534E]">
-                {metric.label}
-              </div>
-              <div className="text-2xl font-bold font-tabular text-[#141210] mt-1">
-                {metric.value}
-              </div>
-            </div>
-          ))}
-        </div>
+              <LineChart className="w-4 h-4 text-[#0071E3]" />
+              <span>Google Analytics 4 (GA4) ID</span>
+            </label>
+            <input
+              id="analytics-ga4-id"
+              type="text"
+              value={ga4Input}
+              onChange={(e) => setGa4Input(e.target.value)}
+              placeholder="G-XXXXXXXXXX"
+              className={inputClass}
+            />
+          </div>
 
-        {/* Honest Connect / Empty State when Search Console API is not yet linked */}
-        {searchConsole && searchConsole.status !== 'linked' && (
-          <div className="bg-white border border-[#E5DFD5] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <Search className="w-5 h-5 text-[#6a24d2] shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <div className="text-sm font-bold text-[#141210]">
-                  {searchConsole.status === 'unlinked'
-                    ? 'Connect Google Search Console to view Search Keywords & Impressions'
-                    : searchConsole.status === 'needs_auth'
-                      ? 'Search Console Property Linked — OAuth Scope Required'
-                      : 'Search Console Sync Notice'}
-                </div>
-                <p className="text-xs text-[#57534E] max-w-2xl">
-                  {searchConsole.errorMessage ||
-                    'Add your Search Console verification meta tag and Property URL in SEO & Google Settings. Real keyword clicks, impressions, and average position will appear here once authorized.'}
-                </p>
-              </div>
-            </div>
+          <div>
+            <label
+              htmlFor="analytics-gsc-tag"
+              className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
+            >
+              <Search className="w-4 h-4 text-[#0071E3]" />
+              <span>Search Console Verification Meta Tag</span>
+            </label>
+            <input
+              id="analytics-gsc-tag"
+              type="text"
+              value={gscTagInput}
+              onChange={(e) => setGscTagInput(e.target.value)}
+              placeholder='<meta name="google-site-verification" content="your-token" />'
+              className={inputClass}
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="analytics-gsc-url"
+              className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
+            >
+              <Globe className="w-4 h-4 text-[#0071E3]" />
+              <span>Search Console Property URL (Optional)</span>
+            </label>
+            <input
+              id="analytics-gsc-url"
+              type="text"
+              value={gscUrlInput}
+              onChange={(e) => setGscUrlInput(e.target.value)}
+              placeholder="https://trendkhabar.com/"
+              className={inputClass}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
-              type="button"
-              onClick={() => setSeoModalOpen(true)}
-              className="px-4 py-2 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white whitespace-nowrap shrink-0 cursor-pointer"
+              type="submit"
+              disabled={savingSeo || !siteSettings}
+              className="min-h-[44px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
             >
-              Connect Search Console
+              {savingSeo ? 'Saving...' : 'Save SEO Settings'}
             </button>
+            {seoSaved && (
+              <span className="inline-flex items-center gap-1.5 text-sm font-medium text-[#15803D] bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-3.5 py-2">
+                <Check className="w-4 h-4" />
+                <span>Settings Saved</span>
+              </span>
+            )}
           </div>
-        )}
+        </form>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Top Search Keywords */}
-          <div className="lg:col-span-5 bg-white border border-[#E5DFD5] overflow-x-auto">
-            <div className="px-4 py-3.5 border-b border-[#E5DFD5] flex items-center justify-between">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-[#141210]">
-                Top Search Keywords
-              </h4>
-              <span className="text-[11px] text-[#57534E]">Search Console</span>
-            </div>
-            {searchConsole?.status === 'linked' && searchConsole.topKeywords.length > 0 ? (
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#FAF9F7] border-b border-[#E5DFD5] text-[#57534E]">
+        <div className="lg:col-span-6">
+          <IndexingServiceAccountBox />
+        </div>
+      </section>
+
+      {/* SEARCH CONSOLE PERFORMANCE (Shown clearly when connected) */}
+      {searchConsole?.status === 'linked' && (
+        <section className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              { label: 'Google Clicks (28d)', value: searchConsole.totalClicks.toLocaleString() },
+              { label: 'Impressions (28d)', value: searchConsole.totalImpressions.toLocaleString() },
+              { label: 'Average CTR', value: `${(searchConsole.averageCtr * 100).toFixed(2)}%` },
+              {
+                label: 'Average Position',
+                value:
+                  searchConsole.averagePosition > 0
+                    ? searchConsole.averagePosition.toFixed(1)
+                    : '—',
+              },
+            ].map((metric) => (
+              <div
+                key={metric.label}
+                className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+              >
+                <div className="text-sm font-medium text-[#6E6E73]">{metric.label}</div>
+                <div className="text-[28px] font-bold font-tabular text-[#1D1D1F] mt-1">
+                  {metric.value}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {searchConsole.topKeywords.length > 0 && (
+            <div className="bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] overflow-x-auto">
+              <div className="px-6 py-4 border-b border-[#E5E5EA] flex items-center justify-between">
+                <h3 className="text-xl font-semibold text-[#1D1D1F]">Top Google Searches</h3>
+                <span className="text-sm text-[#6E6E73]">
+                  {loadingGsc ? 'Refreshing...' : 'Last 28 days'}
+                </span>
+              </div>
+              <table className="w-full text-left">
+                <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73]">
                   <tr>
-                    <th className="py-2.5 px-4 font-bold uppercase tracking-wider">Query</th>
-                    <th className="py-2.5 px-3 font-bold uppercase tracking-wider text-right">Clicks</th>
-                    <th className="py-2.5 px-3 font-bold uppercase tracking-wider text-right">Impr.</th>
-                    <th className="py-2.5 px-4 font-bold uppercase tracking-wider text-right">Pos.</th>
+                    <th className="py-3.5 px-5">Search Query</th>
+                    <th className="py-3.5 px-4 text-right">Clicks</th>
+                    <th className="py-3.5 px-4 text-right">Impressions</th>
+                    <th className="py-3.5 px-5 text-right">Position</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5DFD5]">
+                <tbody className="divide-y divide-[#E5E5EA] text-[15px]">
                   {searchConsole.topKeywords.map((kw) => (
-                    <tr key={kw.query} className="hover:bg-[#FAF9F7]">
-                      <td className="py-2.5 px-4 font-medium text-[#141210] truncate max-w-[160px]">
-                        {kw.query}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-tabular font-semibold">
+                    <tr key={kw.query} className="hover:bg-[#F5F5F7]/60">
+                      <td className="py-3.5 px-5 font-medium text-[#1D1D1F]">{kw.query}</td>
+                      <td className="py-3.5 px-4 text-right font-tabular font-semibold text-[#1D1D1F]">
                         {kw.clicks.toLocaleString()}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-tabular text-[#57534E]">
+                      <td className="py-3.5 px-4 text-right font-tabular text-[#6E6E73]">
                         {kw.impressions.toLocaleString()}
                       </td>
-                      <td className="py-2.5 px-4 text-right font-tabular text-[#57534E]">
+                      <td className="py-3.5 px-5 text-right font-tabular text-[#6E6E73]">
                         {kw.position.toFixed(1)}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-            ) : (
-              <div className="p-8 text-center text-xs text-[#57534E]">
-                No Search Console keyword data synced yet. Link a verified Search Console property to populate top queries.
-              </div>
-            )}
-          </div>
-
-          {/* Article Indexing & SEO Status */}
-          <div className="lg:col-span-7 bg-white border border-[#E5DFD5] overflow-x-auto">
-            <div className="px-4 py-3.5 border-b border-[#E5DFD5] flex items-center justify-between">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-[#141210] flex items-center gap-1.5">
-                <Globe className="w-3.5 h-3.5 text-[#6a24d2]" />
-                <span>Article Indexing &amp; SEO Status</span>
-              </h4>
-              <span className="text-[11px] text-[#57534E] font-tabular">
-                {topArticles.length} published URLs
-              </span>
             </div>
-
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#FAF9F7] border-b border-[#E5DFD5] text-[#57534E]">
-                <tr>
-                  <th className="py-2.5 px-4 font-bold uppercase tracking-wider">Canonical URL</th>
-                  <th className="py-2.5 px-3 font-bold uppercase tracking-wider">Meta Tags</th>
-                  <th className="py-2.5 px-4 font-bold uppercase tracking-wider text-right">
-                    Indexing / GSC
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E5DFD5]">
-                {topArticles.length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="py-8 text-center text-[#57534E]">
-                      No published articles available.
-                    </td>
-                  </tr>
-                ) : (
-                  topArticles.slice(0, 8).map((art) => {
-                    const pathKey = `/post/${art.slug}`;
-                    const gscRow = searchConsole?.pageMetrics[pathKey];
-                    const hasSeoMeta = Boolean(art.seoTitle && art.seoDescription);
-                    return (
-                      <tr key={art.id} className="hover:bg-[#FAF9F7]">
-                        <td className="py-2.5 px-4 max-w-[230px]">
-                          <Link
-                            to={pathKey}
-                            className="font-medium text-[#141210] hover:text-[#6a24d2] block truncate"
-                          >
-                            {art.title}
-                          </Link>
-                          <span className="text-[11px] font-tabular text-[#57534E] block truncate">
-                            {pathKey}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap">
-                          {hasSeoMeta ? (
-                            <span className="text-emerald-700 font-semibold">Complete</span>
-                          ) : (
-                            <span className="text-amber-700 font-semibold">Needs Meta</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-tabular whitespace-nowrap">
-                          {gscRow ? (
-                            <span className="text-[#141210] font-semibold">
-                              Indexed · {gscRow.clicks} clicks · #{gscRow.position.toFixed(1)}
-                            </span>
-                          ) : searchConsole?.status === 'linked' ? (
-                            <span className="text-[#57534E]">Not in 28d GSC data</span>
-                          ) : (
-                            <span className="text-[#57534E]">Awaiting GSC link</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <GoogleSeoSettingsModal
-        open={seoModalOpen}
-        onClose={() => setSeoModalOpen(false)}
-        onRefreshBootstrap={onRefreshBootstrap}
-        onSaved={() => {
-          void loadAnalyticsSnapshot();
-        }}
-      />
+          )}
+        </section>
+      )}
     </div>
   );
-}
-
-function MobileIcon() {
-  return <Smartphone className="w-3.5 h-3.5 text-[#6a24d2]" />;
 }

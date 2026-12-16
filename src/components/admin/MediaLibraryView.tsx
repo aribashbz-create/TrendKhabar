@@ -136,7 +136,7 @@ export function MediaLibraryView({
       setError(
         err instanceof Error
           ? err.message
-          : 'Could not grant public reader permission on this Drive file.',
+          : 'Could not update Google Drive file sharing permissions.',
       );
       setPendingPublicShare(null);
     } finally {
@@ -149,7 +149,7 @@ export function MediaLibraryView({
     if (!externalUrl.trim()) return;
     const user = auth.currentUser;
     if (!user) {
-      setError('Connect your authorized Google publisher account to register media URLs.');
+      setError('Connect your Google account to save image URLs.');
       setNeedsDriveAuth(true);
       return;
     }
@@ -158,7 +158,7 @@ export function MediaLibraryView({
     try {
       await addAdminMediaAsset(user, {
         url: externalUrl.trim(),
-        altText: altText.trim() || 'Editorial photograph',
+        altText: altText.trim() || 'News photo',
         filename: externalUrl.split('/').pop()?.split('?')[0] || 'image.jpg',
       });
       setExternalUrl('');
@@ -178,7 +178,7 @@ export function MediaLibraryView({
       setConfirmDeleteId(null);
       setItems((prev) => prev.filter((item) => item.id !== id));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to delete media asset.');
+      setError(err instanceof Error ? err.message : 'Unable to delete image.');
     }
   };
 
@@ -193,18 +193,18 @@ export function MediaLibraryView({
 
   return (
     <div className="space-y-6">
-      <div className="bg-[#FFFFFF] border border-[#E5DFD5] p-5 space-y-4">
+      <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-5 space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
           <div>
-            <label className="block text-xs font-semibold text-[#141210] mb-1">
-              Image Alt Text / Caption (for SEO &amp; Accessibility)
+            <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+              Image Description / Alt Text
             </label>
             <input
               type="text"
               value={altText}
               onChange={(e) => setAltText(e.target.value)}
-              placeholder="Describe the photograph..."
-              className="w-full border border-[#E5DFD5] bg-white px-3 py-2 text-sm focus:outline-none focus:border-[#6a24d2]"
+              placeholder="Describe what is in the photo..."
+              className="w-full min-h-[42px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2 text-[15px] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3]"
             />
           </div>
 
@@ -213,21 +213,21 @@ export function MediaLibraryView({
               type="button"
               disabled={busy}
               onClick={() => void launchDrivePicker()}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
             >
-              <FolderOpen className="w-3.5 h-3.5" />
-              <span>{busy ? 'Opening Picker...' : 'Choose Image from Google Drive'}</span>
+              <FolderOpen className="w-4 h-4" />
+              <span>{busy ? 'Opening...' : 'Pick from Google Drive'}</span>
             </button>
           </div>
         </div>
 
         {needsDriveAuth && (
-          <div className="bg-white border border-[#E5DFD5] p-4 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-[#44403C]">
-              Authorize your Google account session to browse images via Google Drive Picker:
+          <div className="bg-white border border-[#E5E5EA] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-[#6E6E73]">
+              Sign in with Google to browse your Google Drive photos:
             </p>
             <GoogleSignInButton
-              label="Authorize Google Drive"
+              label="Connect Google Drive"
               disabled={busy}
               onClick={() => void handleAuthorizeDriveAndPick()}
             />
@@ -235,25 +235,25 @@ export function MediaLibraryView({
         )}
 
         {pendingPublicShare && (
-          <div className="bg-[#F5F0FF] border border-[#FECDD3] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <p className="text-xs text-[#881337]">
-              Selected <strong>{pendingPublicShare.name}</strong>. Make this Drive image readable to public website visitors?
+          <div className="bg-[#EFF6FF] border border-[#BFDBFE] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-sm text-[#1D1D1F]">
+              Selected <strong>{pendingPublicShare.name}</strong>. Make it visible to website readers?
             </p>
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleConfirmPublicShare()}
-                className="px-3 py-1.5 text-xs font-semibold bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer"
+                className="min-h-[38px] px-4 rounded-lg text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer"
               >
-                Make Publicly Readable
+                Make Public
               </button>
               <button
                 type="button"
                 onClick={() => setPendingPublicShare(null)}
-                className="px-3 py-1.5 text-xs border border-[#FECDD3] bg-white text-[#881337] cursor-pointer"
+                className="min-h-[38px] px-4 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] cursor-pointer"
               >
-                Keep Current Sharing
+                Skip
               </button>
             </div>
           </div>
@@ -261,52 +261,52 @@ export function MediaLibraryView({
 
         <form
           onSubmit={handleAddUrl}
-          className="flex flex-col sm:flex-row gap-2 pt-3 border-t border-[#E5DFD5]"
+          className="flex flex-col sm:flex-row gap-2.5 pt-3 border-t border-[#E5E5EA]"
         >
           <input
             type="text"
             value={externalUrl}
             onChange={(e) => setExternalUrl(e.target.value)}
-            placeholder="Register an existing HTTPS or static image URL..."
-            className="flex-1 border border-[#E5DFD5] bg-white px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2]"
+            placeholder="Or paste an image URL (https://...)..."
+            className="flex-1 min-h-[42px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2 text-[15px] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3]"
           />
           <button
             type="submit"
             disabled={busy}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold border border-[#E5DFD5] bg-white hover:border-[#6a24d2] text-[#141210] cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer"
           >
-            <LinkIcon className="w-3.5 h-3.5" />
-            <span>Save URL</span>
+            <LinkIcon className="w-4 h-4" />
+            <span>Add URL</span>
           </button>
         </form>
 
-        {error && <p className="text-xs font-medium text-[#6a24d2]">{error}</p>}
+        {error && <p className="text-sm font-medium text-[#DC2626]">{error}</p>}
       </div>
 
       {items.length > 0 && (
         <div className="relative max-w-sm">
-          <Search className="w-4 h-4 text-[#57534E] absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[#6E6E73] absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter media by filename or alt text..."
-            className="w-full border border-[#E5DFD5] bg-white pl-9 pr-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2]"
+            placeholder="Search saved photos..."
+            className="w-full min-h-[42px] rounded-xl border border-[#D2D2D7] bg-white pl-10 pr-3.5 py-2 text-[15px] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3]"
           />
         </div>
       )}
 
       {loading ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-          <div className="aspect-[4/3] bg-[#FFFFFF] animate-pulse" />
-          <div className="aspect-[4/3] bg-[#FFFFFF] animate-pulse" />
-          <div className="aspect-[4/3] bg-[#FFFFFF] animate-pulse" />
+          <div className="aspect-[4/3] rounded-xl bg-[#F5F5F7] animate-pulse" />
+          <div className="aspect-[4/3] rounded-xl bg-[#F5F5F7] animate-pulse" />
+          <div className="aspect-[4/3] rounded-xl bg-[#F5F5F7] animate-pulse" />
         </div>
       ) : filteredItems.length === 0 ? (
-        <div className="bg-[#FFFFFF] border border-[#E5DFD5] p-10 text-center text-sm text-[#57534E]">
+        <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center text-[15px] text-[#6E6E73]">
           {items.length === 0
-            ? 'No media assets saved yet. Choose an image from Google Drive or register an image URL above.'
-            : 'No media items match your search filter.'}
+            ? 'No saved photos yet. Pick an image from Google Drive or paste an image URL above.'
+            : 'No photos match your search.'}
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
@@ -315,9 +315,9 @@ export function MediaLibraryView({
             return (
               <div
                 key={item.id}
-                className="bg-white border border-[#E5DFD5] flex flex-col overflow-hidden"
+                className="bg-white border border-[#E5E5EA] rounded-2xl flex flex-col overflow-hidden"
               >
-                <div className="aspect-[4/3] bg-[#FFFFFF] overflow-hidden">
+                <div className="aspect-[4/3] bg-[#F5F5F7] overflow-hidden">
                   <img
                     src={src}
                     alt={item.altText || item.filename}
@@ -325,24 +325,24 @@ export function MediaLibraryView({
                     className="w-full h-full object-cover"
                   />
                 </div>
-                <div className="p-3 flex-1 flex flex-col justify-between gap-2">
+                <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
                   <div>
-                    <p className="text-xs font-semibold text-[#141210] truncate">
+                    <p className="text-sm font-medium text-[#1D1D1F] truncate">
                       {item.filename}
                     </p>
-                    <p className="text-[11px] text-[#57534E] line-clamp-1">
-                      {item.altText || 'No alt text'}
+                    <p className="text-[13px] text-[#6E6E73] line-clamp-1">
+                      {item.altText || 'No description'}
                     </p>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E5DFD5]">
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E5E5EA]">
                     {pickerMode && onSelect ? (
                       <button
                         type="button"
                         onClick={() => onSelect(src, item.altText || item.filename)}
-                        className="flex-1 py-1.5 text-xs font-semibold bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer"
+                        className="flex-1 min-h-[38px] rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer"
                       >
-                        Select Image
+                        Use Image
                       </button>
                     ) : (
                       <button
@@ -352,12 +352,12 @@ export function MediaLibraryView({
                           setCopiedId(item.id);
                           setTimeout(() => setCopiedId(null), 1500);
                         }}
-                        className="text-xs font-medium text-[#57534E] hover:text-[#6a24d2] inline-flex items-center gap-1 cursor-pointer"
+                        className="text-sm font-medium text-[#6E6E73] hover:text-[#0071E3] inline-flex items-center gap-1 cursor-pointer"
                       >
                         {copiedId === item.id ? (
                           <>
-                            <Check className="w-3 h-3 text-[#6a24d2]" />
-                            <span className="text-[#6a24d2]">Copied URL</span>
+                            <Check className="w-4 h-4 text-[#15803D]" />
+                            <span className="text-[#15803D]">Copied</span>
                           </>
                         ) : (
                           <span>Copy URL</span>
@@ -365,20 +365,20 @@ export function MediaLibraryView({
                       </button>
                     )}
 
-                    {!pickerMode && (
-                      confirmDeleteId === item.id ? (
-                        <span className="inline-flex items-center gap-1">
+                    {!pickerMode &&
+                      (confirmDeleteId === item.id ? (
+                        <span className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => void handleDelete(item.id)}
-                            className="px-2 py-0.5 text-[11px] font-semibold bg-[#6a24d2] text-white cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg text-[13px] font-medium bg-[#DC2626] text-white cursor-pointer"
                           >
-                            Confirm
+                            Delete
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
-                            className="px-2 py-0.5 text-[11px] border border-[#E5DFD5] bg-white cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg text-[13px] border border-[#D2D2D7] bg-white cursor-pointer"
                           >
                             Cancel
                           </button>
@@ -387,13 +387,12 @@ export function MediaLibraryView({
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(item.id)}
-                          className="p-1 text-[#57534E] hover:text-[#6a24d2] cursor-pointer"
-                          aria-label="Delete media item"
+                          className="p-1.5 rounded-lg text-[#6E6E73] hover:text-[#DC2626] cursor-pointer"
+                          aria-label="Delete photo"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-4 h-4" />
                         </button>
-                      )
-                    )}
+                      ))}
                   </div>
                 </div>
               </div>

@@ -1,5 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Clock, Flame, FolderOpen, Globe, Image as ImageIcon, Plus, Save, Send, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  Clock,
+  Flame,
+  FolderOpen,
+  Globe,
+  Image as ImageIcon,
+  Plus,
+  Save,
+  Send,
+  X,
+} from 'lucide-react';
 import {
   auth,
   clearWorkspaceAccessToken,
@@ -230,21 +241,21 @@ export function ArticleEditor({
   const handleSave = async (overrideStatus?: 'draft' | 'published' | 'scheduled') => {
     const user = auth.currentUser;
     if (!user) {
-      setError('Cloud Firestore writes require connecting an authorized Google publisher account.');
+      setError('Please connect your Google account to save or publish articles.');
       return;
     }
 
     const targetStatus = overrideStatus || status;
     if (!title.trim()) {
-      setError('Headline title is required.');
+      setError('Please enter a headline for this article.');
       return;
     }
     if (targetStatus === 'published' && plainWordCount === 0 && !content.includes('<img')) {
-      setError('Please add article body copy before publishing.');
+      setError('Please write the article body before publishing.');
       return;
     }
     if (targetStatus === 'scheduled' && !scheduledFor) {
-      setError('Please choose a scheduled publication date and time.');
+      setError('Please choose a publish date and time.');
       return;
     }
 
@@ -291,21 +302,20 @@ export function ArticleEditor({
         initialArticle,
       );
       await invalidateSeoCache();
-      let savedNotice = 'Article saved to Firestore.';
+      let savedNotice = 'Draft Saved.';
       if (targetStatus === 'published') {
         const idxAttempt = await requestUrlIndexing(`/post/${finalSlug}`, 'URL_UPDATED');
         if (idxAttempt.ok) {
-          savedNotice = `Article published & Instant Indexing ping sent to Google (${idxAttempt.url}).`;
-        } else if (idxAttempt.status === 'not_configured') {
-          savedNotice =
-            'Article published to Firestore & sitemaps updated. (Add Google Service Account JSON in SEO Settings to enable automatic Google Indexing API pings.)';
+          savedNotice = 'Article Published and sent to Google Indexing.';
         } else {
-          savedNotice = `Article published to Firestore. Google Indexing note: ${idxAttempt.message}`;
+          savedNotice = 'Article Published.';
         }
+      } else if (targetStatus === 'scheduled') {
+        savedNotice = 'Article Scheduled.';
       }
       await onSaved(savedNotice);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save article.');
+      setError(err instanceof Error ? err.message : 'Unable to save article.');
     } finally {
       setSaving(false);
     }
@@ -336,19 +346,30 @@ export function ArticleEditor({
       initialArticle.trendingExpiresAtMs > 0,
   );
 
+  const inputClass =
+    'w-full min-h-[42px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20';
+
   return (
     <div className="space-y-6">
-      <div className="bg-[#FFFFFF] border border-[#E5DFD5] p-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="font-serif-headline text-2xl font-bold text-[#141210]">
-            {initialArticle ? 'Edit Dispatch' : 'Compose New Dispatch'}
-          </h2>
-          <div className="flex flex-wrap items-center gap-3 text-xs text-[#57534E] mt-1 font-tabular">
-            <span>{plainWordCount.toLocaleString()} words</span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-[#6a24d2]" />
-              Estimated {liveReadMinutes} min read
+      <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0071E3] hover:underline cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to Posts</span>
+          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-xl sm:text-2xl font-semibold text-[#1D1D1F]">
+              {initialArticle ? 'Edit Article' : 'New Article'}
+            </h2>
+            <span className="inline-flex items-center gap-1.5 text-sm text-[#6E6E73] font-tabular">
+              <span>{plainWordCount.toLocaleString()} words</span>
+              <span aria-hidden="true">·</span>
+              <Clock className="w-4 h-4 text-[#0071E3]" />
+              <span>{liveReadMinutes} min read</span>
             </span>
           </div>
         </div>
@@ -356,16 +377,9 @@ export function ArticleEditor({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={onCancel}
-            className="px-4 py-2 text-xs font-semibold border border-[#E5DFD5] bg-white text-[#44403C] hover:border-[#141210] cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
             disabled={saving}
             onClick={() => void handleSave('draft')}
-            className="px-4 py-2 text-xs font-semibold border border-[#E5DFD5] bg-white text-[#141210] hover:border-[#6a24d2] cursor-pointer disabled:opacity-50"
+            className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] hover:bg-[#F5F5F7] cursor-pointer disabled:opacity-50"
           >
             Save Draft
           </button>
@@ -374,27 +388,27 @@ export function ArticleEditor({
               type="button"
               disabled={pinging || saving}
               onClick={() => void handleManualPingGoogle()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-[#E5DFD5] bg-white text-[#6a24d2] hover:border-[#6a24d2] cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white text-[#0071E3] hover:bg-[#EFF6FF] cursor-pointer disabled:opacity-50"
             >
-              <Send className="w-3.5 h-3.5" />
-              <span>{pinging ? 'Pinging Google...' : 'Ping Google Indexing'}</span>
+              <Send className="w-4 h-4" />
+              <span>{pinging ? 'Sending...' : 'Ping Google'}</span>
             </button>
           )}
           <button
             type="button"
             disabled={saving}
             onClick={() => void handleSave(status === 'scheduled' ? 'scheduled' : 'published')}
-            className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
           >
-            <Save className="w-3.5 h-3.5" />
+            <Save className="w-4 h-4" />
             <span>
               {saving
                 ? 'Saving...'
                 : status === 'scheduled'
-                  ? 'Schedule Dispatch'
+                  ? 'Schedule Post'
                   : initialArticle?.status === 'published'
-                    ? 'Update Published'
-                    : 'Publish Now'}
+                    ? 'Update Article'
+                    : 'Publish Article'}
             </span>
           </button>
         </div>
@@ -402,10 +416,10 @@ export function ArticleEditor({
 
       {pingStatus && (
         <div
-          className={`px-4 py-3 text-xs font-semibold border ${
+          className={`px-5 py-4 rounded-2xl text-[15px] font-medium border ${
             pingStatus.ok
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-[#F5F0FF] border-[#FECDD3] text-[#881337]'
+              ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#15803D]'
+              : 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
           }`}
         >
           {pingStatus.message}
@@ -413,31 +427,31 @@ export function ArticleEditor({
       )}
 
       {error && (
-        <div className="bg-[#F5F0FF] border border-[#FECDD3] px-4 py-3 text-xs font-semibold text-[#881337]">
+        <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-2xl px-5 py-4 text-[15px] font-medium text-[#DC2626]">
           {error}
         </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-8 space-y-5">
-          <div className="bg-white border border-[#E5DFD5] p-5 space-y-4">
+        <div className="lg:col-span-8 space-y-6">
+          <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5">
             <div>
-              <label className="block text-xs font-semibold text-[#141210] mb-1">
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
                 Headline *
               </label>
               <input
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Enter authoritative editorial headline..."
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3.5 py-2.5 text-xl font-bold text-[#141210] focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+                placeholder="Write a clear, engaging headline..."
+                className="w-full min-h-[48px] rounded-xl border border-[#D2D2D7] bg-white px-4 py-2.5 text-xl font-semibold text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
               />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-[#141210] mb-1">
-                  URL Slug (/post/slug)
+                <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                  Story URL (/post/...)
                 </label>
                 <input
                   type="text"
@@ -446,39 +460,40 @@ export function ArticleEditor({
                     setSlugTouched(true);
                     setSlug(toSlug(e.target.value));
                   }}
-                  placeholder="custom-article-slug"
-                  className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 font-tabular text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+                  placeholder="auto-generated-from-headline"
+                  className={`${inputClass} font-tabular`}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#141210] mb-1">
-                  Byline / Journalist Name
+                <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                  Author Name
                 </label>
                 <input
                   type="text"
                   value={authorName}
                   onChange={(e) => setAuthorName(e.target.value)}
-                  className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+                  placeholder="Journalist or Desk Name"
+                  className={inputClass}
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#141210] mb-1">
-                Excerpt / Summary Deck
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Short Summary
               </label>
               <textarea
                 rows={3}
                 value={excerpt}
                 onChange={(e) => setExcerpt(e.target.value)}
-                placeholder="Concise 1-2 sentence summary shown on cards and below the article headline..."
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-sm text-[#44403C] focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+                placeholder="Write 1–2 sentences summarizing the news story..."
+                className="w-full rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#141210] mb-1.5">
-                Article Body (Rich Text)
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Article Body
               </label>
               <RichTextEditor
                 value={content}
@@ -488,14 +503,14 @@ export function ArticleEditor({
             </div>
           </div>
 
-          <div className="bg-white border border-[#E5DFD5] p-5 space-y-4">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-[#141210]">
-              Search Engine Optimization (SEO)
+          <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+            <h3 className="text-xl font-semibold text-[#1D1D1F]">
+              Google Search Preview (Optional)
             </h3>
             <div>
-              <div className="flex justify-between text-xs mb-1">
-                <label className="font-semibold text-[#141210]">SEO Meta Title</label>
-                <span className="font-tabular text-[#57534E]">
+              <div className="flex justify-between text-sm mb-1.5">
+                <label className="font-medium text-[#1D1D1F]">SEO Title</label>
+                <span className="font-tabular text-[13px] text-[#6E6E73]">
                   {(seoTitle || title).length} / 60 chars
                 </span>
               </div>
@@ -503,16 +518,14 @@ export function ArticleEditor({
                 type="text"
                 value={seoTitle}
                 onChange={(e) => setSeoTitle(e.target.value)}
-                placeholder="Defaults to article headline if left blank"
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+                placeholder="Uses headline automatically if left blank"
+                className={inputClass}
               />
             </div>
             <div>
-              <div className="flex justify-between text-xs mb-1">
-                <label className="font-semibold text-[#141210]">
-                  SEO Meta Description
-                </label>
-                <span className="font-tabular text-[#57534E]">
+              <div className="flex justify-between text-sm mb-1.5">
+                <label className="font-medium text-[#1D1D1F]">SEO Description</label>
+                <span className="font-tabular text-[13px] text-[#6E6E73]">
                   {(seoDescription || excerpt).length} / 160 chars
                 </span>
               </div>
@@ -520,82 +533,80 @@ export function ArticleEditor({
                 rows={2}
                 value={seoDescription}
                 onChange={(e) => setSeoDescription(e.target.value)}
-                placeholder="Defaults to article excerpt if left blank"
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+                placeholder="Uses short summary automatically if left blank"
+                className="w-full rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
               />
             </div>
 
-            <div className="pt-3 border-t border-[#E5DFD5]">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#57534E] mb-2">
-                <Globe className="w-3.5 h-3.5 text-[#6a24d2]" />
-                <span>Search Engine Listing Preview</span>
+            <div className="pt-3 border-t border-[#E5E5EA]">
+              <div className="flex items-center gap-2 text-sm font-medium text-[#6E6E73] mb-2">
+                <Globe className="w-4 h-4 text-[#0071E3]" />
+                <span>How it looks on Google</span>
               </div>
-              <div className="bg-[#FFFFFF] border border-[#E5DFD5] p-3.5 space-y-1">
-                <div className="text-[11px] font-tabular text-[#57534E] truncate">
+              <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl p-4 space-y-1">
+                <div className="text-[13px] font-tabular text-[#6E6E73] truncate">
                   trendkhabar.com/post/{slug || 'article-slug'}
                 </div>
-                <div className="text-sm font-bold text-[#6a24d2] line-clamp-1">
-                  {seoTitle || title || 'Headline preview appears here'} — Trend Khabar
+                <div className="text-[16px] font-semibold text-[#0071E3] line-clamp-1">
+                  {seoTitle || title || 'Your article headline'} — Trend Khabar
                 </div>
-                <div className="text-xs text-[#44403C] line-clamp-2">
+                <div className="text-sm text-[#1D1D1F] line-clamp-2">
                   {seoDescription ||
                     excerpt ||
-                    'Concise editorial summary visible in Google Search and social cards.'}
+                    'Your short summary will appear here in search results.'}
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        <div className="lg:col-span-4 space-y-5">
-          <div className="bg-white border border-[#E5DFD5] p-5 space-y-4">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-[#141210]">
-              Publishing Controls
-            </h3>
+        <div className="lg:col-span-4 space-y-6">
+          <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+            <h3 className="text-xl font-semibold text-[#1D1D1F]">Publishing</h3>
             <div>
-              <label className="block text-xs font-semibold text-[#141210] mb-1">
-                Workflow Status
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Status
               </label>
               <select
                 value={status}
                 onChange={(e) =>
                   setStatus(e.target.value as 'draft' | 'published' | 'scheduled')
                 }
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs font-medium focus:outline-none focus:border-[#6a24d2]"
+                className={inputClass}
               >
-                <option value="draft">Draft (Private)</option>
+                <option value="draft">Draft (Hidden)</option>
                 <option value="published">Published (Live)</option>
-                <option value="scheduled">Scheduled Publication</option>
+                <option value="scheduled">Scheduled</option>
               </select>
             </div>
 
             {status === 'scheduled' && (
               <div>
-                <label className="block text-xs font-semibold text-[#141210] mb-1">
-                  Schedule Date &amp; Time
+                <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                  Publish Date &amp; Time
                 </label>
                 <input
                   type="datetime-local"
                   value={scheduledFor}
                   onChange={(e) => setScheduledFor(e.target.value)}
-                  className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2]"
+                  className={`${inputClass} font-tabular`}
                 />
-                <p className="text-[11px] text-[#57534E] mt-1.5">
-                  Scheduled dispatches stay private in the All Articles queue until published with 1 click in Admin.
+                <p className="text-[13px] text-[#6E6E73] mt-1.5">
+                  Stays in Drafts until you publish it from Posts / News.
                 </p>
               </div>
             )}
 
             <div>
-              <label className="block text-xs font-semibold text-[#141210] mb-1">
-                Primary Category
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Category
               </label>
               <select
                 value={categorySlug}
                 onChange={(e) => setCategorySlug(e.target.value)}
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs font-medium focus:outline-none focus:border-[#6a24d2]"
+                className={inputClass}
               >
-                <option value="">Select category...</option>
+                <option value="">Choose a category...</option>
                 {categories.map((cat) => (
                   <option key={cat.id} value={cat.slug}>
                     {cat.name}
@@ -605,100 +616,93 @@ export function ArticleEditor({
             </div>
           </div>
 
-          <div className="bg-white border border-[#E5DFD5] p-5 space-y-3.5">
+          <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
             <div className="flex items-center gap-2">
-              <Flame className="w-4 h-4 text-[#6a24d2]" />
-              <h3 className="text-sm font-bold uppercase tracking-wider text-[#141210]">
-                Trending &amp; Placement
-              </h3>
+              <Flame className="w-5 h-5 text-[#0071E3]" />
+              <h3 className="text-xl font-semibold text-[#1D1D1F]">Highlights</h3>
             </div>
 
             {expiredEarlierTrending && !isTrending && (
-              <p className="text-[11px] bg-[#FFFFFF] border border-[#E5DFD5] px-2.5 py-2 text-[#57534E]">
-                Previous 10-day Trending window expired. Check below to re-activate for 10 days.
+              <p className="text-[13px] bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl px-3.5 py-2.5 text-[#6E6E73]">
+                The 10-day Trending highlight ended. Turn it back on below if needed.
               </p>
             )}
 
-            <label className="flex items-start gap-2.5 cursor-pointer">
+            <label className="flex items-start gap-3 cursor-pointer">
               <input
                 type="checkbox"
                 checked={isTrending}
                 onChange={(e) => setIsTrending(e.target.checked)}
-                className="mt-0.5 accent-[#6a24d2]"
+                className="mt-1 w-4 h-4 accent-[#0071E3]"
               />
               <div>
-                <span className="block text-xs font-semibold text-[#141210]">
-                  Mark as Trending (10-Day Auto Expiry)
+                <span className="block text-[15px] font-medium text-[#1D1D1F]">
+                  Feature in Trending (10 days)
                 </span>
-                <span className="block text-[11px] text-[#57534E]">
-                  Appears on /trending and homepage Trending section for exactly 10 days.
+                <span className="block text-[13px] text-[#6E6E73]">
+                  Shows on the homepage Trending section for 10 days.
                 </span>
               </div>
             </label>
 
             {isTrending && (
-              <div className="pl-6">
-                <label className="block text-[11px] font-semibold text-[#57534E] mb-1">
-                  Trending Start Timestamp (optional)
+              <div className="pl-7">
+                <label className="block text-[13px] font-medium text-[#6E6E73] mb-1">
+                  Start Date (optional)
                 </label>
                 <input
                   type="datetime-local"
                   value={trendingStartedAt}
                   onChange={(e) => setTrendingStartedAt(e.target.value)}
-                  className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-2.5 py-1.5 text-xs font-tabular"
+                  className="w-full min-h-[40px] rounded-xl border border-[#D2D2D7] bg-white px-3 py-1.5 text-sm font-tabular"
                 />
-                <p className="text-[11px] text-[#57534E] mt-1">
-                  Leave blank to start the 10-day clock upon saving.
-                </p>
               </div>
             )}
 
-            <label className="flex items-center gap-2.5 cursor-pointer pt-2 border-t border-[#E5DFD5]">
+            <label className="flex items-center gap-3 cursor-pointer pt-2 border-t border-[#E5E5EA]">
               <input
                 type="checkbox"
                 checked={isBreaking}
                 onChange={(e) => setIsBreaking(e.target.checked)}
-                className="accent-[#6a24d2]"
+                className="w-4 h-4 accent-[#0071E3]"
               />
-              <span className="text-xs font-medium text-[#141210]">
-                Breaking News Wire
+              <span className="text-[15px] font-medium text-[#1D1D1F]">
+                Breaking News Ticker
               </span>
             </label>
 
-            <label className="flex items-center gap-2.5 cursor-pointer">
+            <label className="flex items-center gap-3 cursor-pointer">
               <input
                 type="checkbox"
                 checked={isFeatured}
                 onChange={(e) => setIsFeatured(e.target.checked)}
-                className="accent-[#6a24d2]"
+                className="w-4 h-4 accent-[#0071E3]"
               />
-              <span className="text-xs font-medium text-[#141210]">
-                Homepage Hero / Featured
+              <span className="text-[15px] font-medium text-[#1D1D1F]">
+                Homepage Top Story
               </span>
             </label>
 
-            <label className="flex items-center gap-2.5 cursor-pointer">
+            <label className="flex items-center gap-3 cursor-pointer">
               <input
                 type="checkbox"
                 checked={editorsChoice}
                 onChange={(e) => setEditorsChoice(e.target.checked)}
-                className="accent-[#6a24d2]"
+                className="w-4 h-4 accent-[#0071E3]"
               />
-              <span className="text-xs font-medium text-[#141210]">
-                Editor&apos;s Choice Selection
+              <span className="text-[15px] font-medium text-[#1D1D1F]">
+                Editor&apos;s Pick
               </span>
             </label>
           </div>
 
-          <div className="bg-white border border-[#E5DFD5] p-5 space-y-3">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-[#141210]">
-              Featured Image
-            </h3>
+          <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-3.5">
+            <h3 className="text-xl font-semibold text-[#1D1D1F]">Cover Image</h3>
             {normalizedFeaturedPreview && (
-              <div className="aspect-[16/9] bg-[#FFFFFF] border border-[#E5DFD5] overflow-hidden">
+              <div className="aspect-[16/9] rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] overflow-hidden">
                 <img
                   src={normalizedFeaturedPreview}
-                  alt={featuredImageAlt || 'Featured preview'}
+                  alt={featuredImageAlt || 'Cover preview'}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
@@ -709,11 +713,11 @@ export function ArticleEditor({
               type="button"
               disabled={driveBusy}
               onClick={() => void handleChooseFromDrive()}
-              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white transition-colors cursor-pointer disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
             >
-              <FolderOpen className="w-3.5 h-3.5" />
+              <FolderOpen className="w-4 h-4" />
               <span>
-                {driveBusy ? 'Opening Google Picker...' : 'Choose Image from Google Drive'}
+                {driveBusy ? 'Opening Drive...' : 'Pick from Google Drive'}
               </span>
             </button>
 
@@ -726,26 +730,26 @@ export function ArticleEditor({
                     if (!featuredImageAlt) setFeaturedImageAlt(alt);
                   })
                 }
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold border border-[#E5DFD5] bg-white hover:border-[#6a24d2] text-[#141210] cursor-pointer"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 rounded-xl text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer"
               >
-                <ImageIcon className="w-3.5 h-3.5 text-[#6a24d2]" />
-                <span>Media Library</span>
+                <ImageIcon className="w-4 h-4 text-[#0071E3]" />
+                <span>Saved Photos</span>
               </button>
               {featuredImage && (
                 <button
                   type="button"
                   onClick={() => setFeaturedImage('')}
-                  className="px-3 py-2 text-xs border border-[#E5DFD5] text-[#57534E] cursor-pointer hover:border-[#141210]"
+                  className="min-h-[40px] px-3.5 rounded-xl text-sm font-medium border border-[#D2D2D7] text-[#6E6E73] hover:text-[#DC2626] cursor-pointer"
                 >
-                  Clear
+                  Remove
                 </button>
               )}
             </div>
 
             {needsDriveAuth && (
-              <div className="bg-[#FFFFFF] border border-[#E5DFD5] p-3 space-y-2">
-                <p className="text-[11px] text-[#44403C]">
-                  Sign in with Google to authorize Google Drive Picker:
+              <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl p-3.5 space-y-2.5">
+                <p className="text-[13px] text-[#6E6E73]">
+                  Sign in with Google to use Google Drive Picker:
                 </p>
                 <GoogleSignInButton
                   label="Connect Google Drive"
@@ -756,25 +760,25 @@ export function ArticleEditor({
             )}
 
             {pendingPublicShare && (
-              <div className="bg-[#F5F0FF] border border-[#FECDD3] p-3 space-y-2">
-                <p className="text-[11px] text-[#881337]">
-                  Make <strong>{pendingPublicShare.name}</strong> publicly viewable so readers see it?
+              <div className="bg-[#EFF6FF] border border-[#BFDBFE] rounded-xl p-3.5 space-y-2.5">
+                <p className="text-[13px] text-[#1D1D1F]">
+                  Make <strong>{pendingPublicShare.name}</strong> visible to website readers?
                 </p>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     disabled={driveBusy}
                     onClick={() => void handleMakeDriveImagePublic()}
-                    className="px-2.5 py-1 text-[11px] font-semibold bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer"
+                    className="min-h-[36px] px-3 rounded-lg text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer"
                   >
-                    Allow Public View
+                    Make Public
                   </button>
                   <button
                     type="button"
                     onClick={() => setPendingPublicShare(null)}
-                    className="px-2.5 py-1 text-[11px] border border-[#FECDD3] bg-white text-[#881337] cursor-pointer"
+                    className="min-h-[36px] px-3 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] cursor-pointer"
                   >
-                    Dismiss
+                    Skip
                   </button>
                 </div>
               </div>
@@ -784,23 +788,21 @@ export function ArticleEditor({
               type="text"
               value={featuredImage}
               onChange={(e) => setFeaturedImage(e.target.value)}
-              placeholder="Or paste Image URL..."
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-1.5 text-xs focus:outline-none focus:border-[#6a24d2]"
+              placeholder="Or paste an image URL..."
+              className={inputClass}
             />
             <input
               type="text"
               value={featuredImageAlt}
               onChange={(e) => setFeaturedImageAlt(e.target.value)}
-              placeholder="Image alt text & caption..."
-              className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-1.5 text-xs focus:outline-none focus:border-[#6a24d2]"
+              placeholder="Photo caption or alt description..."
+              className={inputClass}
             />
           </div>
 
-          <div className="bg-white border border-[#E5DFD5] p-5 space-y-3">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-[#141210]">
-              Article Tags
-            </h3>
-            <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
+          <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-3.5">
+            <h3 className="text-xl font-semibold text-[#1D1D1F]">Topics &amp; Tags</h3>
+            <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto">
               {tags.map((t) => {
                 const active = selectedTagSlugs.includes(t.slug);
                 return (
@@ -808,10 +810,10 @@ export function ArticleEditor({
                     key={t.id}
                     type="button"
                     onClick={() => toggleTag(t.slug)}
-                    className={`px-2.5 py-1 text-xs border transition-colors cursor-pointer ${
+                    className={`min-h-[34px] px-3 py-1 rounded-lg text-sm font-medium border transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#6a24d2] text-white border-[#6a24d2]'
-                        : 'bg-[#FFFFFF] text-[#44403C] border-[#E5DFD5] hover:border-[#6a24d2]'
+                        ? 'bg-[#0071E3] text-white border-[#0071E3]'
+                        : 'bg-[#F5F5F7] text-[#1D1D1F] border-[#E5E5EA] hover:border-[#0071E3]'
                     }`}
                   >
                     {t.name}
@@ -821,7 +823,7 @@ export function ArticleEditor({
               {newTagNames.map((name) => (
                 <span
                   key={name}
-                  className="px-2.5 py-1 text-xs bg-[#6a24d2] text-white inline-flex items-center gap-1"
+                  className="min-h-[34px] px-3 py-1 rounded-lg text-sm font-medium bg-[#0071E3] text-white inline-flex items-center gap-1.5"
                 >
                   {name}
                   <button
@@ -830,13 +832,14 @@ export function ArticleEditor({
                       setNewTagNames((prev) => prev.filter((n) => n !== name))
                     }
                     className="cursor-pointer"
+                    aria-label={`Remove ${name}`}
                   >
-                    <X className="w-3 h-3" />
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 </span>
               ))}
             </div>
-            <div className="flex gap-2 pt-2 border-t border-[#E5DFD5]">
+            <div className="flex gap-2 pt-2 border-t border-[#E5E5EA]">
               <input
                 type="text"
                 value={newTagInput}
@@ -848,15 +851,15 @@ export function ArticleEditor({
                   }
                 }}
                 placeholder="Add new tag..."
-                className="flex-1 border border-[#E5DFD5] bg-[#FFFFFF] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#6a24d2]"
+                className="flex-1 min-h-[40px] rounded-xl border border-[#D2D2D7] bg-white px-3 py-1.5 text-[15px] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3]"
               />
               <button
                 type="button"
                 onClick={addNewTag}
-                className="px-3 py-1.5 text-xs font-semibold border border-[#E5DFD5] bg-white hover:border-[#6a24d2] inline-flex items-center gap-1 cursor-pointer"
+                className="min-h-[40px] px-3.5 rounded-xl text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] inline-flex items-center gap-1 cursor-pointer"
               >
-                <Plus className="w-3 h-3" />
-                Add
+                <Plus className="w-4 h-4" />
+                <span>Add</span>
               </button>
             </div>
           </div>
@@ -864,16 +867,17 @@ export function ArticleEditor({
       </div>
 
       {mediaModalCallback && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E5DFD5] w-full max-w-4xl max-h-[85vh] flex flex-col">
-            <div className="px-6 py-4 bg-[#FFFFFF] border-b border-[#E5DFD5] flex items-center justify-between">
-              <h3 className="font-serif-headline text-lg font-bold text-[#141210]">
-                Select Photograph (Media Library / Google Drive)
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E5E5EA] rounded-2xl shadow-xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 bg-white border-b border-[#E5E5EA] flex items-center justify-between">
+              <h3 className="text-xl font-semibold text-[#1D1D1F]">
+                Choose a Photo
               </h3>
               <button
                 type="button"
                 onClick={() => setMediaModalCallback(null)}
-                className="p-1.5 text-[#57534E] hover:text-[#141210] cursor-pointer"
+                className="p-2 rounded-lg text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-[#F5F5F7] cursor-pointer"
+                aria-label="Close"
               >
                 <X className="w-5 h-5" />
               </button>

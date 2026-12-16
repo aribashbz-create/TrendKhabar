@@ -73,16 +73,16 @@ export function RichTextEditor({
   };
 
   const toolbarBtn =
-    'p-2 text-[#57534E] hover:text-[#6a24d2] hover:bg-white rounded transition-colors cursor-pointer';
+    'min-h-[36px] min-w-[36px] p-2 text-[#1D1D1F] hover:text-[#0071E3] hover:bg-white rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center';
 
   return (
-    <div className="border border-[#E5DFD5] rounded bg-white overflow-hidden">
-      <div className="flex flex-wrap items-center gap-1 px-2 py-1.5 border-b border-[#E5DFD5] bg-[#FFFFFF]">
+    <div className="border border-[#D2D2D7] rounded-xl bg-white overflow-hidden">
+      <div className="flex flex-wrap items-center gap-1 px-3 py-2 border-b border-[#E5E5EA] bg-[#F5F5F7]">
         <button
           type="button"
           title="Paragraph"
           onClick={() => exec('formatBlock', 'p')}
-          className={`${toolbarBtn} text-xs font-semibold px-2.5`}
+          className={`${toolbarBtn} text-sm font-semibold px-2.5`}
         >
           P
         </button>
@@ -103,7 +103,7 @@ export function RichTextEditor({
           <Heading3 className="w-4 h-4" />
         </button>
 
-        <span className="w-px h-5 bg-[#E5DFD5] mx-1" aria-hidden="true" />
+        <span className="w-px h-5 bg-[#D2D2D7] mx-1" aria-hidden="true" />
 
         <button type="button" title="Bold" onClick={() => exec('bold')} className={toolbarBtn}>
           <Bold className="w-4 h-4" />
@@ -120,7 +120,7 @@ export function RichTextEditor({
           <Underline className="w-4 h-4" />
         </button>
 
-        <span className="w-px h-5 bg-[#E5DFD5] mx-1" aria-hidden="true" />
+        <span className="w-px h-5 bg-[#D2D2D7] mx-1" aria-hidden="true" />
 
         <button
           type="button"
@@ -140,14 +140,14 @@ export function RichTextEditor({
         </button>
         <button
           type="button"
-          title="Pull Quote"
+          title="Quote"
           onClick={() => exec('formatBlock', 'blockquote')}
           className={toolbarBtn}
         >
           <Quote className="w-4 h-4" />
         </button>
 
-        <span className="w-px h-5 bg-[#E5DFD5] mx-1" aria-hidden="true" />
+        <span className="w-px h-5 bg-[#D2D2D7] mx-1" aria-hidden="true" />
 
         <button
           type="button"
@@ -160,9 +160,9 @@ export function RichTextEditor({
         {onOpenMediaPicker && (
           <button
             type="button"
-            title="Insert Image from Media Library"
+            title="Insert Image"
             onClick={handleInsertImage}
-            className={`${toolbarBtn} inline-flex items-center gap-1 text-xs font-medium px-2`}
+            className={`${toolbarBtn} gap-1.5 text-sm font-medium px-3`}
           >
             <ImageIcon className="w-4 h-4" />
             <span>Image</span>
@@ -173,14 +173,14 @@ export function RichTextEditor({
           <button
             type="button"
             onClick={() => setSourceMode((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1 text-sm font-medium rounded-lg border cursor-pointer transition-colors ${
               sourceMode
-                ? 'bg-[#6a24d2] text-white border-[#6a24d2]'
-                : 'bg-white text-[#57534E] border-[#E5DFD5]'
+                ? 'bg-[#0071E3] text-white border-[#0071E3]'
+                : 'bg-white text-[#1D1D1F] border-[#D2D2D7] hover:bg-[#F5F5F7]'
             }`}
           >
-            <Code className="w-3.5 h-3.5" />
-            <span>{sourceMode ? 'Visual' : 'HTML'}</span>
+            <Code className="w-4 h-4" />
+            <span>{sourceMode ? 'Visual Editor' : 'HTML'}</span>
           </button>
         </div>
       </div>
@@ -188,25 +188,25 @@ export function RichTextEditor({
       {linkPromptOpen && (
         <form
           onSubmit={handleInsertLink}
-          className="flex items-center gap-2 px-3 py-2 border-b border-[#E5DFD5] bg-[#FFFFFF]"
+          className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-[#E5E5EA] bg-[#F5F5F7]"
         >
           <input
             type="url"
             value={linkUrl}
             onChange={(e) => setLinkUrl(e.target.value)}
             placeholder="https://example.com"
-            className="flex-1 border border-[#E5DFD5] rounded bg-white px-2.5 py-1 text-xs focus:outline-none focus:border-[#6a24d2]"
+            className="flex-1 min-h-[40px] border border-[#D2D2D7] rounded-lg bg-white px-3 py-1.5 text-[15px] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3]"
           />
           <button
             type="submit"
-            className="px-3 py-1 text-xs font-semibold bg-[#6a24d2] hover:bg-[#521bb3] text-white rounded cursor-pointer"
+            className="min-h-[40px] px-4 text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white rounded-lg cursor-pointer"
           >
             Apply Link
           </button>
           <button
             type="button"
             onClick={() => setLinkPromptOpen(false)}
-            className="px-2 py-1 text-xs text-[#57534E] cursor-pointer"
+            className="min-h-[40px] px-3 text-sm font-medium text-[#6E6E73] hover:text-[#1D1D1F] cursor-pointer"
           >
             Cancel
           </button>
@@ -218,7 +218,7 @@ export function RichTextEditor({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           rows={16}
-          className="w-full p-4 font-tabular text-xs leading-relaxed text-[#141210] focus:outline-none"
+          className="w-full p-5 font-tabular text-[15px] leading-relaxed text-[#1D1D1F] focus:outline-none"
         />
       ) : (
         <div
@@ -230,7 +230,7 @@ export function RichTextEditor({
               onChange(editorRef.current.innerHTML);
             }
           }}
-          className="editorial-prose min-h-[360px] max-h-[600px] overflow-y-auto p-5 focus:outline-none"
+          className="editorial-prose min-h-[360px] max-h-[600px] overflow-y-auto p-6 text-[16px] text-[#1D1D1F] focus:outline-none"
         />
       )}
     </div>

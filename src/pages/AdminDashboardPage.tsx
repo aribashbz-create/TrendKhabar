@@ -1,30 +1,25 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
   Check,
-  Compass,
   Edit3,
   ExternalLink,
   FilePlus,
   FileText,
-  Flame,
   FolderOpen,
   Globe,
-  Image as ImageIcon,
-  Inbox,
   LayoutDashboard,
   Lock,
   LogOut,
   Menu,
-  MessageSquare,
   RefreshCw,
-  Search,
   Send,
   Settings,
-  Tag as TagIcon,
+  ShieldCheck,
   Trash2,
   User as UserIcon,
+  Users,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
@@ -34,15 +29,10 @@ import { GoogleSignInButton } from '../components/GoogleSignInButton.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { ArticleEditor } from '../components/admin/ArticleEditor.tsx';
 import { AnalyticsView } from '../components/admin/AnalyticsView.tsx';
-import { MediaLibraryView } from '../components/admin/MediaLibraryView.tsx';
 import {
-  AdminProfileView,
   CategoriesManager,
-  NavigationManager,
   SettingsPanel,
-  TagsManager,
 } from '../components/admin/TaxonomyAndNavViews.tsx';
-import { TrendingManager } from '../components/admin/TrendingManager.tsx';
 import {
   fetchAdminAuthStatus,
   fetchSecretAuthSession,
@@ -59,7 +49,6 @@ import {
   initWorkspaceAuth,
   isAuthorizedAdminUser,
   PUBLIC_EDITORIAL_EMAIL,
-  sanitizePublicEmail,
   toGoogleSessionUser,
   workspaceLogOut,
 } from '../lib/firebase.ts';
@@ -75,10 +64,12 @@ import {
   saveAdminPost,
   seedInitialNewsroomIfNeeded,
   setSecretAdminSessionActive,
+  subscribeLiveSessions,
 } from '../lib/newsStore.ts';
 import { invalidateSeoCache, requestUrlIndexing } from '../lib/indexingClient.ts';
 import { Link } from '../lib/router.tsx';
 import type {
+  ActiveSessionRecord,
   AdminOverviewData,
   Article,
   Category,
@@ -87,21 +78,40 @@ import type {
   Tag,
 } from '../types/news.ts';
 
-type AdminTab =
-  | 'overview'
-  | 'analytics'
-  | 'articles'
-  | 'new-article'
-  | 'trending'
-  | 'inquiries'
-  | 'categories'
-  | 'tags'
-  | 'media'
-  | 'comments'
-  | 'seo'
-  | 'website'
-  | 'navigation'
-  | 'profile';
+type AdminTab = 'overview' | 'posts' | 'categories' | 'analytics' | 'settings';
+
+const CORE_TRUST_PAGES = [
+  {
+    title: 'About Trend Khabar',
+    path: '/about',
+    description: 'Publication overview, mission, coverage beats, and newsroom details.',
+  },
+  {
+    title: 'Editorial Policy',
+    path: '/editorial-policy',
+    description: 'Fact-checking standards, sourcing guidelines, and corrections policy.',
+  },
+  {
+    title: 'Contact & Press Desk',
+    path: '/contact',
+    description: 'Newsroom email, reader inquiry form, and press contact information.',
+  },
+  {
+    title: 'Privacy Policy',
+    path: '/privacy-policy',
+    description: 'How reader data, analytics, and privacy requests are handled.',
+  },
+  {
+    title: 'Terms of Service',
+    path: '/terms',
+    description: 'Website usage terms and content licensing information.',
+  },
+  {
+    title: 'Editorial Disclaimer',
+    path: '/disclaimer',
+    description: 'General news reporting and third-party reference disclosures.',
+  },
+];
 
 export function AdminDashboardPage({
   onRefreshBootstrap,
@@ -127,6 +137,7 @@ export function AdminDashboardPage({
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
   const [editingArticle, setEditingArticle] = useState<Article | null>(null);
 
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
@@ -134,6 +145,8 @@ export function AdminDashboardPage({
   const [categories, setCategories] = useState<Category[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [inquiries, setInquiries] = useState<ContactInquiry[]>([]);
+  const [liveSessionsRaw, setLiveSessionsRaw] = useState<ActiveSessionRecord[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [loadingData, setLoadingData] = useState(false);
   const [adminError, setAdminError] = useState('');
   const [adminNotice, setAdminNotice] = useState('');
@@ -217,6 +230,28 @@ export function AdminDashboardPage({
     };
   }, []);
 
+  useEffect(() => {
+    if (!isAdminAuthenticated) return;
+    const unsub = subscribeLiveSessions((sessions) => {
+      setLiveSessionsRaw(sessions);
+    });
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 15_000);
+    return () => {
+      unsub();
+      window.clearInterval(timer);
+    };
+  }, [isAdminAuthenticated]);
+
+  const liveVisitorCount = useMemo(
+    () =>
+      liveSessionsRaw.filter(
+        (s) => s.lastSeenMs > 0 && nowMs - s.lastSeenMs <= 90_000,
+      ).length,
+    [liveSessionsRaw, nowMs],
+  );
+
   const loadAllAdminData = useCallback(async () => {
     if (!isAdminAuthenticated) {
       return;
@@ -240,7 +275,7 @@ export function AdminDashboardPage({
       setAdminError(
         err instanceof Error
           ? err.message
-          : 'Unable to load newsroom data from Firestore.',
+          : 'Unable to load newsroom data. Please try refreshing.',
       );
     } finally {
       setLoadingData(false);
@@ -300,7 +335,7 @@ export function AdminDashboardPage({
     try {
       const res = await googleWorkspaceSignIn();
       if (res?.user && !isAuthorizedAdminUser(res.user)) {
-        const msg = `Signed in as ${res.user.email || 'this Google account'}. Only the authorized publisher account has editorial admin permissions.`;
+        const msg = `Signed in as ${res.user.email || 'this Google account'}. Only the authorized publisher account can access admin editing.`;
         setAuthError(msg);
         if (isAdminAuthenticated) setAdminError(msg);
       }
@@ -336,7 +371,7 @@ export function AdminDashboardPage({
       setAuthStatus(nextStatus);
     } catch (err) {
       setAuthError(
-        err instanceof Error ? err.message : 'Invalid username or password.',
+        err instanceof Error ? err.message : 'Incorrect username or password.',
       );
     } finally {
       setCredentialSigningIn(false);
@@ -351,6 +386,8 @@ export function AdminDashboardPage({
     setOverview(null);
     setArticles([]);
     setInquiries([]);
+    setEditorOpen(false);
+    setEditingArticle(null);
     setAuthError('');
     setAdminError('');
     setAdminNotice('');
@@ -368,10 +405,10 @@ export function AdminDashboardPage({
       await seedInitialNewsroomIfNeeded(firebaseUser, true);
       await loadAllAdminData();
       await onRefreshBootstrap();
-      setAdminNotice('Sample editorial edition published to Firestore.');
+      setAdminNotice('Sample articles published.');
     } catch (err) {
       setAdminError(
-        err instanceof Error ? err.message : 'Unable to load sample edition.',
+        err instanceof Error ? err.message : 'Unable to load sample articles.',
       );
     } finally {
       setLoadingData(false);
@@ -387,7 +424,7 @@ export function AdminDashboardPage({
       setConfirmDeleteArticleId(null);
       await loadAllAdminData();
       await onRefreshBootstrap();
-      setAdminNotice('Article deleted from Firestore.');
+      setAdminNotice('Article deleted.');
     } catch (err) {
       setAdminError(
         err instanceof Error ? err.message : 'Unable to delete article.',
@@ -407,7 +444,7 @@ export function AdminDashboardPage({
       await loadAllAdminData();
     } catch (err) {
       setAdminError(
-        err instanceof Error ? err.message : 'Unable to delete inquiry.',
+        err instanceof Error ? err.message : 'Unable to delete message.',
       );
     } finally {
       setBusyDeleteId(null);
@@ -415,7 +452,10 @@ export function AdminDashboardPage({
   };
 
   const handlePublishScheduled = async (article: Article) => {
-    if (!firebaseUser) return;
+    if (!firebaseUser) {
+      setAdminError('Please connect your Google account to publish articles.');
+      return;
+    }
     setBusyDeleteId(article.id);
     setAdminError('');
     setAdminNotice('');
@@ -452,8 +492,8 @@ export function AdminDashboardPage({
       await onRefreshBootstrap();
       setAdminNotice(
         idxAttempt.ok
-          ? `"${article.title}" is now published live & Instant Indexing ping sent to Google.`
-          : `"${article.title}" is now published live. (${idxAttempt.message})`,
+          ? 'Article Published and sent to Google Indexing.'
+          : 'Article Published.',
       );
     } catch (err) {
       setAdminError(
@@ -471,7 +511,7 @@ export function AdminDashboardPage({
     try {
       const res = await requestUrlIndexing(`/post/${article.slug}`, 'URL_UPDATED');
       if (res.ok) {
-        setAdminNotice(`Google Indexing pinged for "${article.title}" (${res.url}).`);
+        setAdminNotice(`Google notified to index "${article.title}".`);
       } else {
         setAdminError(res.message);
       }
@@ -484,55 +524,68 @@ export function AdminDashboardPage({
     }
   };
 
+  const openNewArticleEditor = () => {
+    setEditingArticle(null);
+    setEditorOpen(true);
+    setTab('posts');
+    setMobileNavOpen(false);
+    setAdminNotice('');
+  };
+
+  const openEditArticleEditor = (art: Article) => {
+    setEditingArticle(art);
+    setEditorOpen(true);
+    setTab('posts');
+    setMobileNavOpen(false);
+    setAdminNotice('');
+  };
+
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#FFFFFF] flex items-center justify-center">
-        <div className="text-sm text-[#57534E]">Verifying newsroom credentials...</div>
+      <div className="apple-admin-theme min-h-screen flex items-center justify-center px-4">
+        <div className="text-[15px] text-[#6E6E73]">Checking your session...</div>
       </div>
     );
   }
 
   if (!isAdminAuthenticated && !firebaseUser) {
     return (
-      <div className="min-h-screen bg-[#FFFFFF] flex flex-col items-center justify-center px-4 py-8">
+      <div className="apple-admin-theme min-h-screen flex flex-col items-center justify-center px-4 py-10">
         <SeoHead
-          title="Publisher Console Login — Trend Khabar"
-          description="Authorized editorial publishing console secured by Firebase Authentication."
+          title="Admin Sign In — Trend Khabar"
+          description="Sign in to manage articles, categories, and settings for Trend Khabar."
           canonicalPath="/admin"
         />
-        <div className="w-full max-w-md bg-white border border-[#E5DFD5] border-t-4 border-t-[#6a24d2] p-8 space-y-6">
-          <div className="text-center pb-4 border-b border-[#E5DFD5]">
-            <Link to="/" className="inline-block mb-3" aria-label="Trend Khabar Home">
+        <div className="w-full max-w-[440px] bg-white border border-[#E5E5EA] rounded-2xl p-8 sm:p-10 shadow-[0_2px_12px_rgba(0,0,0,0.04)] space-y-6">
+          <div className="text-center space-y-2 pb-5 border-b border-[#E5E5EA]">
+            <Link to="/" className="inline-block mb-2" aria-label="Trend Khabar Home">
               <BrandLogo variant="admin-auth" />
             </Link>
-            <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[#6a24d2] mb-2">
-              <Lock className="w-3.5 h-3.5" />
-              <span>Admin &amp; Firebase Security</span>
-            </div>
-            <h1 className="font-serif-headline text-2xl font-bold text-[#141210]">
-              Publisher Console Login
+            <h1 className="text-2xl font-semibold text-[#1D1D1F]">
+              Admin Sign In
             </h1>
-            <p className="text-xs text-[#57534E] mt-1.5 leading-relaxed">
-              Sign in with your admin credentials or continue with your authorized Google publisher account.
+            <p className="text-sm text-[#6E6E73] leading-relaxed">
+              Sign in with your admin username and password or continue with Google.
             </p>
           </div>
 
           {authError && (
-            <div className="bg-[#F5F0FF] border border-[#FECDD3] p-3 text-xs text-[#881337]">
-              {authError}
+            <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm text-[#DC2626] flex items-start gap-2.5">
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+              <span>{authError}</span>
             </div>
           )}
 
-          <form onSubmit={handleCredentialSubmit} className="space-y-3.5">
+          <form onSubmit={handleCredentialSubmit} className="space-y-4">
             {setupMode && (
-              <div className="bg-[#FFFFFF] border border-[#E5DFD5] border-l-2 border-l-[#6a24d2] p-2.5 text-[11px] text-[#57534E]">
-                Configure preview admin credentials (min. 2-char username, 6-char password).
+              <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl px-4 py-3 text-sm text-[#6E6E73]">
+                Set up preview admin login (at least 2-character username and 6-character password).
               </div>
             )}
             <div>
               <label
                 htmlFor="admin-username"
-                className="block text-xs font-semibold text-[#141210] mb-1"
+                className="block text-sm font-medium text-[#1D1D1F] mb-1.5"
               >
                 Username
               </label>
@@ -544,15 +597,15 @@ export function AdminDashboardPage({
                 required
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="Enter admin username"
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs text-[#141210] focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+                placeholder="Enter your username"
+                className="w-full min-h-[44px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
               />
             </div>
 
             <div>
               <label
                 htmlFor="admin-password"
-                className="block text-xs font-semibold text-[#141210] mb-1"
+                className="block text-sm font-medium text-[#1D1D1F] mb-1.5"
               >
                 Password
               </label>
@@ -564,50 +617,46 @@ export function AdminDashboardPage({
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter admin password"
-                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs text-[#141210] focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+                placeholder="Enter your password"
+                className="w-full min-h-[44px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
               />
             </div>
 
             <button
               type="submit"
               disabled={credentialSigningIn || signingIn}
-              className="w-full py-2.5 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white transition-colors cursor-pointer disabled:opacity-50"
+              className="w-full min-h-[44px] rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
             >
               {credentialSigningIn
                 ? 'Signing in...'
                 : setupMode
                   ? 'Save & Sign In'
-                  : 'Sign in with Username & Password'}
+                  : 'Sign In'}
             </button>
 
             {!authStatus.envConfigured && authStatus.needsSetup && (
-              <div className="text-center">
+              <div className="text-center pt-1">
                 <button
                   type="button"
                   onClick={() => {
                     setSetupMode((prev) => !prev);
                     setAuthError('');
                   }}
-                  className="text-[11px] font-medium text-[#57534E] hover:text-[#6a24d2] hover:underline cursor-pointer"
+                  className="text-sm font-medium text-[#0071E3] hover:underline cursor-pointer"
                 >
-                  {setupMode
-                    ? 'Back to standard login'
-                    : 'Configure Preview Credentials'}
+                  {setupMode ? 'Back to sign in' : 'Set up preview login'}
                 </button>
               </div>
             )}
           </form>
 
           <div className="flex items-center gap-3">
-            <div className="flex-1 border-t border-[#E5DFD5]" />
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-              or
-            </span>
-            <div className="flex-1 border-t border-[#E5DFD5]" />
+            <div className="flex-1 border-t border-[#E5E5EA]" />
+            <span className="text-sm text-[#6E6E73]">or</span>
+            <div className="flex-1 border-t border-[#E5E5EA]" />
           </div>
 
-          <div className="flex flex-col items-center space-y-3">
+          <div className="flex flex-col items-center">
             <GoogleSignInButton
               label={signingIn ? 'Signing in...' : 'Continue with Google'}
               disabled={signingIn || credentialSigningIn}
@@ -615,9 +664,9 @@ export function AdminDashboardPage({
             />
           </div>
 
-          <div className="pt-2 text-center border-t border-[#E5DFD5]">
-            <Link to="/" className="text-xs font-medium text-[#6a24d2] hover:underline">
-              Return to Public Website
+          <div className="pt-4 text-center border-t border-[#E5E5EA]">
+            <Link to="/" className="text-sm font-medium text-[#0071E3] hover:underline">
+              Back to Website
             </Link>
           </div>
         </div>
@@ -627,31 +676,37 @@ export function AdminDashboardPage({
 
   if (!isAdminAuthenticated && firebaseUser && !isAuthorizedAdminUser(firebaseUser)) {
     return (
-      <div className="min-h-screen bg-[#FFFFFF] flex items-center justify-center px-4">
-        <div className="w-full max-w-md bg-white border border-[#E5DFD5] border-t-4 border-t-[#6a24d2] p-8 space-y-5 text-center">
-          <Link to="/" className="inline-block mb-2" aria-label="Trend Khabar Home">
+      <div className="apple-admin-theme min-h-screen flex items-center justify-center px-4 py-10">
+        <div className="w-full max-w-[440px] bg-white border border-[#E5E5EA] rounded-2xl p-8 sm:p-10 shadow-[0_2px_12px_rgba(0,0,0,0.04)] space-y-5 text-center">
+          <Link to="/" className="inline-block mb-1" aria-label="Trend Khabar Home">
             <BrandLogo variant="compact" />
           </Link>
-          <Lock className="w-8 h-8 text-[#6a24d2] mx-auto" />
-          <h1 className="font-serif-headline text-2xl font-bold text-[#141210]">
-            Publisher Access Restricted
+          <div className="w-12 h-12 rounded-2xl bg-[#F5F5F7] flex items-center justify-center mx-auto text-[#0071E3]">
+            <Lock className="w-6 h-6" />
+          </div>
+          <h1 className="text-2xl font-semibold text-[#1D1D1F]">
+            Access Restricted
           </h1>
-          <p className="text-xs text-[#57534E] leading-relaxed">
-            Signed in as <span className="font-semibold text-[#141210]">{firebaseUser.email || 'an unauthorized account'}</span>. Only the authorized publisher account has editorial admin permissions.
+          <p className="text-[15px] text-[#6E6E73] leading-relaxed">
+            Signed in as{' '}
+            <span className="font-medium text-[#1D1D1F]">
+              {firebaseUser.email || 'this account'}
+            </span>
+            . Only the authorized publisher account can access this admin area.
           </p>
           <div className="flex items-center justify-center gap-3 pt-2">
             <button
               type="button"
               onClick={() => void handleLogout()}
-              className="px-4 py-2 text-xs font-semibold bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer"
+              className="min-h-[44px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer"
             >
               Sign Out
             </button>
             <Link
               to="/"
-              className="px-4 py-2 text-xs font-semibold border border-[#E5DFD5] bg-white text-[#141210]"
+              className="inline-flex items-center min-h-[44px] px-5 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] hover:bg-[#F5F5F7]"
             >
-              Public Edition
+              Back to Website
             </Link>
           </div>
         </div>
@@ -666,25 +721,16 @@ export function AdminDashboardPage({
     fullName: activeSession?.displayName || 'Managing Editor',
     photoURL: activeSession?.photoURL || null,
     role: 'admin',
-    title: 'Chief Editor & Publisher',
+    title: 'Editor & Publisher',
     bio: 'Editorial publisher at Trend Khabar.',
   };
 
   const sidebarItems: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'posts', label: 'Posts / News', icon: FileText },
+    { id: 'categories', label: 'Categories & Pages', icon: FolderOpen },
     { id: 'analytics', label: 'Analytics & SEO', icon: BarChart3 },
-    { id: 'articles', label: 'All Articles', icon: FileText },
-    { id: 'new-article', label: 'Add New Article', icon: FilePlus },
-    { id: 'trending', label: 'Trending Management', icon: Flame },
-    { id: 'inquiries', label: 'Reader Inquiries', icon: Inbox },
-    { id: 'categories', label: 'Categories', icon: FolderOpen },
-    { id: 'tags', label: 'Tags', icon: TagIcon },
-    { id: 'media', label: 'Media Library', icon: ImageIcon },
-    { id: 'comments', label: 'Comments', icon: MessageSquare },
-    { id: 'seo', label: 'SEO Settings', icon: Search },
-    { id: 'website', label: 'Website Settings', icon: Settings },
-    { id: 'navigation', label: 'Navigation Management', icon: Compass },
-    { id: 'profile', label: 'Admin Profile', icon: UserIcon },
+    { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
   const filteredArticles = articles.filter((a) => {
@@ -700,53 +746,59 @@ export function AdminDashboardPage({
   });
 
   const selectTab = (id: AdminTab) => {
-    if (id === 'new-article') {
-      setEditingArticle(null);
-    }
     setTab(id);
+    setEditorOpen(false);
+    setEditingArticle(null);
     setMobileNavOpen(false);
     setAdminNotice('');
   };
 
+  const currentTabTitle =
+    tab === 'posts' && editorOpen
+      ? editingArticle
+        ? 'Edit Article'
+        : 'New Article'
+      : sidebarItems.find((i) => i.id === tab)?.label || 'Overview';
+
   return (
-    <div className="min-h-screen bg-[#FFFFFF] flex flex-col lg:flex-row">
+    <div className="apple-admin-theme min-h-screen flex flex-col lg:flex-row">
       <SeoHead
-        title="Publisher Dashboard — Trend Khabar"
-        description="Editorial management console."
+        title="Admin — Trend Khabar"
+        description="Newsroom publishing dashboard."
         canonicalPath="/admin"
       />
 
-      {/* Mobile Top Bar for Admin */}
-      <div className="lg:hidden bg-[#FFFFFF] border-b border-[#E5DFD5] px-4 py-3 flex items-center justify-between">
+      {/* Mobile Top Bar */}
+      <div className="lg:hidden bg-white border-b border-[#E5E5EA] px-4 py-3 flex items-center justify-between gap-3">
         <Link to="/" aria-label="Trend Khabar Home">
           <BrandLogo variant="compact" />
         </Link>
         <button
           type="button"
           onClick={() => setMobileNavOpen((prev) => !prev)}
-          className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold border border-[#E5DFD5] bg-white text-[#141210] cursor-pointer"
+          className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] cursor-pointer"
         >
           {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-          <span>Console Menu</span>
+          <span>Menu</span>
         </button>
       </div>
 
-      {/* Editorial Admin Sidebar */}
+      {/* Clean Apple-style Sidebar (Max 5 Tabs) */}
       <aside
         className={`${
           mobileNavOpen ? 'flex' : 'hidden lg:flex'
-        } lg:w-[260px] shrink-0 bg-[#FFFFFF] text-[#44403C] flex-col border-b lg:border-b-0 lg:border-r border-[#E5DFD5]`}
+        } lg:w-[264px] shrink-0 bg-white flex-col border-b lg:border-b-0 lg:border-r border-[#E5E5EA]`}
       >
-        <div className="hidden lg:block px-5 py-4 border-b border-[#E5DFD5]">
-          <Link to="/" className="block py-1" aria-label="Trend Khabar Home">
+        <div className="hidden lg:block px-6 py-5 border-b border-[#E5E5EA]">
+          <Link to="/" className="block" aria-label="Trend Khabar Home">
             <BrandLogo variant="admin-sidebar" />
           </Link>
-          <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#6a24d2] block mt-2">
-            Publisher Editorial Console
+          <span className="text-[13px] font-medium text-[#6E6E73] block mt-2">
+            Publisher Admin
           </span>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+        <nav className="flex-1 p-4 space-y-1.5" aria-label="Admin Navigation">
           {sidebarItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -755,39 +807,43 @@ export function AdminDashboardPage({
                 key={item.id}
                 type="button"
                 onClick={() => selectTab(item.id)}
-                className={`w-full flex items-center gap-3 px-3 py-2 text-xs font-medium transition-colors text-left cursor-pointer ${
+                className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[15px] font-medium transition-colors text-left cursor-pointer ${
                   active
-                    ? 'bg-[#6a24d2] text-white font-semibold'
-                    : 'text-[#44403C] hover:bg-[#F5F0FF] hover:text-[#881337]'
+                    ? 'bg-[#0071E3] text-white'
+                    : 'text-[#1D1D1F] hover:bg-[#F5F5F7]'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
+                <Icon
+                  className={`w-[18px] h-[18px] shrink-0 ${
+                    active ? 'text-white' : 'text-[#6E6E73]'
+                  }`}
+                />
                 <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="p-4 border-t border-[#E5DFD5] space-y-2.5 text-xs">
+        <div className="p-4 border-t border-[#E5E5EA] space-y-3">
           {activeSession && (
-            <div className="flex items-center gap-2.5 pb-2.5 border-b border-[#E5DFD5]">
+            <div className="flex items-center gap-3 pb-3 border-b border-[#E5E5EA]">
               {activeSession.photoURL ? (
                 <img
                   src={activeSession.photoURL}
                   alt={activeSession.displayName}
                   referrerPolicy="no-referrer"
-                  className="w-7 h-7 rounded-full object-cover border border-[#E5DFD5] shrink-0"
+                  className="w-9 h-9 rounded-full object-cover border border-[#E5E5EA] shrink-0"
                 />
               ) : (
-                <div className="w-7 h-7 rounded-full bg-[#F5F0FF] border border-[#E5DFD5] flex items-center justify-center text-[#6a24d2] shrink-0">
-                  <UserIcon className="w-3.5 h-3.5" />
+                <div className="w-9 h-9 rounded-full bg-[#EFF6FF] border border-[#DBEAFE] flex items-center justify-center text-[#0071E3] shrink-0">
+                  <UserIcon className="w-4 h-4" />
                 </div>
               )}
               <div className="min-w-0">
-                <div className="font-semibold text-[#141210] truncate">
+                <div className="text-sm font-semibold text-[#1D1D1F] truncate">
                   {activeSession.displayName}
                 </div>
-                <div className="text-[11px] text-[#57534E] truncate">
+                <div className="text-[13px] text-[#6E6E73] truncate">
                   {activeSession.provider === 'google'
                     ? activeSession.email
                     : `@${activeSession.username || activeSession.displayName}`}
@@ -795,78 +851,77 @@ export function AdminDashboardPage({
               </div>
             </div>
           )}
+
           <Link
             to="/"
-            className="flex items-center gap-2 text-[#44403C] hover:text-[#6a24d2] font-medium py-1"
+            className="flex items-center gap-2.5 min-h-[40px] px-2 rounded-lg text-[15px] font-medium text-[#1D1D1F] hover:bg-[#F5F5F7]"
           >
-            <Globe className="w-3.5 h-3.5" />
+            <Globe className="w-4 h-4 text-[#6E6E73]" />
             <span>View Public Site</span>
           </Link>
           <button
             type="button"
             onClick={() => void handleLogout()}
-            className="flex items-center gap-2 text-[#57534E] hover:text-[#6a24d2] py-1 cursor-pointer"
+            className="w-full flex items-center gap-2.5 min-h-[40px] px-2 rounded-lg text-[15px] font-medium text-[#6E6E73] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer text-left"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-4 h-4" />
             <span>Sign Out</span>
           </button>
         </div>
       </aside>
 
-      {/* Main Admin Workspace */}
-      <div className="flex-1 min-w-0 flex flex-col bg-[#FFFFFF]">
-        <header className="bg-white border-b border-[#E5DFD5] px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="text-xs text-[#57534E]">
-            <span>Newsroom</span>
-            <span className="mx-2">/</span>
-            <span className="font-bold text-[#141210]">
-              {sidebarItems.find((i) => i.id === tab)?.label}
-            </span>
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="bg-white/90 backdrop-blur-md border-b border-[#E5E5EA] px-6 lg:px-8 py-4 flex flex-wrap items-center justify-between gap-4 sticky top-0 z-20">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-semibold text-[#1D1D1F]">
+              {currentTabTitle}
+            </h1>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
+
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               disabled={loadingData}
               onClick={() => void loadAllAdminData()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-[#E5DFD5] hover:border-[#141210] text-[#44403C] cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-50"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} />
-              <span>Sync</span>
+              <RefreshCw className={`w-4 h-4 ${loadingData ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
             </button>
+
             {articles.length === 0 && !loadingData && hasGoogleAdmin && (
               <button
                 type="button"
                 onClick={() => void handleSeedSampleEdition()}
-                className="px-3.5 py-2 text-xs font-semibold border border-[#E5DFD5] hover:border-[#6a24d2] text-[#141210] cursor-pointer"
+                className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer"
               >
-                Load Sample Edition
+                Load Sample Articles
               </button>
             )}
+
             <button
               type="button"
-              onClick={() => {
-                setEditingArticle(null);
-                setTab('new-article');
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={openNewArticleEditor}
+              className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
-              <FilePlus className="w-3.5 h-3.5" />
+              <FilePlus className="w-4 h-4" />
               <span>New Article</span>
             </button>
           </div>
         </header>
 
-        <div className="p-6 lg:p-8 flex-1 space-y-6">
+        <main className="p-6 lg:p-8 flex-1 space-y-6 max-w-6xl w-full mx-auto">
           {hasSecretAdmin && !hasGoogleAdmin && (
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FFFFFF] border border-[#E5DFD5] border-t-2 border-t-[#6a24d2] px-4 py-3 text-xs text-[#44403C]">
-              <span>
-                Signed in via Admin Credentials. Connect your authorized Google publisher account to enable Firestore writes, drafts, and Google Drive media sync.
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-4 bg-white border border-[#E5E5EA] rounded-2xl px-5 py-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <div className="text-[15px] text-[#1D1D1F]">
+                Signed in with Admin Credentials. Connect your Google publisher account to publish stories or pick images from Google Drive.
+              </div>
               <button
                 type="button"
                 disabled={signingIn}
                 onClick={() => void handleGoogleSignIn()}
-                className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider border border-[#6a24d2] text-[#6a24d2] hover:bg-[#F5F0FF] cursor-pointer disabled:opacity-50"
+                className="min-h-[40px] px-4 rounded-xl text-sm font-medium bg-[#EFF6FF] text-[#0071E3] hover:bg-[#DBEAFE] cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
                 {signingIn ? 'Connecting...' : 'Connect Google'}
               </button>
@@ -874,15 +929,16 @@ export function AdminDashboardPage({
           )}
 
           {adminError && (
-            <div className="flex items-start justify-between gap-3 bg-[#F5F0FF] border border-[#FECDD3] px-4 py-3 text-xs font-medium text-[#881337]">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#6a24d2]" />
+            <div className="flex items-start justify-between gap-3 bg-[#FEF2F2] border border-[#FECACA] rounded-2xl px-5 py-4 text-[15px] text-[#DC2626]">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
                 <span>{adminError}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setAdminError('')}
-                className="p-0.5 text-[#881337] hover:text-[#141210] cursor-pointer"
+                className="p-1 text-[#DC2626] hover:opacity-75 cursor-pointer"
+                aria-label="Dismiss error"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -890,98 +946,116 @@ export function AdminDashboardPage({
           )}
 
           {adminNotice && (
-            <div className="flex items-center justify-between gap-3 bg-[#FFFFFF] border border-[#E5DFD5] border-t-2 border-t-[#6a24d2] px-4 py-3 text-xs font-medium text-[#141210]">
-              <div className="flex items-center gap-2">
-                <Check className="w-4 h-4 text-[#6a24d2]" />
+            <div className="flex items-center justify-between gap-3 bg-[#ECFDF5] border border-[#A7F3D0] rounded-2xl px-5 py-4 text-[15px] font-medium text-[#15803D]">
+              <div className="flex items-center gap-2.5">
+                <Check className="w-5 h-5 shrink-0" />
                 <span>{adminNotice}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setAdminNotice('')}
-                className="p-0.5 text-[#57534E] hover:text-[#141210] cursor-pointer"
+                className="p-1 text-[#15803D] hover:opacity-75 cursor-pointer"
+                aria-label="Dismiss message"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
           )}
 
+          {/* TAB 1: OVERVIEW */}
           {tab === 'overview' && (
-            <div className="space-y-8">
-              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+                <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                  <div className="flex items-center justify-between text-sm font-medium text-[#6E6E73]">
+                    <span>Live Visitors</span>
+                    <span className="inline-flex h-2.5 w-2.5 rounded-full bg-[#16A34A]" />
+                  </div>
+                  <div className="font-tabular text-[30px] font-bold text-[#1D1D1F] mt-2 leading-tight">
+                    {liveVisitorCount.toLocaleString()}
+                  </div>
+                  <div className="text-[13px] text-[#6E6E73] mt-1">Reading right now</div>
+                </div>
+
                 {[
-                  { label: 'Published', value: overview?.stats.publishedCount ?? 0 },
-                  { label: 'Drafts', value: overview?.stats.draftCount ?? 0 },
                   {
-                    label: 'Active Trending',
-                    value: overview?.stats.activeTrendingCount ?? 0,
-                    highlight: true,
+                    label: 'Published Posts',
+                    value: (overview?.stats.publishedCount ?? 0).toLocaleString(),
+                    hint: 'Live on site',
                   },
                   {
-                    label: 'Reader Inquiries',
-                    value: overview?.stats.inquiryCount ?? 0,
+                    label: 'Drafts',
+                    value: (overview?.stats.draftCount ?? 0).toLocaleString(),
+                    hint: 'Unpublished',
+                  },
+                  {
+                    label: 'Trending Now',
+                    value: (overview?.stats.activeTrendingCount ?? 0).toLocaleString(),
+                    hint: 'Featured stories',
                   },
                   {
                     label: 'Total Reads',
                     value: (overview?.stats.totalViews ?? 0).toLocaleString(),
+                    hint: 'All-time article views',
                   },
-                  { label: 'Subscribers', value: overview?.stats.subscriberCount ?? 0 },
                 ].map((stat) => (
                   <div
                     key={stat.label}
-                    className={`border border-[#E5DFD5] p-4 border-t-2 ${
-                      stat.highlight
-                        ? 'bg-[#F5F0FF] border-t-[#6a24d2]'
-                        : 'bg-[#FFFFFF] border-t-[#141210]'
-                    }`}
+                    className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
                   >
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#57534E] mb-1">
-                      {stat.label}
-                    </div>
-                    <div
-                      className={`font-tabular text-2xl font-bold ${
-                        stat.highlight ? 'text-[#6a24d2]' : 'text-[#141210]'
-                      }`}
-                    >
+                    <div className="text-sm font-medium text-[#6E6E73]">{stat.label}</div>
+                    <div className="font-tabular text-[30px] font-bold text-[#1D1D1F] mt-2 leading-tight">
                       {stat.value}
                     </div>
+                    <div className="text-[13px] text-[#6E6E73] mt-1">{stat.hint}</div>
                   </div>
                 ))}
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div className="bg-white border border-[#E5DFD5]">
-                  <div className="px-5 py-4 bg-[#FFFFFF] border-b border-[#E5DFD5] flex items-center justify-between">
-                    <h2 className="text-sm font-bold uppercase tracking-wider text-[#141210]">
-                      Most Viewed Dispatches
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <div className="lg:col-span-7 bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] overflow-hidden">
+                  <div className="px-6 py-4 border-b border-[#E5E5EA] flex items-center justify-between gap-4">
+                    <h2 className="text-xl font-semibold text-[#1D1D1F]">
+                      Top Articles
                     </h2>
                     <button
                       type="button"
-                      onClick={() => setTab('analytics')}
-                      className="text-xs font-semibold text-[#6a24d2] hover:underline cursor-pointer"
+                      onClick={() => selectTab('analytics')}
+                      className="text-sm font-medium text-[#0071E3] hover:underline cursor-pointer"
                     >
-                      View All Analytics →
+                      View Analytics →
                     </button>
                   </div>
-                  <div className="divide-y divide-[#E5DFD5]">
+                  <div className="divide-y divide-[#E5E5EA]">
                     {(overview?.mostViewed ?? []).length === 0 ? (
-                      <div className="px-5 py-8 text-center text-xs text-[#57534E]">
-                        No published stories yet. Click &ldquo;Load Sample Edition&rdquo; or &ldquo;New Article&rdquo; above.
+                      <div className="px-6 py-10 text-center space-y-3">
+                        <p className="text-[15px] text-[#6E6E73]">
+                          No published articles yet. Write your first story to see live performance here.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={openNewArticleEditor}
+                          className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer"
+                        >
+                          <FilePlus className="w-4 h-4" />
+                          <span>Write First Article</span>
+                        </button>
                       </div>
                     ) : (
                       (overview?.mostViewed ?? []).map((item) => (
                         <div
                           key={item.id}
-                          className="px-5 py-3 flex items-center justify-between gap-4"
+                          className="px-6 py-4 flex items-center justify-between gap-4 hover:bg-[#F5F5F7]/60 transition-colors"
                         >
                           <div className="min-w-0">
-                            <div className="text-xs font-semibold text-[#141210] truncate">
+                            <div className="text-[15px] font-medium text-[#1D1D1F] truncate">
                               {item.title}
                             </div>
-                            <div className="text-[11px] text-[#57534E]">
+                            <div className="text-[13px] text-[#6E6E73] mt-0.5">
                               {item.categoryName} · {formatEditorialDate(item.publishedAt)}
                             </div>
                           </div>
-                          <div className="text-xs font-bold font-tabular text-[#6a24d2] shrink-0">
+                          <div className="text-[15px] font-semibold font-tabular text-[#0071E3] shrink-0">
                             {(item.viewsCount || 0).toLocaleString()} reads
                           </div>
                         </div>
@@ -990,60 +1064,60 @@ export function AdminDashboardPage({
                   </div>
                 </div>
 
-                <div className="bg-white border border-[#E5DFD5] p-5 space-y-4">
-                  <h2 className="text-sm font-bold uppercase tracking-wider text-[#141210]">
-                    Quick Publisher Actions
+                <div className="lg:col-span-5 bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+                  <h2 className="text-xl font-semibold text-[#1D1D1F]">
+                    Quick Actions
                   </h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-3">
                     <button
                       type="button"
-                      onClick={() => {
-                        setEditingArticle(null);
-                        setTab('new-article');
-                      }}
-                      className="p-4 border border-[#E5DFD5] hover:border-[#6a24d2] text-left bg-[#FFFFFF] hover:bg-[#F5F0FF] transition-colors cursor-pointer group"
+                      onClick={openNewArticleEditor}
+                      className="w-full p-4 rounded-xl border border-[#E5E5EA] hover:border-[#0071E3] hover:bg-[#EFF6FF]/40 text-left transition-colors cursor-pointer"
                     >
-                      <div className="text-xs font-bold text-[#141210] group-hover:text-[#6a24d2]">
-                        Create New Dispatch
+                      <div className="text-[15px] font-semibold text-[#1D1D1F]">
+                        Write &amp; Publish a Story
                       </div>
-                      <div className="text-[11px] text-[#57534E] mt-1">
-                        Publish breaking news or investigative feature.
+                      <div className="text-sm text-[#6E6E73] mt-0.5">
+                        Create a news post, set its category, and notify Google automatically.
                       </div>
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => setTab('analytics')}
-                      className="p-4 border border-[#E5DFD5] hover:border-[#6a24d2] text-left bg-[#FFFFFF] hover:bg-[#F5F0FF] transition-colors cursor-pointer group"
+                      onClick={() => selectTab('posts')}
+                      className="w-full p-4 rounded-xl border border-[#E5E5EA] hover:border-[#0071E3] hover:bg-[#EFF6FF]/40 text-left transition-colors cursor-pointer"
                     >
-                      <div className="text-xs font-bold text-[#141210] group-hover:text-[#6a24d2]">
-                        Analytics &amp; SEO
+                      <div className="text-[15px] font-semibold text-[#1D1D1F]">
+                        Manage All Posts
                       </div>
-                      <div className="text-[11px] text-[#57534E] mt-1">
-                        Monitor live readers, locations, GA4, and Search Console.
+                      <div className="text-sm text-[#6E6E73] mt-0.5">
+                        Edit drafts, update headlines, or ping Google Indexing in one click.
                       </div>
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => setTab('trending')}
-                      className="p-4 border border-[#E5DFD5] hover:border-[#6a24d2] text-left bg-[#FFFFFF] hover:bg-[#F5F0FF] transition-colors cursor-pointer group"
+                      onClick={() => selectTab('analytics')}
+                      className="w-full p-4 rounded-xl border border-[#E5E5EA] hover:border-[#0071E3] hover:bg-[#EFF6FF]/40 text-left transition-colors cursor-pointer"
                     >
-                      <div className="text-xs font-bold text-[#141210] group-hover:text-[#6a24d2]">
-                        Trending Showcase
+                      <div className="text-[15px] font-semibold text-[#1D1D1F]">
+                        Reader Locations &amp; Google SEO
                       </div>
-                      <div className="text-[11px] text-[#57534E] mt-1">
-                        Manage explicit 10-day trending highlights.
+                      <div className="text-sm text-[#6E6E73] mt-0.5">
+                        Check where visitors come from and update your GA4 or Search Console ID.
                       </div>
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => setTab('website')}
-                      className="p-4 border border-[#E5DFD5] hover:border-[#6a24d2] text-left bg-[#FFFFFF] hover:bg-[#F5F0FF] transition-colors cursor-pointer group"
+                      onClick={() => selectTab('settings')}
+                      className="w-full p-4 rounded-xl border border-[#E5E5EA] hover:border-[#0071E3] hover:bg-[#EFF6FF]/40 text-left transition-colors cursor-pointer"
                     >
-                      <div className="text-xs font-bold text-[#141210] group-hover:text-[#6a24d2]">
-                        Site Settings &amp; SEO
+                      <div className="text-[15px] font-semibold text-[#1D1D1F]">
+                        Site Title &amp; Settings
                       </div>
-                      <div className="text-[11px] text-[#57534E] mt-1">
-                        Configure metadata and editorial contact info.
+                      <div className="text-sm text-[#6E6E73] mt-0.5">
+                        Update website title, tagline, contact email, and footer details.
                       </div>
                     </button>
                   </div>
@@ -1052,286 +1126,320 @@ export function AdminDashboardPage({
             </div>
           )}
 
-          {tab === 'analytics' && (
-            <AnalyticsView
-              articles={articles}
-              onRefreshBootstrap={onRefreshBootstrap}
-              onRefreshArticles={loadAllAdminData}
-              onEditArticle={(art) => {
-                setEditingArticle(art);
-                setTab('new-article');
-              }}
-            />
-          )}
+          {/* TAB 2: POSTS / NEWS (List OR Editor) */}
+          {tab === 'posts' &&
+            (editorOpen ? (
+              <ArticleEditor
+                key={editingArticle ? editingArticle.id : 'new'}
+                initialArticle={editingArticle}
+                categories={categories}
+                tags={tags}
+                defaultAuthorName={resolvedProfile.fullName}
+                onSaved={async (notice) => {
+                  await loadAllAdminData();
+                  await onRefreshBootstrap();
+                  setEditingArticle(null);
+                  setEditorOpen(false);
+                  setAdminNotice(notice || 'Article saved.');
+                }}
+                onCancel={() => {
+                  setEditingArticle(null);
+                  setEditorOpen(false);
+                }}
+              />
+            ) : (
+              <div className="space-y-5">
+                <div className="bg-white border border-[#E5E5EA] rounded-2xl p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="inline-flex flex-wrap items-center gap-1 bg-[#F5F5F7] p-1 rounded-xl">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'published', label: 'Published' },
+                        { id: 'draft', label: 'Drafts' },
+                        { id: 'scheduled', label: 'Scheduled' },
+                      ] as const
+                    ).map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setArticleFilterStatus(st.id)}
+                        className={`min-h-[38px] px-4 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                          articleFilterStatus === st.id
+                            ? 'bg-white text-[#1D1D1F] shadow-xs'
+                            : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
 
-          {tab === 'articles' && (
-            <div className="space-y-4">
-              <div className="bg-[#FFFFFF] border border-[#E5DFD5] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-1 bg-white border border-[#E5DFD5] p-1">
-                  {(['all', 'published', 'draft', 'scheduled'] as const).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setArticleFilterStatus(st)}
-                      className={`px-3 py-1 text-xs font-semibold capitalize cursor-pointer ${
-                        articleFilterStatus === st
-                          ? 'bg-[#6a24d2] text-white'
-                          : 'text-[#44403C] hover:text-[#6a24d2]'
-                      }`}
-                    >
-                      {st}
-                    </button>
-                  ))}
+                  <input
+                    type="search"
+                    value={articleSearch}
+                    onChange={(e) => setArticleSearch(e.target.value)}
+                    placeholder="Search articles by title, category, or author..."
+                    className="min-h-[42px] rounded-xl border border-[#D2D2D7] bg-white px-4 py-2 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] w-full md:w-80 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
+                  />
                 </div>
-                <input
-                  type="search"
-                  value={articleSearch}
-                  onChange={(e) => setArticleSearch(e.target.value)}
-                  placeholder="Filter articles by headline, category, or author..."
-                  className="border border-[#E5DFD5] bg-white px-3 py-1.5 text-xs w-full sm:w-72 focus:outline-none focus:border-[#6a24d2]"
-                />
-              </div>
 
-              <div className="bg-white border border-[#E5DFD5] overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#FFFFFF] border-b border-[#E5DFD5] text-[#57534E]">
-                    <tr>
-                      <th className="py-3 px-4 font-bold uppercase tracking-wider">Headline</th>
-                      <th className="py-3 px-4 font-bold uppercase tracking-wider">Category</th>
-                      <th className="py-3 px-4 font-bold uppercase tracking-wider">Status</th>
-                      <th className="py-3 px-4 font-bold uppercase tracking-wider">Trending</th>
-                      <th className="py-3 px-4 font-bold uppercase tracking-wider text-right">
-                        Views
-                      </th>
-                      <th className="py-3 px-4 font-bold uppercase tracking-wider text-right">
-                        Actions
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E5DFD5]">
-                    {loadingData && articles.length === 0 ? (
+                <div className="bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73]">
                       <tr>
-                        <td colSpan={6} className="py-8 text-center text-[#57534E]">
-                          Loading articles from Firestore...
-                        </td>
+                        <th className="py-3.5 px-5">Article</th>
+                        <th className="py-3.5 px-4">Category</th>
+                        <th className="py-3.5 px-4">Status</th>
+                        <th className="py-3.5 px-4 text-right">Reads</th>
+                        <th className="py-3.5 px-5 text-right">Actions</th>
                       </tr>
-                    ) : filteredArticles.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="py-8 text-center text-[#57534E]">
-                          No matching articles found.
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredArticles.map((art) => (
-                        <tr key={art.id} className="hover:bg-[#FFFFFF]/60">
-                          <td className="py-3 px-4 max-w-sm">
-                            <div className="font-semibold text-[#141210] truncate">
-                              {art.title}
-                            </div>
-                            <div className="text-[11px] text-[#57534E]">
-                              {formatEditorialDate(art.publishedAt || art.createdAt)} ·{' '}
-                              {art.authorName} · {art.readingTimeMinutes} min read
-                            </div>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5E5EA] text-[15px]">
+                      {loadingData && articles.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-10 text-center text-[#6E6E73]">
+                            Loading articles...
                           </td>
-                          <td className="py-3 px-4 text-[#44403C]">
-                            {art.category?.name || 'None'}
-                          </td>
-                          <td className="py-3 px-4 capitalize font-semibold">
-                            <span
-                              className={
-                                art.status === 'published'
-                                  ? 'bg-[#F5F0FF] text-[#881337] px-2 py-0.5 text-[11px]'
-                                  : 'bg-[#FFFFFF] text-[#57534E] border border-[#E5DFD5] px-2 py-0.5 text-[11px]'
-                              }
+                        </tr>
+                      ) : filteredArticles.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-10 text-center space-y-3">
+                            <div className="text-[15px] text-[#6E6E73]">
+                              No matching articles found.
+                            </div>
+                            <button
+                              type="button"
+                              onClick={openNewArticleEditor}
+                              className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer"
                             >
-                              {art.status}
-                            </span>
+                              <FilePlus className="w-4 h-4" />
+                              <span>Create New Article</span>
+                            </button>
                           </td>
-                          <td className="py-3 px-4 font-tabular">
-                            {art.isTrendingActive ? (
-                              <span className="text-[#6a24d2] font-semibold">
-                                Active ({art.trendingRemainingDays}d left)
+                        </tr>
+                      ) : (
+                        filteredArticles.map((art) => (
+                          <tr
+                            key={art.id}
+                            className="hover:bg-[#F5F5F7]/60 transition-colors"
+                          >
+                            <td className="py-4 px-5 max-w-md">
+                              <div className="font-medium text-[#1D1D1F] truncate">
+                                {art.title}
+                              </div>
+                              <div className="text-[13px] text-[#6E6E73] mt-0.5">
+                                {formatEditorialDate(art.publishedAt || art.createdAt)} ·{' '}
+                                {art.authorName}
+                                {art.isTrendingActive ? ' · Trending' : ''}
+                              </div>
+                            </td>
+                            <td className="py-4 px-4 text-[#1D1D1F] whitespace-nowrap">
+                              {art.category?.name || 'General'}
+                            </td>
+                            <td className="py-4 px-4 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1.5 text-sm font-medium capitalize ${
+                                  art.status === 'published'
+                                    ? 'text-[#15803D]'
+                                    : art.status === 'scheduled'
+                                      ? 'text-[#B45309]'
+                                      : 'text-[#6E6E73]'
+                                }`}
+                              >
+                                <span
+                                  className={`w-2 h-2 rounded-full ${
+                                    art.status === 'published'
+                                      ? 'bg-[#16A34A]'
+                                      : art.status === 'scheduled'
+                                        ? 'bg-[#D97706]'
+                                        : 'bg-[#86868B]'
+                                  }`}
+                                />
+                                {art.status}
                               </span>
-                            ) : art.trendingExpiresAt ? (
-                              <span className="text-[#57534E]">Expired</span>
-                            ) : (
-                              <span className="text-[#A8A29E]">—</span>
-                            )}
-                          </td>
-                          <td className="py-3 px-4 text-right font-tabular text-[#141210]">
-                            {art.viewsCount.toLocaleString()}
-                          </td>
-                          <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap">
-                            {confirmDeleteArticleId === art.id ? (
-                              <span className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={busyDeleteId === art.id}
-                                  onClick={() => void handleDeleteArticle(art.id)}
-                                  className="px-2 py-1 text-[11px] font-semibold bg-[#6a24d2] text-white cursor-pointer"
-                                >
-                                  Confirm
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteArticleId(null)}
-                                  className="px-2 py-1 text-[11px] border border-[#E5DFD5] bg-white cursor-pointer"
-                                >
-                                  Cancel
-                                </button>
-                              </span>
-                            ) : (
-                              <>
-                                {art.status === 'scheduled' && (
+                            </td>
+                            <td className="py-4 px-4 text-right font-tabular text-[#1D1D1F] whitespace-nowrap">
+                              {art.viewsCount.toLocaleString()}
+                            </td>
+                            <td className="py-4 px-5 text-right whitespace-nowrap">
+                              {confirmDeleteArticleId === art.id ? (
+                                <span className="inline-flex items-center gap-2">
                                   <button
                                     type="button"
                                     disabled={busyDeleteId === art.id}
-                                    onClick={() => void handlePublishScheduled(art)}
-                                    className="px-2 py-1 text-[11px] font-semibold bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer disabled:opacity-50"
+                                    onClick={() => void handleDeleteArticle(art.id)}
+                                    className="min-h-[36px] px-3 rounded-lg text-sm font-medium bg-[#DC2626] text-white cursor-pointer"
                                   >
-                                    Publish
+                                    Delete
                                   </button>
-                                )}
-                                {art.status === 'published' && (
-                                  <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteArticleId(null)}
+                                    className="min-h-[36px] px-3 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </span>
+                              ) : (
+                                <div className="inline-flex items-center gap-2">
+                                  {art.status === 'scheduled' && (
                                     <button
                                       type="button"
-                                      disabled={busyIndexingId === art.id}
-                                      onClick={() => void handlePingGoogleIndexing(art)}
-                                      title="Ping Google / Request Indexing"
-                                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border border-[#E5DFD5] bg-white text-[#6a24d2] hover:border-[#6a24d2] cursor-pointer disabled:opacity-50"
+                                      disabled={busyDeleteId === art.id}
+                                      onClick={() => void handlePublishScheduled(art)}
+                                      className="min-h-[36px] px-3.5 rounded-lg text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
                                     >
-                                      <Send className="w-3 h-3" />
-                                      <span>
-                                        {busyIndexingId === art.id ? 'Pinging...' : 'Ping Google'}
-                                      </span>
+                                      Publish
                                     </button>
-                                    <Link
-                                      to={`/post/${art.slug}`}
-                                      className="inline-block p-1.5 text-[#57534E] hover:text-[#6a24d2]"
-                                      ariaLabel="View live article"
-                                    >
-                                      <ExternalLink className="w-3.5 h-3.5" />
-                                    </Link>
-                                  </>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingArticle(art);
-                                    setTab('new-article');
-                                  }}
-                                  className="p-1.5 text-[#57534E] hover:text-[#141210] cursor-pointer"
-                                  aria-label="Edit article"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteArticleId(art.id)}
-                                  className="p-1.5 text-[#57534E] hover:text-[#6a24d2] cursor-pointer"
-                                  aria-label="Delete article"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </>
-                            )}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {tab === 'new-article' && (
-            <ArticleEditor
-              key={editingArticle ? editingArticle.id : 'new'}
-              initialArticle={editingArticle}
-              categories={categories}
-              tags={tags}
-              defaultAuthorName={resolvedProfile.fullName}
-              onSaved={async (notice) => {
-                await loadAllAdminData();
-                await onRefreshBootstrap();
-                setEditingArticle(null);
-                setTab('articles');
-                setAdminNotice(notice || 'Article saved to Firestore.');
-              }}
-              onCancel={() => {
-                setEditingArticle(null);
-                setTab('articles');
-              }}
-            />
-          )}
-
-          {tab === 'trending' && (
-            <TrendingManager
-              articles={articles}
-              onRefresh={async () => {
-                await loadAllAdminData();
-                await onRefreshBootstrap();
-              }}
-            />
-          )}
-
-          {tab === 'inquiries' && (
-            <div className="space-y-4">
-              <div className="bg-[#FFFFFF] border border-[#E5DFD5] p-5">
-                <h2 className="font-serif-headline text-2xl font-bold text-[#141210]">
-                  Reader Inquiries
-                </h2>
-                <p className="text-xs text-[#57534E] mt-1">
-                  Messages submitted via the Contact Us page are delivered to Gmail (
-                  {PUBLIC_EDITORIAL_EMAIL}) and archived here.
-                </p>
-              </div>
-              {inquiries.length === 0 ? (
-                <div className="bg-white border border-[#E5DFD5] p-10 text-center text-sm text-[#57534E]">
-                  No reader inquiries recorded yet.
+                                  )}
+                                  {art.status === 'published' && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={busyIndexingId === art.id}
+                                        onClick={() => void handlePingGoogleIndexing(art)}
+                                        title="Ask Google to index this article now"
+                                        className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white text-[#0071E3] hover:bg-[#EFF6FF] cursor-pointer disabled:opacity-50"
+                                      >
+                                        <Send className="w-3.5 h-3.5" />
+                                        <span>
+                                          {busyIndexingId === art.id
+                                            ? 'Sending...'
+                                            : 'Ping Google'}
+                                        </span>
+                                      </button>
+                                      <Link
+                                        to={`/post/${art.slug}`}
+                                        className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5EA] text-[#6E6E73] hover:text-[#0071E3] hover:bg-white"
+                                        ariaLabel="View published article"
+                                      >
+                                        <ExternalLink className="w-4 h-4" />
+                                      </Link>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditArticleEditor(art)}
+                                    className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5EA] text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-white cursor-pointer"
+                                    aria-label="Edit article"
+                                  >
+                                    <Edit3 className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteArticleId(art.id)}
+                                    className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5EA] text-[#6E6E73] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                                    aria-label="Delete article"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
-              ) : (
-                <div className="space-y-3">
-                  {inquiries.map((inq) => (
+              </div>
+            ))}
+
+          {/* TAB 3: CATEGORIES & PAGES */}
+          {tab === 'categories' && (
+            <div className="space-y-8">
+              <CategoriesManager
+                categories={categories}
+                onRefresh={async () => {
+                  await loadAllAdminData();
+                  await onRefreshBootstrap();
+                }}
+              />
+
+              {/* Core Trust & Editorial Pages */}
+              <section className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#E5E5EA]">
+                  <div>
+                    <h2 className="text-xl font-semibold text-[#1D1D1F] flex items-center gap-2">
+                      <ShieldCheck className="w-5 h-5 text-[#0071E3]" />
+                      <span>Core Trust &amp; Editorial Pages</span>
+                    </h2>
+                    <p className="text-sm text-[#6E6E73] mt-1">
+                      Live public pages linked in your footer so readers and search engines trust your publication.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {CORE_TRUST_PAGES.map((page) => (
                     <div
-                      key={inq.id}
-                      className="bg-white border border-[#E5DFD5] p-5 space-y-2"
+                      key={page.path}
+                      className="border border-[#E5E5EA] rounded-xl p-4 flex flex-col justify-between gap-3 bg-[#F5F5F7]/40"
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div>
-                          <div className="text-sm font-bold text-[#141210]">
-                            {inq.subject}
-                          </div>
-                          <div className="text-xs text-[#57534E]">
-                            From{' '}
-                            <span className="font-semibold text-[#141210]">
-                              {inq.senderName}
-                            </span>{' '}
-                            ({inq.senderEmail}) · {formatEditorialDate(inq.createdAt)}
-                          </div>
+                      <div>
+                        <div className="text-[15px] font-semibold text-[#1D1D1F]">
+                          {page.title}
                         </div>
-                        <div className="flex items-center gap-2">
-                          {inq.sentViaGmail && (
-                            <span className="px-2 py-0.5 bg-[#F5F0FF] text-[#881337] text-[11px] font-semibold">
-                              Sent via Gmail
-                            </span>
-                          )}
+                        <p className="text-sm text-[#6E6E73] mt-1 leading-relaxed">
+                          {page.description}
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between pt-2 border-t border-[#E5E5EA]">
+                        <span className="text-[13px] font-tabular text-[#6E6E73]">
+                          {page.path}
+                        </span>
+                        <Link
+                          to={page.path}
+                          className="inline-flex items-center gap-1 text-sm font-medium text-[#0071E3] hover:underline"
+                        >
+                          <span>Open Page</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </Link>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {/* Reader Inquiries (shown cleanly if readers submit the Contact form) */}
+              {inquiries.length > 0 && (
+                <section className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+                  <div className="flex items-center justify-between pb-3 border-b border-[#E5E5EA]">
+                    <h2 className="text-xl font-semibold text-[#1D1D1F] flex items-center gap-2">
+                      <Users className="w-5 h-5 text-[#0071E3]" />
+                      <span>Reader Messages ({inquiries.length})</span>
+                    </h2>
+                  </div>
+                  <div className="space-y-3">
+                    {inquiries.map((inq) => (
+                      <div
+                        key={inq.id}
+                        className="border border-[#E5E5EA] rounded-xl p-4 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <div className="text-[15px] font-semibold text-[#1D1D1F]">
+                              {inq.subject}
+                            </div>
+                            <div className="text-[13px] text-[#6E6E73]">
+                              From {inq.senderName} ({inq.senderEmail}) ·{' '}
+                              {formatEditorialDate(inq.createdAt)}
+                            </div>
+                          </div>
                           {confirmDeleteInquiryId === inq.id ? (
-                            <span className="inline-flex items-center gap-1.5">
+                            <span className="inline-flex items-center gap-2">
                               <button
                                 type="button"
                                 disabled={busyDeleteId === inq.id}
                                 onClick={() => void handleDeleteInquiry(inq.id)}
-                                className="px-2 py-1 text-[11px] font-semibold bg-[#6a24d2] text-white cursor-pointer"
+                                className="min-h-[36px] px-3 rounded-lg text-sm font-medium bg-[#DC2626] text-white cursor-pointer"
                               >
-                                Confirm
+                                Delete
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteInquiryId(null)}
-                                className="px-2 py-1 text-[11px] border border-[#E5DFD5] bg-white cursor-pointer"
+                                className="min-h-[36px] px-3 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white cursor-pointer"
                               >
                                 Cancel
                               </button>
@@ -1340,69 +1448,94 @@ export function AdminDashboardPage({
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteInquiryId(inq.id)}
-                              className="p-1.5 text-[#57534E] hover:text-[#6a24d2] cursor-pointer"
-                              aria-label="Delete inquiry"
+                              className="p-2 rounded-lg text-[#6E6E73] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                              aria-label="Delete message"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
                           )}
                         </div>
+                        <p className="text-[15px] text-[#1D1D1F] whitespace-pre-wrap pt-2 border-t border-[#E5E5EA]">
+                          {inq.message}
+                        </p>
                       </div>
-                      <p className="text-sm text-[#44403C] whitespace-pre-wrap pt-2 border-t border-[#E5DFD5]">
-                        {inq.message}
-                      </p>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                </section>
               )}
             </div>
           )}
 
-          {tab === 'categories' && (
-            <CategoriesManager
-              categories={categories}
-              onRefresh={async () => {
-                await loadAllAdminData();
-                await onRefreshBootstrap();
-              }}
-            />
-          )}
-
-          {tab === 'tags' && (
-            <TagsManager tags={tags} onRefresh={loadAllAdminData} />
-          )}
-
-          {tab === 'media' && <MediaLibraryView />}
-
-          {tab === 'comments' && (
-            <SettingsPanel
-              mode="comments"
+          {/* TAB 4: ANALYTICS & SEO */}
+          {tab === 'analytics' && (
+            <AnalyticsView
+              articles={articles}
               onRefreshBootstrap={onRefreshBootstrap}
+              onEditArticle={openEditArticleEditor}
             />
           )}
 
-          {tab === 'seo' && (
-            <SettingsPanel mode="seo" onRefreshBootstrap={onRefreshBootstrap} />
-          )}
+          {/* TAB 5: SETTINGS */}
+          {tab === 'settings' && (
+            <div className="space-y-6 max-w-3xl">
+              <SettingsPanel
+                mode="website"
+                onRefreshBootstrap={onRefreshBootstrap}
+              />
 
-          {tab === 'website' && (
-            <SettingsPanel
-              mode="website"
-              onRefreshBootstrap={onRefreshBootstrap}
-            />
-          )}
+              <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5">
+                    {activeSession?.photoURL ? (
+                      <img
+                        src={activeSession.photoURL}
+                        alt={activeSession.displayName}
+                        referrerPolicy="no-referrer"
+                        className="w-12 h-12 rounded-full object-cover border border-[#E5E5EA]"
+                      />
+                    ) : (
+                      <div className="w-12 h-12 rounded-full bg-[#EFF6FF] border border-[#DBEAFE] flex items-center justify-center text-[#0071E3]">
+                        <UserIcon className="w-5 h-5" />
+                      </div>
+                    )}
+                    <div>
+                      <h3 className="text-xl font-semibold text-[#1D1D1F]">
+                        {resolvedProfile.fullName}
+                      </h3>
+                      <p className="text-sm text-[#6E6E73]">
+                        Signed in via{' '}
+                        {activeSession?.provider === 'google'
+                          ? `Google (${activeSession.email})`
+                          : `Admin Username (@${activeSession?.username || 'admin'})`}
+                      </p>
+                    </div>
+                  </div>
 
-          {tab === 'navigation' && (
-            <NavigationManager onRefreshBootstrap={onRefreshBootstrap} />
+                  <div className="flex flex-wrap items-center gap-3">
+                    {hasSecretAdmin && !hasGoogleAdmin && (
+                      <button
+                        type="button"
+                        disabled={signingIn}
+                        onClick={() => void handleGoogleSignIn()}
+                        className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium bg-[#EFF6FF] text-[#0071E3] hover:bg-[#DBEAFE] cursor-pointer disabled:opacity-50"
+                      >
+                        {signingIn ? 'Connecting...' : 'Connect Google'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleLogout()}
+                      className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-xl text-[15px] font-medium border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
           )}
-
-          {tab === 'profile' && (
-            <AdminProfileView
-              profile={resolvedProfile}
-              onProfileUpdated={(next) => setProfile(next)}
-            />
-          )}
-        </div>
+        </main>
       </div>
     </div>
   );

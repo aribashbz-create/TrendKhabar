@@ -49,6 +49,30 @@
   }
 }
 
+/* Scoped Apple-inspired theme for /admin only (public site remains untouched) */
+.apple-admin-theme {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+  background-color: #F5F5F7;
+  color: #1D1D1F;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.apple-admin-theme h1,
+.apple-admin-theme h2,
+.apple-admin-theme h3,
+.apple-admin-theme h4,
+.apple-admin-theme .font-headline {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+  letter-spacing: -0.02em;
+  font-weight: 600;
+}
+
+.apple-admin-theme .font-tabular {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Aurora Pulse Backgrounds */
 .aurora-bg-dark {
   background: radial-gradient(ellipse 90% 60% at 50% -10%, rgba(246, 41, 112, 0.22), transparent 70%),

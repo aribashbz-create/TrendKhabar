@@ -16,6 +16,9 @@ interface GoogleSeoSettingsModalProps {
   onSaved?: (settings: SiteSettings) => void;
 }
 
+const inputClass =
+  'w-full min-h-[42px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2 text-[15px] font-tabular text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20';
+
 export function GoogleSeoSettingsModal({
   open,
   onClose,
@@ -72,7 +75,7 @@ export function GoogleSeoSettingsModal({
     setSavedNotice(false);
 
     if (trimmedGa4 && !parsedGa4) {
-      setError('GA4 Measurement ID must follow the format G-XXXXXXXXXX.');
+      setError('GA4 Measurement ID should look like G-XXXXXXXXXX.');
       return;
     }
 
@@ -89,7 +92,7 @@ export function GoogleSeoSettingsModal({
       !/^(https?:\/\/.+|sc-domain:.+)$/i.test(cleanSiteUrl)
     ) {
       setError(
-        'Search Console Property URL must start with https://, http://, or sc-domain:.',
+        'Search Console Site URL must start with https://, http://, or sc-domain:.',
       );
       return;
     }
@@ -120,7 +123,7 @@ export function GoogleSeoSettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="seo-settings-modal-title"
@@ -128,48 +131,48 @@ export function GoogleSeoSettingsModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-xl bg-white border border-[#E5DFD5] border-t-4 border-t-[#6a24d2] shadow-xl max-h-[90vh] overflow-y-auto my-auto">
-        <div className="px-6 py-4 border-b border-[#E5DFD5] flex items-center justify-between gap-4">
+      <div className="w-full max-w-xl bg-white border border-[#E5E5EA] rounded-2xl shadow-xl max-h-[90vh] overflow-y-auto my-auto">
+        <div className="px-6 py-4 border-b border-[#E5E5EA] flex items-center justify-between gap-4">
           <div>
             <h3
               id="seo-settings-modal-title"
-              className="font-serif-headline text-xl font-bold text-[#141210]"
+              className="text-xl font-semibold text-[#1D1D1F]"
             >
-              SEO &amp; Google Integrations
+              Google Analytics &amp; Search Console
             </h3>
-            <p className="text-xs text-[#57534E] mt-0.5">
-              Changes inject directly into the live website &lt;head&gt; across every route.
+            <p className="text-sm text-[#6E6E73] mt-0.5">
+              Connect your Google tracking ID and Search Console verification tag.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-[#57534E] hover:text-[#141210] border border-[#E5DFD5] cursor-pointer"
-            aria-label="Close SEO settings"
+            className="p-2 rounded-lg text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-[#F5F5F7] cursor-pointer"
+            aria-label="Close"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
         <form onSubmit={handleSave} className="p-6 space-y-5">
           {error && (
-            <div className="flex items-start gap-2 bg-[#F5F0FF] border border-[#FECDD3] px-4 py-3 text-xs font-medium text-[#881337]">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#6a24d2]" />
+            <div className="flex items-start gap-2.5 bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm font-medium text-[#DC2626]">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
           {loading ? (
-            <div className="h-44 bg-[#F9F8FC] border border-[#E5DFD5] animate-pulse" />
+            <div className="h-44 bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl animate-pulse" />
           ) : (
             <>
               <div>
                 <label
                   htmlFor="ga4-measurement-id-input"
-                  className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#141210] mb-1.5"
+                  className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
                 >
-                  <LineChart className="w-3.5 h-3.5 text-[#6a24d2]" />
-                  <span>Google Analytics 4 (GA4) Measurement ID</span>
+                  <LineChart className="w-4 h-4 text-[#0071E3]" />
+                  <span>Google Analytics 4 (GA4) ID</span>
                 </label>
                 <input
                   id="ga4-measurement-id-input"
@@ -177,22 +180,22 @@ export function GoogleSeoSettingsModal({
                   value={ga4Id}
                   onChange={(e) => setGa4Id(e.target.value)}
                   placeholder="G-XXXXXXXXXX"
-                  className="w-full border border-[#E5DFD5] bg-white px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2]"
+                  className={inputClass}
                 />
-                <p className="text-[11px] text-[#57534E] mt-1">
+                <p className="text-[13px] text-[#6E6E73] mt-1">
                   {parsedGa4
-                    ? `Active tag preview: gtag('config', '${parsedGa4}')`
-                    : 'Paste your GA4 Measurement ID to load Google tag (gtag.js) automatically.'}
+                    ? `Active tag: ${parsedGa4}`
+                    : 'Paste your GA4 Measurement ID to track site visitors automatically.'}
                 </p>
               </div>
 
               <div>
                 <label
                   htmlFor="gsc-verification-tag-input"
-                  className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#141210] mb-1.5"
+                  className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
                 >
-                  <Search className="w-3.5 h-3.5 text-[#6a24d2]" />
-                  <span>Google Search Console Verification Meta Tag</span>
+                  <Search className="w-4 h-4 text-[#0071E3]" />
+                  <span>Search Console Verification Tag</span>
                 </label>
                 <input
                   id="gsc-verification-tag-input"
@@ -200,61 +203,58 @@ export function GoogleSeoSettingsModal({
                   value={gscTag}
                   onChange={(e) => setGscTag(e.target.value)}
                   placeholder='<meta name="google-site-verification" content="your-token" />'
-                  className="w-full border border-[#E5DFD5] bg-white px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2]"
+                  className={inputClass}
                 />
-                <p className="text-[11px] text-[#57534E] mt-1">
+                <p className="text-[13px] text-[#6E6E73] mt-1">
                   {parsedGscToken
-                    ? `Parsed content token: ${parsedGscToken}`
-                    : 'Paste either the full HTML meta tag or just the verification content token.'}
+                    ? `Token ready: ${parsedGscToken}`
+                    : 'Paste the full HTML verification tag or just the verification code.'}
                 </p>
               </div>
 
               <div>
                 <label
                   htmlFor="gsc-site-url-input"
-                  className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#141210] mb-1.5"
+                  className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
                 >
-                  <Globe className="w-3.5 h-3.5 text-[#6a24d2]" />
-                  <span>Search Console Property URL (Optional for API Sync)</span>
+                  <Globe className="w-4 h-4 text-[#0071E3]" />
+                  <span>Search Console Property URL (Optional)</span>
                 </label>
                 <input
                   id="gsc-site-url-input"
                   type="text"
                   value={gscSiteUrl}
                   onChange={(e) => setGscSiteUrl(e.target.value)}
-                  placeholder="https://trendkhabar.com/ or sc-domain:trendkhabar.com"
-                  className="w-full border border-[#E5DFD5] bg-white px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2]"
+                  placeholder="https://trendkhabar.com/"
+                  className={inputClass}
                 />
-                <p className="text-[11px] text-[#57534E] mt-1">
-                  Used to query live clicks, impressions, keywords, and page metrics from Search Console.
-                </p>
               </div>
             </>
           )}
 
-          <div className="pt-2 border-t border-[#E5DFD5] flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs">
+          <div className="pt-3 border-t border-[#E5E5EA] flex flex-wrap items-center justify-between gap-3">
+            <div>
               {savedNotice && (
-                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
-                  <Check className="w-3.5 h-3.5" />
-                  Saved &amp; injected into live &lt;head&gt;
+                <span className="inline-flex items-center gap-1.5 text-sm font-medium text-[#15803D]">
+                  <Check className="w-4 h-4" />
+                  <span>Settings Saved</span>
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 text-xs font-semibold border border-[#E5DFD5] bg-white text-[#44403C] hover:border-[#141210] cursor-pointer"
+                className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] hover:bg-[#F5F5F7] cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={loading || saving}
-                className="px-5 py-2 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer disabled:opacity-50"
+                className="min-h-[42px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
               >
-                {saving ? 'Saving...' : 'Save & Apply Live'}
+                {saving ? 'Saving...' : 'Save Settings'}
               </button>
             </div>
           </div>

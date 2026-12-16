@@ -17,12 +17,10 @@ interface CountryRegionBox {
   check?: (col: number, row: number) => boolean;
 }
 
-// 56 cols x 28 rows world landmass dot grid with geographic region masks
 const COLS = 56;
 const ROWS = 28;
 
 const COUNTRY_REGIONS: CountryRegionBox[] = [
-  // North America
   { code: 'CA', label: 'Canada', xMin: 5, xMax: 16, yMin: 3, yMax: 7 },
   {
     code: 'US',
@@ -35,14 +33,11 @@ const COUNTRY_REGIONS: CountryRegionBox[] = [
   },
   { code: 'US', label: 'United States (Alaska)', xMin: 3, xMax: 5, yMin: 4, yMax: 5 },
   { code: 'MX', label: 'Mexico', xMin: 8, xMax: 12, yMin: 12, yMax: 14 },
-  // South America
   { code: 'CO', label: 'Colombia', xMin: 13, xMax: 15, yMin: 15, yMax: 16 },
   { code: 'BR', label: 'Brazil', xMin: 15, xMax: 20, yMin: 16, yMax: 21 },
   { code: 'PE', label: 'Peru', xMin: 13, xMax: 14, yMin: 17, yMax: 19 },
   { code: 'AR', label: 'Argentina', xMin: 14, xMax: 17, yMin: 20, yMax: 25 },
-  // Greenland
   { code: 'GL', label: 'Greenland', xMin: 18, xMax: 22, yMin: 2, yMax: 5 },
-  // Europe
   { code: 'GB', label: 'United Kingdom', xMin: 24, xMax: 25, yMin: 6, yMax: 8 },
   { code: 'IE', label: 'Ireland', xMin: 23, xMax: 23, yMin: 7, yMax: 8 },
   { code: 'NO', label: 'Norway', xMin: 27, xMax: 28, yMin: 3, yMax: 5 },
@@ -54,7 +49,6 @@ const COUNTRY_REGIONS: CountryRegionBox[] = [
   { code: 'PL', label: 'Poland', xMin: 30, xMax: 31, yMin: 7, yMax: 8 },
   { code: 'UA', label: 'Ukraine', xMin: 31, xMax: 33, yMin: 8, yMax: 9 },
   { code: 'RU', label: 'Russia', xMin: 32, xMax: 50, yMin: 3, yMax: 7 },
-  // Africa
   { code: 'MA', label: 'Morocco', xMin: 24, xMax: 26, yMin: 12, yMax: 13 },
   { code: 'EG', label: 'Egypt', xMin: 30, xMax: 32, yMin: 12, yMax: 14 },
   { code: 'NG', label: 'Nigeria', xMin: 27, xMax: 29, yMin: 15, yMax: 16 },
@@ -62,7 +56,6 @@ const COUNTRY_REGIONS: CountryRegionBox[] = [
   { code: 'KE', label: 'Kenya', xMin: 32, xMax: 33, yMin: 16, yMax: 18 },
   { code: 'CD', label: 'Congo', xMin: 29, xMax: 31, yMin: 16, yMax: 18 },
   { code: 'ZA', label: 'South Africa', xMin: 29, xMax: 32, yMin: 21, yMax: 24 },
-  // Middle East & South Asia
   { code: 'TR', label: 'Turkey', xMin: 31, xMax: 34, yMin: 10, yMax: 11 },
   { code: 'SA', label: 'Saudi Arabia', xMin: 33, xMax: 35, yMin: 12, yMax: 15 },
   { code: 'AE', label: 'United Arab Emirates', xMin: 36, xMax: 37, yMin: 13, yMax: 14 },
@@ -70,7 +63,6 @@ const COUNTRY_REGIONS: CountryRegionBox[] = [
   { code: 'PK', label: 'Pakistan', xMin: 38, xMax: 39, yMin: 11, yMax: 13 },
   { code: 'IN', label: 'India', xMin: 40, xMax: 42, yMin: 12, yMax: 16 },
   { code: 'BD', label: 'Bangladesh', xMin: 43, xMax: 43, yMin: 13, yMax: 14 },
-  // East & Southeast Asia
   { code: 'KZ', label: 'Kazakhstan', xMin: 36, xMax: 40, yMin: 8, yMax: 9 },
   { code: 'CN', label: 'China', xMin: 41, xMax: 47, yMin: 8, yMax: 12 },
   { code: 'KR', label: 'South Korea', xMin: 48, xMax: 48, yMin: 9, yMax: 10 },
@@ -79,7 +71,6 @@ const COUNTRY_REGIONS: CountryRegionBox[] = [
   { code: 'VN', label: 'Vietnam', xMin: 46, xMax: 46, yMin: 14, yMax: 16 },
   { code: 'PH', label: 'Philippines', xMin: 49, xMax: 49, yMin: 14, yMax: 16 },
   { code: 'ID', label: 'Indonesia', xMin: 44, xMax: 49, yMin: 17, yMax: 18 },
-  // Oceania
   { code: 'AU', label: 'Australia', xMin: 46, xMax: 51, yMin: 20, yMax: 24 },
   { code: 'NZ', label: 'New Zealand', xMin: 53, xMax: 54, yMin: 24, yMax: 25 },
 ];
@@ -99,7 +90,7 @@ function findCountryForDot(col: number, row: number): CountryRegionBox | null {
   return null;
 }
 
-const HEAT_LEVELS = ['#E8E3F3', '#C9B8F7', '#9F6EF2', '#6A24D2', '#43148E'] as const;
+const HEAT_LEVELS = ['#E5E5EA', '#BAE6FD', '#60A5FA', '#0071E3', '#004C99'] as const;
 
 export function DottedWorldMap({
   countries,
@@ -166,31 +157,31 @@ export function DottedWorldMap({
   };
 
   return (
-    <div className="bg-white border border-[#E5DFD5] p-5 flex flex-col justify-between h-full">
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E5DFD5]">
+    <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex flex-col justify-between h-full">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E5E5EA]">
         <div>
-          <h4 className="text-sm font-bold uppercase tracking-wider text-[#141210]">
-            Visits by country
+          <h4 className="text-xl font-semibold text-[#1D1D1F]">
+            Reader Locations
           </h4>
-          <p className="text-xs text-[#57534E] mt-0.5 font-tabular">
+          <p className="text-sm text-[#6E6E73] mt-0.5 font-tabular">
             {totalVisits > 0
-              ? `${countries.length} ${countries.length === 1 ? 'country' : 'countries'} · ${totalVisits.toLocaleString()} logged visits`
-              : 'Waiting for first recorded public visitor'}
+              ? `${countries.length} ${countries.length === 1 ? 'country' : 'countries'} · ${totalVisits.toLocaleString()} visits`
+              : 'Waiting for visitor data'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] font-medium text-[#57534E]">
-          <span>Fewer</span>
+        <div className="flex items-center gap-2 text-[13px] font-medium text-[#6E6E73]">
+          <span>Low</span>
           <div className="flex items-center gap-1" aria-label="Visit density color scale">
             {HEAT_LEVELS.map((hex) => (
               <span
                 key={hex}
-                className="w-3 h-3 inline-block border border-black/5"
+                className="w-3.5 h-3.5 rounded-xs inline-block border border-black/5"
                 style={{ backgroundColor: hex }}
               />
             ))}
           </div>
-          <span>More</span>
+          <span>High</span>
         </div>
       </div>
 
@@ -198,7 +189,7 @@ export function DottedWorldMap({
         <svg
           viewBox="0 0 840 410"
           role="img"
-          aria-label="Dotted world map showing visits by country"
+          aria-label="World map showing visits by country"
           className="w-full h-auto block select-none"
           onMouseLeave={() => setHovered(null)}
         >
@@ -233,16 +224,16 @@ export function DottedWorldMap({
 
         {hovered && (
           <div
-            className="pointer-events-none absolute z-10 bg-[#141210] text-white px-3 py-1.5 text-xs shadow-lg border border-white/10 -translate-x-1/2 -translate-y-full whitespace-nowrap"
+            className="pointer-events-none absolute z-10 bg-[#1D1D1F] text-white rounded-xl px-3.5 py-2 text-sm shadow-lg -translate-x-1/2 -translate-y-full whitespace-nowrap"
             style={{
               left: `${Math.min(86, Math.max(14, (hovered.x / 840) * 100))}%`,
               top: `${Math.max(12, (hovered.y / 410) * 100)}%`,
             }}
           >
-            <div className="font-bold">
+            <div className="font-semibold">
               {hovered.label} ({hovered.code})
             </div>
-            <div className="text-[11px] text-white/80 font-tabular">
+            <div className="text-[13px] text-white/80 font-tabular">
               {hovered.visits.toLocaleString()} {hovered.visits === 1 ? 'visit' : 'visits'}
               {hovered.visits > 0 ? ` · ${hovered.sharePct.toFixed(1)}%` : ''}
             </div>
