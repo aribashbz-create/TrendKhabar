@@ -8,6 +8,7 @@ import {
   getDocs,
   increment,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -33,6 +34,7 @@ import {
   toTimestampMs,
 } from './firebase.ts';
 import type {
+  ActiveSessionRecord,
   AdminOverviewData,
   Article,
   BootstrapData,
@@ -41,6 +43,7 @@ import type {
   HomeData,
   MediaItem,
   NavItem,
+  PageVisitRecord,
   Profile,
   SiteSettings,
   Tag,
@@ -86,6 +89,18 @@ export function slugify(input: string, maxLen = 128): string {
   return cleaned || `dispatch-${Date.now()}`;
 }
 
+export function authorToSlug(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9\s-]/g, '')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '') || 'editorial-desk'
+  );
+}
+
 export function estimateReadingTimeMinutes(html: string): number {
   const plain = html.replace(/<[^>]+>/g, ' ').trim();
   const words = plain ? plain.split(/\s+/).length : 0;
@@ -124,6 +139,9 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     linkedin: 'https://linkedin.com',
     youtube: 'https://youtube.com',
   }),
+  ga4MeasurementId: '',
+  gscVerificationTag: '',
+  gscSiteUrl: '',
 };
 
 export const DEFAULT_CATEGORIES_SEED: {
@@ -398,10 +416,16 @@ export async function getPublicBootstrap(): Promise<BootstrapData> {
   try {
     const settingsSnap = await getDoc(doc(db, 'settings', 'site'));
     if (settingsSnap.exists()) {
-      settings = { id: settingsSnap.id, ...(settingsSnap.data() as Omit<SiteSettings, 'id'>) };
-      if (settings) {
-        settings.contactEmail = sanitizePublicEmail(settings.contactEmail);
-      }
+      const raw = settingsSnap.data() as Partial<Omit<SiteSettings, 'id'>>;
+      settings = {
+        ...DEFAULT_SITE_SETTINGS,
+        ...raw,
+        id: settingsSnap.id,
+        contactEmail: sanitizePublicEmail(raw.contactEmail),
+        ga4MeasurementId: raw.ga4MeasurementId || '',
+        gscVerificationTag: raw.gscVerificationTag || '',
+        gscSiteUrl: raw.gscSiteUrl || '',
+      };
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, 'settings/site');
@@ -540,6 +564,35 @@ export async function getCategoryArticles(opts: {
   const items = matching.slice((page - 1) * pageSize, page * pageSize);
 
   return { category, items, popular, total, page, totalPages };
+}
+
+export async function getAuthorArticles(opts: {
+  slug: string;
+  page?: number;
+  limit?: number;
+}) {
+  const cleanSlug = opts.slug.trim().toLowerCase();
+  if (!cleanSlug) return null;
+
+  const published = await fetchPublishedPosts();
+  const matching = published.filter((a) => authorToSlug(a.authorName) === cleanSlug);
+  if (matching.length === 0) return null;
+
+  const authorName = matching[0].authorName || cleanSlug.replace(/-/g, ' ');
+  const pageSize = opts.limit || 9;
+  const page = Math.max(1, opts.page || 1);
+  const total = matching.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const items = matching.slice((page - 1) * pageSize, page * pageSize);
+
+  return {
+    authorName,
+    authorSlug: cleanSlug,
+    items,
+    total,
+    page,
+    totalPages,
+  };
 }
 
 export async function getArticleBySlug(slug: string): Promise<{
@@ -716,17 +769,64 @@ export async function saveContactInquiryRecord(
 // ADMIN FIRESTORE OPERATIONS
 // ============================================================================
 
-function hasActiveAdminSession(expectedUid?: string): boolean {
-  const current = auth.currentUser;
-  if (!current || !isAuthorizedAdminUser(current)) return false;
-  if (expectedUid && current.uid !== expectedUid) return false;
-  return true;
+let secretAdminSessionActive = false;
+
+export function setSecretAdminSessionActive(active: boolean) {
+  secretAdminSessionActive = active;
 }
 
-export async function getOrCreateAdminProfile(user: User): Promise<Profile> {
+export function isFirebaseAdminActive(): boolean {
+  const current = auth.currentUser;
+  return Boolean(current && isAuthorizedAdminUser(current));
+}
+
+export function hasActiveAdminSession(expectedUid?: string): boolean {
+  if (isFirebaseAdminActive()) {
+    if (expectedUid && auth.currentUser?.uid !== expectedUid) return false;
+    return true;
+  }
+  if (secretAdminSessionActive) {
+    if (expectedUid && expectedUid !== 'secret-admin') return false;
+    return true;
+  }
+  return false;
+}
+
+function assertFirebaseAdminWrite(): User {
+  const current = auth.currentUser;
+  if (!current || !isAuthorizedAdminUser(current)) {
+    throw new Error(
+      'Cloud Firestore writes require connecting an authorized Google publisher account.',
+    );
+  }
+  return current;
+}
+
+export async function getOrCreateAdminProfile(user: {
+  uid: string;
+  displayName?: string | null;
+  email?: string | null;
+  photoURL?: string | null;
+}): Promise<Profile> {
   if (!hasActiveAdminSession(user.uid)) {
     throw new Error('Authorized publisher session required.');
   }
+  if (!isFirebaseAdminActive()) {
+    return {
+      id: user.uid,
+      uid: user.uid,
+      email: PUBLIC_EDITORIAL_EMAIL,
+      fullName: (user.displayName || 'Managing Editor').slice(
+        0,
+        BLUEPRINT_LIMITS.displayNameMaxLength,
+      ),
+      photoURL: user.photoURL || null,
+      role: 'admin',
+      title: 'Chief Editor & Publisher',
+      bio: 'Editorial publisher at Trend Khabar.',
+    };
+  }
+
   const path = `admins/${user.uid}`;
   const ref = doc(db, 'admins', user.uid);
   try {
@@ -744,6 +844,7 @@ export async function getOrCreateAdminProfile(user: User): Promise<Profile> {
         uid: data.uid,
         email: data.email,
         fullName: data.fullName,
+        photoURL: user.photoURL || null,
         role: 'admin',
         title: data.title,
         bio: data.bio,
@@ -768,6 +869,7 @@ export async function getOrCreateAdminProfile(user: User): Promise<Profile> {
       uid: user.uid,
       email: initial.email,
       fullName: initial.fullName,
+      photoURL: user.photoURL || null,
       role: 'admin',
       title: initial.title,
       bio: initial.bio,
@@ -778,9 +880,10 @@ export async function getOrCreateAdminProfile(user: User): Promise<Profile> {
 }
 
 export async function updateAdminProfileRecord(
-  user: User,
+  user: { uid: string; photoURL?: string | null },
   input: { fullName: string; title: string; bio: string },
 ): Promise<Profile> {
+  assertFirebaseAdminWrite();
   const path = `admins/${user.uid}`;
   const cleanName =
     input.fullName.trim().slice(0, BLUEPRINT_LIMITS.displayNameMaxLength) || 'Managing Editor';
@@ -798,6 +901,7 @@ export async function updateAdminProfileRecord(
       uid: user.uid,
       email: PUBLIC_EDITORIAL_EMAIL,
       fullName: cleanName,
+      photoURL: user.photoURL || null,
       role: 'admin',
       title: cleanTitle,
       bio: cleanBio,
@@ -808,7 +912,7 @@ export async function updateAdminProfileRecord(
 }
 
 export async function seedInitialNewsroomIfNeeded(user: User, forcePostsOnly = false): Promise<boolean> {
-  if (!hasActiveAdminSession(user.uid)) {
+  if (!isFirebaseAdminActive() || auth.currentUser?.uid !== user.uid) {
     return false;
   }
   const settingsRef = doc(db, 'settings', 'site');
@@ -834,6 +938,9 @@ export async function seedInitialNewsroomIfNeeded(user: User, forcePostsOnly = f
       tickerText: DEFAULT_SITE_SETTINGS.tickerText,
       footerAbout: DEFAULT_SITE_SETTINGS.footerAbout,
       socialLinksJson: DEFAULT_SITE_SETTINGS.socialLinksJson,
+      ga4MeasurementId: '',
+      gscVerificationTag: '',
+      gscSiteUrl: '',
       updatedAt: serverTimestamp(),
     });
   }
@@ -1174,6 +1281,9 @@ export async function getAdminArticles(): Promise<Article[]> {
   if (!hasActiveAdminSession()) {
     return [];
   }
+  if (!isFirebaseAdminActive()) {
+    return fetchPublishedPosts();
+  }
   try {
     const { map: catMap } = await fetchCategoriesMap();
     const snap = await getDocs(query(collection(db, 'posts'), limit(100)));
@@ -1205,19 +1315,21 @@ export async function getAdminOverview(): Promise<AdminOverviewData> {
   const articles = await getAdminArticles();
 
   let subscriberCount = 0;
-  try {
-    const countSnap = await getCountFromServer(collection(db, 'subscribers'));
-    subscriberCount = countSnap.data().count;
-  } catch {
-    subscriberCount = 0;
-  }
-
   let inquiryCount = 0;
-  try {
-    const inqSnap = await getCountFromServer(collection(db, 'contactInquiries'));
-    inquiryCount = inqSnap.data().count;
-  } catch {
-    inquiryCount = 0;
+  if (isFirebaseAdminActive()) {
+    try {
+      const countSnap = await getCountFromServer(collection(db, 'subscribers'));
+      subscriberCount = countSnap.data().count;
+    } catch {
+      subscriberCount = 0;
+    }
+
+    try {
+      const inqSnap = await getCountFromServer(collection(db, 'contactInquiries'));
+      inquiryCount = inqSnap.data().count;
+    } catch {
+      inquiryCount = 0;
+    }
   }
 
   const now = Date.now();
@@ -1275,6 +1387,7 @@ export async function saveAdminPost(
   payload: PostSavePayload,
   existingArticle?: Article | null,
 ): Promise<string> {
+  assertFirebaseAdminWrite();
   const cleanTitle = payload.title.trim().slice(0, BLUEPRINT_LIMITS.titleMaxLength);
   if (!cleanTitle) throw new Error('Article title is required.');
 
@@ -1409,6 +1522,7 @@ export async function saveAdminPost(
 }
 
 export async function deleteAdminPost(postId: string): Promise<void> {
+  assertFirebaseAdminWrite();
   const path = `posts/${postId}`;
   try {
     await deleteDoc(doc(db, 'posts', postId));
@@ -1422,6 +1536,7 @@ export async function updateTrendingControl(
   action: 'activate' | 'extend' | 'remove',
   days = 10,
 ): Promise<void> {
+  assertFirebaseAdminWrite();
   const path = `posts/${post.id}`;
   const now = Date.now();
   let isTrending = true;
@@ -1459,6 +1574,7 @@ export async function saveCategory(
   input: { name: string; slug?: string; description: string; displayOrder: number },
   editingSlug?: string | null,
 ): Promise<void> {
+  assertFirebaseAdminWrite();
   const name = input.name.trim().slice(0, BLUEPRINT_LIMITS.categoryNameMaxLength);
   if (!name) throw new Error('Category name is required.');
   const slug = slugify(input.slug || name, BLUEPRINT_LIMITS.taxonomySlugMaxLength);
@@ -1501,6 +1617,7 @@ export async function saveCategory(
 }
 
 export async function deleteCategoryRecord(categoryId: string): Promise<void> {
+  assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'categories', categoryId));
   } catch (error) {
@@ -1509,6 +1626,7 @@ export async function deleteCategoryRecord(categoryId: string): Promise<void> {
 }
 
 export async function createTagRecord(nameInput: string): Promise<void> {
+  assertFirebaseAdminWrite();
   const name = nameInput.trim().slice(0, BLUEPRINT_LIMITS.tagNameMaxLength);
   if (!name) throw new Error('Tag name is required.');
   const slug = slugify(name, BLUEPRINT_LIMITS.taxonomySlugMaxLength);
@@ -1532,6 +1650,7 @@ export async function createTagRecord(nameInput: string): Promise<void> {
 }
 
 export async function deleteTagRecord(tagId: string): Promise<void> {
+  assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'tags', tagId));
   } catch (error) {
@@ -1556,6 +1675,7 @@ export async function createNavItemRecord(input: {
   location: 'header' | 'footer';
   displayOrder: number;
 }): Promise<void> {
+  assertFirebaseAdminWrite();
   const cleanLabel = input.label.trim().slice(0, 80);
   const cleanHref = input.href.trim().slice(0, 240);
   if (!cleanLabel) throw new Error('Navigation label is required.');
@@ -1579,6 +1699,7 @@ export async function createNavItemRecord(input: {
 }
 
 export async function toggleNavItemActive(item: NavItem): Promise<void> {
+  assertFirebaseAdminWrite();
   try {
     await updateDoc(doc(db, 'navigation', item.id), {
       isActive: !item.isActive,
@@ -1590,6 +1711,7 @@ export async function toggleNavItemActive(item: NavItem): Promise<void> {
 }
 
 export async function deleteNavItemRecord(navId: string): Promise<void> {
+  assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'navigation', navId));
   } catch (error) {
@@ -1607,6 +1729,9 @@ export async function getAdminSettings(): Promise<SiteSettings> {
         ...data,
         id: snap.id,
         contactEmail: sanitizePublicEmail(data.contactEmail),
+        ga4MeasurementId: data.ga4MeasurementId || '',
+        gscVerificationTag: data.gscVerificationTag || '',
+        gscSiteUrl: data.gscSiteUrl || '',
       };
     }
     return DEFAULT_SITE_SETTINGS;
@@ -1616,6 +1741,7 @@ export async function getAdminSettings(): Promise<SiteSettings> {
 }
 
 export async function saveAdminSettings(settings: SiteSettings): Promise<void> {
+  assertFirebaseAdminWrite();
   const cleanEmail = sanitizePublicEmail(settings.contactEmail?.trim() || '').slice(0, 254);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     throw new Error('Please enter a valid editorial contact email address.');
@@ -1636,6 +1762,15 @@ export async function saveAdminSettings(settings: SiteSettings): Promise<void> {
       tickerText: (settings.tickerText || '').trim().slice(0, 400),
       footerAbout: (settings.footerAbout || '').trim().slice(0, 500),
       socialLinksJson: (settings.socialLinksJson || '').trim().slice(0, 1000) || '{}',
+      ga4MeasurementId: (settings.ga4MeasurementId || '')
+        .trim()
+        .slice(0, BLUEPRINT_LIMITS.ga4IdMaxLength),
+      gscVerificationTag: (settings.gscVerificationTag || '')
+        .trim()
+        .slice(0, BLUEPRINT_LIMITS.gscTagMaxLength),
+      gscSiteUrl: (settings.gscSiteUrl || '')
+        .trim()
+        .slice(0, BLUEPRINT_LIMITS.gscSiteUrlMaxLength),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -1644,7 +1779,7 @@ export async function saveAdminSettings(settings: SiteSettings): Promise<void> {
 }
 
 export async function getAdminMedia(): Promise<MediaItem[]> {
-  if (!hasActiveAdminSession()) {
+  if (!isFirebaseAdminActive()) {
     return [];
   }
   try {
@@ -1681,6 +1816,7 @@ export async function addAdminMediaAsset(
     caption?: string;
   },
 ): Promise<string> {
+  assertFirebaseAdminWrite();
   const cleanUrl = input.url.trim().slice(0, 1000);
   if (!cleanUrl || !/^(https?:\/\/|\/)/i.test(cleanUrl)) {
     throw new Error('Image URL must start with https://, http://, or /.');
@@ -1709,6 +1845,7 @@ export async function addAdminMediaAsset(
 }
 
 export async function deleteAdminMediaAsset(mediaId: string): Promise<void> {
+  assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'media', mediaId));
   } catch (error) {
@@ -1717,7 +1854,7 @@ export async function deleteAdminMediaAsset(mediaId: string): Promise<void> {
 }
 
 export async function getAdminContactInquiries(): Promise<ContactInquiry[]> {
-  if (!hasActiveAdminSession()) {
+  if (!isFirebaseAdminActive()) {
     return [];
   }
   try {
@@ -1745,9 +1882,84 @@ export async function getAdminContactInquiries(): Promise<ContactInquiry[]> {
 }
 
 export async function deleteAdminContactInquiry(inquiryId: string): Promise<void> {
+  assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'contactInquiries', inquiryId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `contactInquiries/${inquiryId}`);
+  }
+}
+
+export function subscribeLiveSessions(
+  onData: (sessions: ActiveSessionRecord[]) => void,
+  onError?: (err: Error) => void,
+): () => void {
+  if (!isFirebaseAdminActive()) {
+    onData([]);
+    return () => {};
+  }
+  const path = 'activeSessions';
+  const q = query(collection(db, path), limit(150));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: ActiveSessionRecord[] = snap.docs
+        .map((d) => {
+          const data = d.data() as Omit<ActiveSessionRecord, 'id'>;
+          return {
+            id: d.id,
+            sessionId: data.sessionId || d.id,
+            path: data.path || '/',
+            articleSlug: data.articleSlug || '',
+            articleTitle: data.articleTitle || '',
+            country: data.country || 'Unknown',
+            countryCode: data.countryCode || 'XX',
+            city: data.city || 'Unknown',
+            source: data.source || 'Direct',
+            deviceType: data.deviceType === 'Mobile' ? ('Mobile' as const) : ('Desktop' as const),
+            lastSeenMs: Number(data.lastSeenMs || 0),
+          };
+        })
+        .sort((a, b) => b.lastSeenMs - a.lastSeenMs);
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error('Failed to subscribe to live sessions.'));
+      }
+    },
+  );
+}
+
+export async function getAnalyticsPageVisits(maxLimit = 500): Promise<PageVisitRecord[]> {
+  if (!isFirebaseAdminActive()) {
+    return [];
+  }
+  const path = 'pageVisits';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(maxLimit)));
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as Omit<PageVisitRecord, 'id'>;
+        return {
+          id: d.id,
+          sessionId: data.sessionId || '',
+          path: data.path || '/',
+          articleSlug: data.articleSlug || '',
+          articleTitle: data.articleTitle || '',
+          country: data.country || 'Unknown',
+          countryCode: data.countryCode || 'XX',
+          city: data.city || 'Unknown',
+          source: data.source || 'Direct',
+          deviceType: data.deviceType === 'Mobile' ? ('Mobile' as const) : ('Desktop' as const),
+          dwellSeconds: Number(data.dwellSeconds || 0),
+          visitedAtMs: Number(data.visitedAtMs || 0),
+        };
+      })
+      .sort((a, b) => b.visitedAtMs - a.visitedAtMs);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
 }

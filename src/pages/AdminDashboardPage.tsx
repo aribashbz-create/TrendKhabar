@@ -20,6 +20,7 @@ import {
   MessageSquare,
   RefreshCw,
   Search,
+  Send,
   Settings,
   Tag as TagIcon,
   Trash2,
@@ -43,12 +44,23 @@ import {
 } from '../components/admin/TaxonomyAndNavViews.tsx';
 import { TrendingManager } from '../components/admin/TrendingManager.tsx';
 import {
+  fetchAdminAuthStatus,
+  fetchSecretAuthSession,
+  loginWithSecretCredentials,
+  logoutSecretSession,
+  setupPreviewAdminCredentials,
+  type AdminAuthStatus,
+  type SecretAuthUser,
+  type UnifiedAdminSession,
+} from '../lib/adminAuth.ts';
+import {
   auth,
   googleWorkspaceSignIn,
   initWorkspaceAuth,
   isAuthorizedAdminUser,
   PUBLIC_EDITORIAL_EMAIL,
   sanitizePublicEmail,
+  toGoogleSessionUser,
   workspaceLogOut,
 } from '../lib/firebase.ts';
 import {
@@ -62,7 +74,9 @@ import {
   getPublicTags,
   saveAdminPost,
   seedInitialNewsroomIfNeeded,
+  setSecretAdminSessionActive,
 } from '../lib/newsStore.ts';
+import { invalidateSeoCache, requestUrlIndexing } from '../lib/indexingClient.ts';
 import { Link } from '../lib/router.tsx';
 import type {
   AdminOverviewData,
@@ -94,8 +108,19 @@ export function AdminDashboardPage({
 }: {
   onRefreshBootstrap: () => Promise<void>;
 }) {
-  const [authReady, setAuthReady] = useState(false);
+  const [firebaseReady, setFirebaseReady] = useState(false);
+  const [secretReady, setSecretReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [secretUser, setSecretUser] = useState<SecretAuthUser | null>(null);
+  const [authStatus, setAuthStatus] = useState<AdminAuthStatus>({
+    envConfigured: false,
+    needsSetup: false,
+  });
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [setupMode, setSetupMode] = useState(false);
+  const [credentialSigningIn, setCredentialSigningIn] = useState(false);
+
   const [profile, setProfile] = useState<Profile | null>(null);
   const [authError, setAuthError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
@@ -115,33 +140,85 @@ export function AdminDashboardPage({
   const [confirmDeleteArticleId, setConfirmDeleteArticleId] = useState<string | null>(null);
   const [confirmDeleteInquiryId, setConfirmDeleteInquiryId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
+  const [busyIndexingId, setBusyIndexingId] = useState<string | null>(null);
 
   const [articleFilterStatus, setArticleFilterStatus] = useState('all');
   const [articleSearch, setArticleSearch] = useState('');
+
+  const authReady = firebaseReady && secretReady;
+  const hasGoogleAdmin = Boolean(firebaseUser && isAuthorizedAdminUser(firebaseUser));
+  const hasSecretAdmin = Boolean(secretUser);
+  const isAdminAuthenticated = hasGoogleAdmin || hasSecretAdmin;
+
+  const activeSession: UnifiedAdminSession | null =
+    hasGoogleAdmin && firebaseUser
+      ? (() => {
+          const g = toGoogleSessionUser(firebaseUser);
+          return {
+            uid: g.uid,
+            displayName: g.displayName,
+            email: g.email || PUBLIC_EDITORIAL_EMAIL,
+            photoURL: g.photoURL,
+            provider: 'google',
+            firebaseUser,
+          };
+        })()
+      : secretUser
+        ? {
+            uid: secretUser.uid,
+            displayName: secretUser.displayName,
+            email: secretUser.email,
+            username: secretUser.username,
+            photoURL: secretUser.photoURL,
+            provider: 'secret-env',
+            firebaseUser: null,
+          }
+        : null;
+
+  useEffect(() => {
+    setSecretAdminSessionActive(hasSecretAdmin);
+  }, [hasSecretAdmin]);
 
   useEffect(() => {
     const unsub = initWorkspaceAuth(
       (user) => {
         setFirebaseUser(user);
-        setAuthReady(true);
+        setFirebaseReady(true);
       },
       () => {
         setFirebaseUser(null);
-        setProfile(null);
-        setAuthReady(true);
+        setFirebaseReady(true);
+      },
+      (errMessage) => {
+        setAuthError(errMessage);
       },
     );
-    return () => unsub();
+
+    let active = true;
+    void Promise.all([fetchAdminAuthStatus(), fetchSecretAuthSession()])
+      .then(([status, sessionUser]) => {
+        if (!active) return;
+        setAuthStatus(status);
+        setSecretAdminSessionActive(Boolean(sessionUser));
+        setSecretUser(sessionUser);
+      })
+      .catch(() => {
+        if (!active) return;
+        setSecretAdminSessionActive(false);
+        setSecretUser(null);
+      })
+      .finally(() => {
+        if (active) setSecretReady(true);
+      });
+
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   const loadAllAdminData = useCallback(async () => {
-    const activeUser = auth.currentUser;
-    if (
-      !firebaseUser ||
-      !isAuthorizedAdminUser(firebaseUser) ||
-      !activeUser ||
-      !isAuthorizedAdminUser(activeUser)
-    ) {
+    if (!isAdminAuthenticated) {
       return;
     }
     setLoadingData(true);
@@ -154,52 +231,45 @@ export function AdminDashboardPage({
         getPublicTags(),
         getAdminContactInquiries(),
       ]);
-      if (!auth.currentUser || !isAuthorizedAdminUser(auth.currentUser)) return;
       setOverview(ov);
       setArticles(arts);
       setCategories(cats);
       setTags(tgs);
       setInquiries(inqs);
     } catch (err) {
-      if (auth.currentUser && isAuthorizedAdminUser(auth.currentUser)) {
-        setAdminError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to load newsroom data from Firestore.',
-        );
-      }
+      setAdminError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to load newsroom data from Firestore.',
+      );
     } finally {
       setLoadingData(false);
     }
-  }, [firebaseUser]);
+  }, [isAdminAuthenticated]);
 
   useEffect(() => {
     let active = true;
-    const activeUser = auth.currentUser;
-    if (
-      !firebaseUser ||
-      !isAuthorizedAdminUser(firebaseUser) ||
-      !activeUser ||
-      !isAuthorizedAdminUser(activeUser)
-    ) {
+    if (!isAdminAuthenticated || !activeSession) {
       setProfile(null);
       return;
     }
 
     const bootstrapAdmin = async () => {
       try {
-        const adminProfile = await getOrCreateAdminProfile(firebaseUser);
-        if (!active || !auth.currentUser || !isAuthorizedAdminUser(auth.currentUser)) return;
+        const adminProfile = await getOrCreateAdminProfile(activeSession);
+        if (!active) return;
         setProfile(adminProfile);
-        const seeded = await seedInitialNewsroomIfNeeded(firebaseUser);
-        if (!active || !auth.currentUser || !isAuthorizedAdminUser(auth.currentUser)) return;
-        if (seeded) {
-          await onRefreshBootstrap();
-          if (!active || !auth.currentUser || !isAuthorizedAdminUser(auth.currentUser)) return;
+        if (hasGoogleAdmin && firebaseUser && auth.currentUser) {
+          const seeded = await seedInitialNewsroomIfNeeded(firebaseUser);
+          if (!active) return;
+          if (seeded) {
+            await onRefreshBootstrap();
+            if (!active) return;
+          }
         }
         await loadAllAdminData();
       } catch (err) {
-        if (active && auth.currentUser && isAuthorizedAdminUser(auth.currentUser)) {
+        if (active) {
           setAdminError(
             err instanceof Error ? err.message : 'Unable to verify publisher profile.',
           );
@@ -211,25 +281,82 @@ export function AdminDashboardPage({
     return () => {
       active = false;
     };
-  }, [firebaseUser, loadAllAdminData, onRefreshBootstrap]);
+  }, [
+    isAdminAuthenticated,
+    hasGoogleAdmin,
+    firebaseUser,
+    activeSession?.uid,
+    activeSession?.provider,
+    activeSession?.displayName,
+    activeSession?.photoURL,
+    loadAllAdminData,
+    onRefreshBootstrap,
+  ]);
 
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
     setAuthError('');
+    if (isAdminAuthenticated) setAdminError('');
     try {
       const res = await googleWorkspaceSignIn();
       if (res?.user && !isAuthorizedAdminUser(res.user)) {
-        setAuthError(
-          `Signed in as ${sanitizePublicEmail(res.user.email)}. Only the authorized publisher account has editorial admin permissions.`,
-        );
+        const msg = `Signed in as ${res.user.email || 'this Google account'}. Only the authorized publisher account has editorial admin permissions.`;
+        setAuthError(msg);
+        if (isAdminAuthenticated) setAdminError(msg);
       }
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Google Sign-In failed or was cancelled.',
-      );
+      const msg =
+        err instanceof Error ? err.message : 'Google Sign-In failed or was cancelled.';
+      setAuthError(msg);
+      if (isAdminAuthenticated) setAdminError(msg);
     } finally {
       setSigningIn(false);
     }
+  };
+
+  const handleCredentialSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUser = username.trim();
+    if (!cleanUser || !password) {
+      setAuthError('Please enter both username and password.');
+      return;
+    }
+
+    setCredentialSigningIn(true);
+    setAuthError('');
+    try {
+      const user = setupMode
+        ? await setupPreviewAdminCredentials(cleanUser, password)
+        : await loginWithSecretCredentials(cleanUser, password);
+      setSecretAdminSessionActive(true);
+      setSecretUser(user);
+      setPassword('');
+      setSetupMode(false);
+      const nextStatus = await fetchAdminAuthStatus().catch(() => authStatus);
+      setAuthStatus(nextStatus);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Invalid username or password.',
+      );
+    } finally {
+      setCredentialSigningIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    setSecretAdminSessionActive(false);
+    setSecretUser(null);
+    setFirebaseUser(null);
+    setProfile(null);
+    setOverview(null);
+    setArticles([]);
+    setInquiries([]);
+    setAuthError('');
+    setAdminError('');
+    setAdminNotice('');
+    await Promise.allSettled([logoutSecretSession(), workspaceLogOut()]);
+    const nextStatus = await fetchAdminAuthStatus().catch(() => authStatus);
+    setAuthStatus(nextStatus);
   };
 
   const handleSeedSampleEdition = async () => {
@@ -319,15 +446,41 @@ export function AdminDashboardPage({
         },
         article,
       );
+      await invalidateSeoCache();
+      const idxAttempt = await requestUrlIndexing(`/post/${article.slug}`, 'URL_UPDATED');
       await loadAllAdminData();
       await onRefreshBootstrap();
-      setAdminNotice(`"${article.title}" is now published live.`);
+      setAdminNotice(
+        idxAttempt.ok
+          ? `"${article.title}" is now published live & Instant Indexing ping sent to Google.`
+          : `"${article.title}" is now published live. (${idxAttempt.message})`,
+      );
     } catch (err) {
       setAdminError(
         err instanceof Error ? err.message : 'Unable to publish scheduled article.',
       );
     } finally {
       setBusyDeleteId(null);
+    }
+  };
+
+  const handlePingGoogleIndexing = async (article: Article) => {
+    setBusyIndexingId(article.id);
+    setAdminError('');
+    setAdminNotice('');
+    try {
+      const res = await requestUrlIndexing(`/post/${article.slug}`, 'URL_UPDATED');
+      if (res.ok) {
+        setAdminNotice(`Google Indexing pinged for "${article.title}" (${res.url}).`);
+      } else {
+        setAdminError(res.message);
+      }
+    } catch (err) {
+      setAdminError(
+        err instanceof Error ? err.message : 'Unable to request Google indexing.',
+      );
+    } finally {
+      setBusyIndexingId(null);
     }
   };
 
@@ -339,9 +492,9 @@ export function AdminDashboardPage({
     );
   }
 
-  if (!firebaseUser) {
+  if (!isAdminAuthenticated && !firebaseUser) {
     return (
-      <div className="min-h-screen bg-[#FFFFFF] flex flex-col items-center justify-center px-4">
+      <div className="min-h-screen bg-[#FFFFFF] flex flex-col items-center justify-center px-4 py-8">
         <SeoHead
           title="Publisher Console Login — Trend Khabar"
           description="Authorized editorial publishing console secured by Firebase Authentication."
@@ -354,13 +507,13 @@ export function AdminDashboardPage({
             </Link>
             <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[#6a24d2] mb-2">
               <Lock className="w-3.5 h-3.5" />
-              <span>Firebase Admin Security</span>
+              <span>Admin &amp; Firebase Security</span>
             </div>
             <h1 className="font-serif-headline text-2xl font-bold text-[#141210]">
               Publisher Console Login
             </h1>
             <p className="text-xs text-[#57534E] mt-1.5 leading-relaxed">
-              Sign in with the authorized Google publisher account to manage articles, Google Drive imagery, and site settings.
+              Sign in with your admin credentials or continue with your authorized Google publisher account.
             </p>
           </div>
 
@@ -370,10 +523,94 @@ export function AdminDashboardPage({
             </div>
           )}
 
-          <div className="flex flex-col items-center space-y-4">
+          <form onSubmit={handleCredentialSubmit} className="space-y-3.5">
+            {setupMode && (
+              <div className="bg-[#FFFFFF] border border-[#E5DFD5] border-l-2 border-l-[#6a24d2] p-2.5 text-[11px] text-[#57534E]">
+                Configure preview admin credentials (min. 2-char username, 6-char password).
+              </div>
+            )}
+            <div>
+              <label
+                htmlFor="admin-username"
+                className="block text-xs font-semibold text-[#141210] mb-1"
+              >
+                Username
+              </label>
+              <input
+                id="admin-username"
+                name="username"
+                type="text"
+                autoComplete="username"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="Enter admin username"
+                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs text-[#141210] focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="admin-password"
+                className="block text-xs font-semibold text-[#141210] mb-1"
+              >
+                Password
+              </label>
+              <input
+                id="admin-password"
+                name="password"
+                type="password"
+                autoComplete={setupMode ? 'new-password' : 'current-password'}
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter admin password"
+                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs text-[#141210] focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={credentialSigningIn || signingIn}
+              className="w-full py-2.5 text-xs font-semibold uppercase tracking-wider bg-[#6a24d2] hover:bg-[#521bb3] text-white transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {credentialSigningIn
+                ? 'Signing in...'
+                : setupMode
+                  ? 'Save & Sign In'
+                  : 'Sign in with Username & Password'}
+            </button>
+
+            {!authStatus.envConfigured && authStatus.needsSetup && (
+              <div className="text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSetupMode((prev) => !prev);
+                    setAuthError('');
+                  }}
+                  className="text-[11px] font-medium text-[#57534E] hover:text-[#6a24d2] hover:underline cursor-pointer"
+                >
+                  {setupMode
+                    ? 'Back to standard login'
+                    : 'Configure Preview Credentials'}
+                </button>
+              </div>
+            )}
+          </form>
+
+          <div className="flex items-center gap-3">
+            <div className="flex-1 border-t border-[#E5DFD5]" />
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+              or
+            </span>
+            <div className="flex-1 border-t border-[#E5DFD5]" />
+          </div>
+
+          <div className="flex flex-col items-center space-y-3">
             <GoogleSignInButton
-              label={signingIn ? 'Signing in...' : 'Sign in with Google'}
-              disabled={signingIn}
+              label={signingIn ? 'Signing in...' : 'Continue with Google'}
+              disabled={signingIn || credentialSigningIn}
               onClick={() => void handleGoogleSignIn()}
             />
           </div>
@@ -388,7 +625,7 @@ export function AdminDashboardPage({
     );
   }
 
-  if (!isAuthorizedAdminUser(firebaseUser)) {
+  if (!isAdminAuthenticated && firebaseUser && !isAuthorizedAdminUser(firebaseUser)) {
     return (
       <div className="min-h-screen bg-[#FFFFFF] flex items-center justify-center px-4">
         <div className="w-full max-w-md bg-white border border-[#E5DFD5] border-t-4 border-t-[#6a24d2] p-8 space-y-5 text-center">
@@ -400,12 +637,12 @@ export function AdminDashboardPage({
             Publisher Access Restricted
           </h1>
           <p className="text-xs text-[#57534E] leading-relaxed">
-            Signed in with an unauthorized account. Only the authorized publisher account has editorial admin permissions.
+            Signed in as <span className="font-semibold text-[#141210]">{firebaseUser.email || 'an unauthorized account'}</span>. Only the authorized publisher account has editorial admin permissions.
           </p>
           <div className="flex items-center justify-center gap-3 pt-2">
             <button
               type="button"
-              onClick={() => void workspaceLogOut()}
+              onClick={() => void handleLogout()}
               className="px-4 py-2 text-xs font-semibold bg-[#6a24d2] hover:bg-[#521bb3] text-white cursor-pointer"
             >
               Sign Out
@@ -423,10 +660,11 @@ export function AdminDashboardPage({
   }
 
   const resolvedProfile: Profile = profile || {
-    id: firebaseUser.uid,
-    uid: firebaseUser.uid,
-    email: PUBLIC_EDITORIAL_EMAIL,
-    fullName: firebaseUser.displayName || 'Managing Editor',
+    id: activeSession?.uid || 'secret-admin',
+    uid: activeSession?.uid || 'secret-admin',
+    email: activeSession?.email || PUBLIC_EDITORIAL_EMAIL,
+    fullName: activeSession?.displayName || 'Managing Editor',
+    photoURL: activeSession?.photoURL || null,
     role: 'admin',
     title: 'Chief Editor & Publisher',
     bio: 'Editorial publisher at Trend Khabar.',
@@ -434,7 +672,7 @@ export function AdminDashboardPage({
 
   const sidebarItems: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'analytics', label: 'Readership Analytics', icon: BarChart3 },
+    { id: 'analytics', label: 'Analytics & SEO', icon: BarChart3 },
     { id: 'articles', label: 'All Articles', icon: FileText },
     { id: 'new-article', label: 'Add New Article', icon: FilePlus },
     { id: 'trending', label: 'Trending Management', icon: Flame },
@@ -530,7 +768,33 @@ export function AdminDashboardPage({
           })}
         </nav>
 
-        <div className="p-4 border-t border-[#E5DFD5] space-y-2 text-xs">
+        <div className="p-4 border-t border-[#E5DFD5] space-y-2.5 text-xs">
+          {activeSession && (
+            <div className="flex items-center gap-2.5 pb-2.5 border-b border-[#E5DFD5]">
+              {activeSession.photoURL ? (
+                <img
+                  src={activeSession.photoURL}
+                  alt={activeSession.displayName}
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-full object-cover border border-[#E5DFD5] shrink-0"
+                />
+              ) : (
+                <div className="w-7 h-7 rounded-full bg-[#F5F0FF] border border-[#E5DFD5] flex items-center justify-center text-[#6a24d2] shrink-0">
+                  <UserIcon className="w-3.5 h-3.5" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="font-semibold text-[#141210] truncate">
+                  {activeSession.displayName}
+                </div>
+                <div className="text-[11px] text-[#57534E] truncate">
+                  {activeSession.provider === 'google'
+                    ? activeSession.email
+                    : `@${activeSession.username || activeSession.displayName}`}
+                </div>
+              </div>
+            </div>
+          )}
           <Link
             to="/"
             className="flex items-center gap-2 text-[#44403C] hover:text-[#6a24d2] font-medium py-1"
@@ -540,7 +804,7 @@ export function AdminDashboardPage({
           </Link>
           <button
             type="button"
-            onClick={() => void workspaceLogOut()}
+            onClick={() => void handleLogout()}
             className="flex items-center gap-2 text-[#57534E] hover:text-[#6a24d2] py-1 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -569,7 +833,7 @@ export function AdminDashboardPage({
               <RefreshCw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} />
               <span>Sync</span>
             </button>
-            {articles.length === 0 && !loadingData && (
+            {articles.length === 0 && !loadingData && hasGoogleAdmin && (
               <button
                 type="button"
                 onClick={() => void handleSeedSampleEdition()}
@@ -593,6 +857,22 @@ export function AdminDashboardPage({
         </header>
 
         <div className="p-6 lg:p-8 flex-1 space-y-6">
+          {hasSecretAdmin && !hasGoogleAdmin && (
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FFFFFF] border border-[#E5DFD5] border-t-2 border-t-[#6a24d2] px-4 py-3 text-xs text-[#44403C]">
+              <span>
+                Signed in via Admin Credentials. Connect your authorized Google publisher account to enable Firestore writes, drafts, and Google Drive media sync.
+              </span>
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={() => void handleGoogleSignIn()}
+                className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider border border-[#6a24d2] text-[#6a24d2] hover:bg-[#F5F0FF] cursor-pointer disabled:opacity-50"
+              >
+                {signingIn ? 'Connecting...' : 'Connect Google'}
+              </button>
+            </div>
+          )}
+
           {adminError && (
             <div className="flex items-start justify-between gap-3 bg-[#F5F0FF] border border-[#FECDD3] px-4 py-3 text-xs font-medium text-[#881337]">
               <div className="flex items-start gap-2">
@@ -736,10 +1016,10 @@ export function AdminDashboardPage({
                       className="p-4 border border-[#E5DFD5] hover:border-[#6a24d2] text-left bg-[#FFFFFF] hover:bg-[#F5F0FF] transition-colors cursor-pointer group"
                     >
                       <div className="text-xs font-bold text-[#141210] group-hover:text-[#6a24d2]">
-                        Readership Analytics
+                        Analytics &amp; SEO
                       </div>
                       <div className="text-[11px] text-[#57534E] mt-1">
-                        Check view metrics and top performing stories.
+                        Monitor live readers, locations, GA4, and Search Console.
                       </div>
                     </button>
                     <button
@@ -774,8 +1054,9 @@ export function AdminDashboardPage({
 
           {tab === 'analytics' && (
             <AnalyticsView
-              overview={overview}
               articles={articles}
+              onRefreshBootstrap={onRefreshBootstrap}
+              onRefreshArticles={loadAllAdminData}
               onEditArticle={(art) => {
                 setEditingArticle(art);
                 setTab('new-article');
@@ -912,13 +1193,27 @@ export function AdminDashboardPage({
                                   </button>
                                 )}
                                 {art.status === 'published' && (
-                                  <Link
-                                    to={`/post/${art.slug}`}
-                                    className="inline-block p-1.5 text-[#57534E] hover:text-[#6a24d2]"
-                                    ariaLabel="View live article"
-                                  >
-                                    <ExternalLink className="w-3.5 h-3.5" />
-                                  </Link>
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={busyIndexingId === art.id}
+                                      onClick={() => void handlePingGoogleIndexing(art)}
+                                      title="Ping Google / Request Indexing"
+                                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold border border-[#E5DFD5] bg-white text-[#6a24d2] hover:border-[#6a24d2] cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Send className="w-3 h-3" />
+                                      <span>
+                                        {busyIndexingId === art.id ? 'Pinging...' : 'Ping Google'}
+                                      </span>
+                                    </button>
+                                    <Link
+                                      to={`/post/${art.slug}`}
+                                      className="inline-block p-1.5 text-[#57534E] hover:text-[#6a24d2]"
+                                      ariaLabel="View live article"
+                                    >
+                                      <ExternalLink className="w-3.5 h-3.5" />
+                                    </Link>
+                                  </>
                                 )}
                                 <button
                                   type="button"
@@ -958,12 +1253,12 @@ export function AdminDashboardPage({
               categories={categories}
               tags={tags}
               defaultAuthorName={resolvedProfile.fullName}
-              onSaved={async () => {
+              onSaved={async (notice) => {
                 await loadAllAdminData();
                 await onRefreshBootstrap();
                 setEditingArticle(null);
                 setTab('articles');
-                setAdminNotice('Article saved to Firestore.');
+                setAdminNotice(notice || 'Article saved to Firestore.');
               }}
               onCancel={() => {
                 setEditingArticle(null);

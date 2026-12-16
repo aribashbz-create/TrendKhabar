@@ -77,17 +77,48 @@ export function CategoryPage({
 
   const featured = page === 1 && items.length > 0 ? items[0] : null;
   const rest = featured ? items.slice(1) : items;
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const canonicalPath = `/category/${slug}`;
+  const canonicalUrl = `${origin}${canonicalPath}`;
+  const catDisplayName = category?.name || slug;
+  const categorySchema = [
+    {
+      '@context': 'https://schema.org',
+      '@type': 'CollectionPage',
+      name: `${catDisplayName} News — ${siteName}`,
+      description:
+        category?.description ||
+        `Latest reporting, features, and analysis from the ${catDisplayName} desk.`,
+      url: canonicalUrl,
+      isPartOf: {
+        '@type': 'WebSite',
+        name: siteName,
+        url: origin,
+      },
+    },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'Home', item: origin },
+        { '@type': 'ListItem', position: 2, name: catDisplayName, item: canonicalUrl },
+      ],
+    },
+  ];
 
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] pb-20">
       <SeoHead
-        title={`${category?.name || slug} News — ${siteName}`}
+        title={`${catDisplayName} News — ${siteName}`}
         description={
           category?.description ||
-          `Latest reporting, features, and analysis from the ${category?.name || slug} desk.`
+          `Latest reporting, features, and analysis from the ${catDisplayName} desk.`
         }
-        canonicalPath={`/category/${slug}`}
+        canonicalPath={canonicalPath}
         image={featured?.featuredImage}
+        siteName={siteName}
+        twitterSite={bootstrap?.settings?.twitterHandle}
+        schemaData={categorySchema}
       />
 
       {/* Aurora Category Hero Banner */}

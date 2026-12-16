@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, Check, Edit3, Plus, Trash2 } from 'lucide-react';
-import { auth, isAuthorizedAdminUser, sanitizePublicEmail } from '../../lib/firebase.ts';
+import { auth, sanitizePublicEmail } from '../../lib/firebase.ts';
 import {
   createNavItemRecord,
   createTagRecord,
@@ -9,12 +9,15 @@ import {
   deleteTagRecord,
   getAdminNavigation,
   getAdminSettings,
+  hasActiveAdminSession,
   saveAdminSettings,
   saveCategory,
   toggleNavItemActive,
   updateAdminProfileRecord,
 } from '../../lib/newsStore.ts';
+import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import type { Category, NavItem, Profile, SiteSettings, Tag } from '../../types/news.ts';
+import { IndexingServiceAccountBox } from './IndexingServiceAccountBox.tsx';
 
 function ErrorAlert({ message }: { message: string }) {
   if (!message) return null;
@@ -375,7 +378,7 @@ export function NavigationManager({
   const [error, setError] = useState('');
 
   const load = async () => {
-    if (!auth.currentUser || !isAuthorizedAdminUser(auth.currentUser)) return;
+    if (!hasActiveAdminSession()) return;
     try {
       const res = await getAdminNavigation();
       setItems(res);
@@ -598,7 +601,7 @@ export function SettingsPanel({
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!auth.currentUser || !isAuthorizedAdminUser(auth.currentUser)) return;
+    if (!hasActiveAdminSession()) return;
     setError('');
     void getAdminSettings()
       .then((s) => setSettings(s))
@@ -624,6 +627,7 @@ export function SettingsPanel({
     setError('');
     try {
       await saveAdminSettings(settings);
+      await invalidateSeoCache();
       setSaved(true);
       await onRefreshBootstrap();
       setTimeout(() => setSaved(false), 3000);
@@ -635,10 +639,11 @@ export function SettingsPanel({
   };
 
   return (
-    <form
-      onSubmit={handleSave}
-      className="bg-white border border-[#E5DFD5] p-6 space-y-5 max-w-3xl"
-    >
+    <div className="space-y-6 max-w-3xl">
+      <form
+        onSubmit={handleSave}
+        className="bg-white border border-[#E5DFD5] p-6 space-y-5"
+      >
       <ErrorAlert message={error} />
 
       {mode === 'comments' && (
@@ -709,6 +714,53 @@ export function SettingsPanel({
               }
               className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs focus:outline-none focus:border-[#6a24d2] focus:bg-white"
             />
+          </div>
+          <div className="pt-3 border-t border-[#E5DFD5] space-y-4">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-[#141210]">
+              Google Analytics 4 &amp; Search Console
+            </h4>
+            <div>
+              <label className="block text-xs font-semibold text-[#141210] mb-1">
+                GA4 Measurement ID (G-XXXXXXXXXX)
+              </label>
+              <input
+                type="text"
+                value={settings.ga4MeasurementId || ''}
+                onChange={(e) =>
+                  setSettings({ ...settings, ga4MeasurementId: e.target.value })
+                }
+                placeholder="G-XXXXXXXXXX"
+                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#141210] mb-1">
+                Google Search Console Verification Meta Tag
+              </label>
+              <input
+                type="text"
+                value={settings.gscVerificationTag || ''}
+                onChange={(e) =>
+                  setSettings({ ...settings, gscVerificationTag: e.target.value })
+                }
+                placeholder='<meta name="google-site-verification" content="your-token" />'
+                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#141210] mb-1">
+                Search Console Site Property URL
+              </label>
+              <input
+                type="text"
+                value={settings.gscSiteUrl || ''}
+                onChange={(e) =>
+                  setSettings({ ...settings, gscSiteUrl: e.target.value })
+                }
+                placeholder="https://trendkhabar.com/ or sc-domain:trendkhabar.com"
+                className="w-full border border-[#E5DFD5] bg-[#FFFFFF] px-3 py-2 text-xs font-tabular focus:outline-none focus:border-[#6a24d2] focus:bg-white"
+              />
+            </div>
           </div>
           <div className="pt-2 border-t border-[#E5DFD5] text-xs text-[#57534E] space-y-1">
             <p>
@@ -857,7 +909,9 @@ export function SettingsPanel({
           </span>
         )}
       </div>
-    </form>
+      </form>
+      {mode === 'seo' && <IndexingServiceAccountBox />}
+    </div>
   );
 }
 
@@ -885,7 +939,7 @@ export function AdminProfileView({
     e.preventDefault();
     const user = auth.currentUser;
     if (!user) {
-      setError('Please sign in again before updating your publisher profile.');
+      setError('Connect your authorized Google publisher account to update your Firestore profile.');
       return;
     }
     setSaving(true);

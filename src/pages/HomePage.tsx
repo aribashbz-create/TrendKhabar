@@ -139,14 +139,33 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
       ? bootstrap.categories
       : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug }));
 
-  const orgSchema = {
-    '@context': 'https://schema.org',
-    '@type': 'NewsMediaOrganization',
-    name: siteName,
-    url: typeof window !== 'undefined' ? window.location.origin : '',
-    description: seoDescription,
-    sameAs: ['https://x.com', 'https://linkedin.com'],
-  };
+  const homeOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const orgSchema = [
+    {
+      '@context': 'https://schema.org',
+      '@type': 'NewsMediaOrganization',
+      name: siteName,
+      url: homeOrigin,
+      description: seoDescription,
+      logo: {
+        '@type': 'ImageObject',
+        url: `${homeOrigin}/Khabar-01.png`,
+      },
+      publishingPrinciples: `${homeOrigin}/editorial-policy`,
+      sameAs: ['https://x.com', 'https://linkedin.com'],
+    },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'WebSite',
+      name: siteName,
+      url: homeOrigin,
+      potentialAction: {
+        '@type': 'SearchAction',
+        target: `${homeOrigin}/search?q={search_term_string}`,
+        'query-input': 'required name=search_term_string',
+      },
+    },
+  ];
 
   // Luxury Newsletter Section
   const newsletterSection = (
@@ -293,6 +312,8 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         description={seoDescription}
         canonicalPath="/"
         image={heroArticle?.featuredImage}
+        siteName={siteName}
+        twitterSite={settings?.twitterHandle}
         schemaData={orgSchema}
       />
 

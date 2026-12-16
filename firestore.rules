@@ -21,12 +21,17 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerifiedUser() && (
-        ('email' in request.auth.token && request.auth.token.email is string && (
+      return (
+        isVerifiedUser()
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && (
           request.auth.token.email.lower() == 'aribashbz@gmail.com'
           || request.auth.token.email.lower() == 'admin@trendkhabar.com'
-        ))
-        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        )
+      ) || (
+        isSignedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
@@ -147,7 +152,8 @@ service cloud.firestore {
           'siteName', 'tagline', 'logoText', 'contactEmail',
           'defaultSeoTitle', 'defaultSeoDescription', 'twitterHandle',
           'commentsEnabled', 'newsletterHeading', 'newsletterSubheading',
-          'tickerText', 'footerAbout', 'socialLinksJson', 'updatedAt'
+          'tickerText', 'footerAbout', 'socialLinksJson',
+          'ga4MeasurementId', 'gscVerificationTag', 'gscSiteUrl', 'updatedAt'
         ])
         && data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 120
         && data.tagline is string && data.tagline.size() <= 240
@@ -162,6 +168,9 @@ service cloud.firestore {
         && data.tickerText is string && data.tickerText.size() <= 400
         && data.footerAbout is string && data.footerAbout.size() <= 500
         && data.socialLinksJson is string && data.socialLinksJson.size() <= 1000
+        && (!('ga4MeasurementId' in data) || (data.ga4MeasurementId is string && data.ga4MeasurementId.size() <= 40))
+        && (!('gscVerificationTag' in data) || (data.gscVerificationTag is string && data.gscVerificationTag.size() <= 300))
+        && (!('gscSiteUrl' in data) || (data.gscSiteUrl is string && data.gscSiteUrl.size() <= 240))
         && data.updatedAt is timestamp;
     }
 
@@ -240,8 +249,62 @@ service cloud.firestore {
         && isValidId(data.ownerId)
         && data.ownerId == subscriberId
         && data.ownerId == request.auth.uid
-        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
-        && data.createdAt is timestamp;
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+      && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: ActiveSession
+    function isValidActiveSession(data, sessionId) {
+      return data.keys().hasAll([
+          'sessionId', 'path', 'articleSlug', 'articleTitle',
+          'country', 'countryCode', 'city', 'source', 'deviceType',
+          'lastSeenMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'path', 'articleSlug', 'articleTitle',
+          'country', 'countryCode', 'city', 'source', 'deviceType',
+          'lastSeenMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.sessionId)
+        && data.sessionId == sessionId
+        && data.path is string && data.path.size() >= 1 && data.path.size() <= 240
+        && data.articleSlug is string && data.articleSlug.size() <= 128
+        && data.articleTitle is string && data.articleTitle.size() <= 240
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+        && data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 8
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+        && data.source is string && data.source.size() >= 1 && data.source.size() <= 80
+        && data.deviceType is string && data.deviceType in ['Mobile', 'Desktop']
+        && data.lastSeenMs is int && data.lastSeenMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: PageVisit
+    function isValidPageVisit(data) {
+      return data.keys().hasAll([
+          'sessionId', 'path', 'articleSlug', 'articleTitle',
+          'country', 'countryCode', 'city', 'source', 'deviceType',
+          'dwellSeconds', 'visitedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'path', 'articleSlug', 'articleTitle',
+          'country', 'countryCode', 'city', 'source', 'deviceType',
+          'dwellSeconds', 'visitedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.sessionId)
+        && data.path is string && data.path.size() >= 1 && data.path.size() <= 240
+        && data.articleSlug is string && data.articleSlug.size() <= 128
+        && data.articleTitle is string && data.articleTitle.size() <= 240
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+        && data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 8
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+        && data.source is string && data.source.size() >= 1 && data.source.size() <= 80
+        && data.deviceType is string && data.deviceType in ['Mobile', 'Desktop']
+        && data.dwellSeconds is int && data.dwellSeconds >= 0 && data.dwellSeconds <= 7200
+        && data.visitedAtMs is int && data.visitedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // Blog Posts Collection
@@ -465,6 +528,55 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(bookmarkId) && isOwner(userId);
       }
+    }
+
+    // Real-Time Active Visitor Heartbeat Sessions (Public write scoped to sessionId, Admin read/delete)
+    match /activeSessions/{sessionId} {
+      allow get: if isAdmin() && isValidId(sessionId);
+      allow list: if isAdmin();
+
+      allow create: if isValidId(sessionId)
+        && isValidActiveSession(incoming(), sessionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(sessionId)
+        && isValidActiveSession(incoming(), sessionId)
+        && incoming().sessionId == existing().sessionId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'path', 'articleSlug', 'articleTitle',
+          'country', 'countryCode', 'city', 'source', 'deviceType',
+          'lastSeenMs', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(sessionId);
+    }
+
+    // Logged Page Visits & Dwell Time (Public create + dwellSeconds update, Admin read/delete)
+    match /pageVisits/{visitId} {
+      allow get: if isAdmin() && isValidId(visitId);
+      allow list: if isAdmin();
+
+      allow create: if isValidId(visitId)
+        && isValidPageVisit(incoming())
+        && incoming().dwellSeconds == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(visitId)
+        && isValidPageVisit(incoming())
+        && incoming().sessionId == existing().sessionId
+        && incoming().path == existing().path
+        && incoming().articleSlug == existing().articleSlug
+        && incoming().visitedAtMs == existing().visitedAtMs
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().dwellSeconds >= existing().dwellSeconds
+        && incoming().diff(existing()).affectedKeys().hasOnly(['dwellSeconds', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(visitId);
     }
   }
 }

@@ -22,4 +22,7 @@ export const DIRTY_DOZEN_CASES: RuleCheckCase[] = [
   { name: 'Forged createdAt timestamp on /posts/p1', path: '/posts/p1', operation: 'create', expected: 'PERMISSION_DENIED' },
   { name: 'Oversized tag array (>10) on /posts/p1', path: '/posts/p1', operation: 'create', expected: 'PERMISSION_DENIED' },
   { name: 'Non-admin list on /contactInquiries', path: '/contactInquiries', operation: 'list', expected: 'PERMISSION_DENIED' },
+  { name: 'Non-admin list on /activeSessions', path: '/activeSessions', operation: 'list', expected: 'PERMISSION_DENIED' },
+  { name: 'Non-admin list on /pageVisits', path: '/pageVisits', operation: 'list', expected: 'PERMISSION_DENIED' },
+  { name: 'Invalid deviceType on /pageVisits/v1', path: '/pageVisits/v1', operation: 'create', expected: 'PERMISSION_DENIED' },
 ];

@@ -1,9 +1,13 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -57,6 +61,11 @@ const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 export const auth = getAuth(app);
 
+const persistenceReady: Promise<void> =
+  typeof window !== 'undefined'
+    ? setPersistence(auth, browserLocalPersistence).catch(() => undefined)
+    : Promise.resolve();
+
 export const SCOPES = [
   // Gmail scopes (Contact form & admin notifications)
   'https://mail.google.com/',
@@ -90,6 +99,8 @@ export const SCOPES = [
 ] as const;
 
 export const googleAuthProvider = new GoogleAuthProvider();
+googleAuthProvider.addScope('email');
+googleAuthProvider.addScope('profile');
 SCOPES.forEach((scope) => googleAuthProvider.addScope(scope));
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -163,6 +174,72 @@ export function handleFirestoreError(
 // In-memory Workspace OAuth token caching (never stored in localStorage/sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let redirectResolutionPromise: Promise<{
+  user: User | null;
+  accessToken: string | null;
+  error: string | null;
+}> | null = null;
+
+export interface GoogleSessionUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string | null;
+  emailVerified: boolean;
+  isAdmin: boolean;
+}
+
+export function toGoogleSessionUser(user: User): GoogleSessionUser {
+  const email = (user.email || '').trim();
+  const displayName =
+    (user.displayName || email.split('@')[0] || 'Reader').trim() || 'Reader';
+  return {
+    uid: user.uid,
+    email,
+    displayName,
+    photoURL: user.photoURL || null,
+    emailVerified: Boolean(user.emailVerified),
+    isAdmin: isAuthorizedAdminUser(user),
+  };
+}
+
+export function formatGoogleAuthError(error: unknown): string {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const hostname =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : 'this domain';
+
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+      return 'Google Sign-In popup was closed before completing. Please try again.';
+    case 'auth/cancelled-popup-request':
+      return 'A Google Sign-In window is already open. Please complete or close it and try again.';
+    case 'auth/popup-blocked':
+      return 'Browser blocked the Google Sign-In popup. Please allow popups for this site or try again.';
+    case 'auth/unauthorized-domain':
+      return `Domain "${hostname}" is not authorized for Google Sign-In in Firebase. Add it under Firebase Authentication → Settings → Authorized domains, or sign in with Username & Password.`;
+    case 'auth/operation-not-allowed':
+      return 'Google Sign-In is not enabled in Firebase Authentication for this project.';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'Google Sign-In popup is not supported in this browser environment. Redirecting instead.';
+    case 'auth/network-request-failed':
+      return 'Network error while connecting to Google Sign-In. Check your connection and try again.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in provider.';
+    case 'auth/user-disabled':
+      return 'This Google account has been disabled in Firebase Authentication.';
+    default: {
+      if (error instanceof Error && error.message) {
+        return error.message.replace(/^Firebase:\s*/i, '');
+      }
+      return 'Google Sign-In failed or was cancelled. Please try again.';
+    }
+  }
+}
 
 export function isAuthorizedAdminUser(user: User | null): boolean {
   if (!user) return false;
@@ -173,38 +250,114 @@ export function isAuthorizedAdminUser(user: User | null): boolean {
   );
 }
 
+export function resolveGoogleRedirectSignIn(): Promise<{
+  user: User | null;
+  accessToken: string | null;
+  error: string | null;
+}> {
+  if (typeof window === 'undefined') {
+    return Promise.resolve({ user: null, accessToken: null, error: null });
+  }
+  if (!redirectResolutionPromise) {
+    redirectResolutionPromise = (async () => {
+      await persistenceReady;
+      try {
+        const result = await getRedirectResult(auth);
+        if (!result) {
+          return { user: null, accessToken: null, error: null };
+        }
+        const credential = GoogleAuthProvider.credentialFromResult(result);
+        if (credential?.accessToken) {
+          cachedAccessToken = credential.accessToken;
+        }
+        try {
+          await ensureUserWorkspaceProfile(result.user);
+        } catch {
+          // Non-fatal profile sync error
+        }
+        return {
+          user: result.user,
+          accessToken: cachedAccessToken,
+          error: null,
+        };
+      } catch (err) {
+        return {
+          user: null,
+          accessToken: null,
+          error: formatGoogleAuthError(err),
+        };
+      }
+    })();
+  }
+  return redirectResolutionPromise;
+}
+
 export function initWorkspaceAuth(
   onAuthSuccess?: (user: User, token: string | null) => void,
   onAuthSignedOut?: () => void,
+  onAuthError?: (message: string) => void,
 ) {
-  return onAuthStateChanged(auth, (user: User | null) => {
-    if (user) {
-      if (!isSigningIn) {
+  let active = true;
+  let unsubscribe: (() => void) | null = null;
+
+  void resolveGoogleRedirectSignIn().then((redirectState) => {
+    if (!active) return;
+    if (redirectState.error) {
+      onAuthError?.(redirectState.error);
+    }
+    unsubscribe = onAuthStateChanged(auth, (user: User | null) => {
+      if (!active) return;
+      if (user) {
+        if (!isSigningIn) {
+          void ensureUserWorkspaceProfile(user).catch(() => undefined);
+        }
         onAuthSuccess?.(user, cachedAccessToken);
       } else {
-        onAuthSuccess?.(user, cachedAccessToken);
+        cachedAccessToken = null;
+        onAuthSignedOut?.();
       }
-    } else {
-      cachedAccessToken = null;
-      onAuthSignedOut?.();
-    }
+    });
   });
+
+  return () => {
+    active = false;
+    unsubscribe?.();
+  };
 }
 
 export async function googleWorkspaceSignIn(): Promise<{
   user: User;
   accessToken: string;
 } | null> {
+  await persistenceReady;
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, googleAuthProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Failed to get access token from Google sign-in.');
+    cachedAccessToken = credential?.accessToken || null;
+    try {
+      await ensureUserWorkspaceProfile(result.user);
+    } catch {
+      // Non-fatal profile sync error should not prevent login
     }
-    cachedAccessToken = credential.accessToken;
-    await ensureUserWorkspaceProfile(result.user);
-    return { user: result.user, accessToken: cachedAccessToken };
+    return { user: result.user, accessToken: cachedAccessToken || '' };
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      try {
+        await signInWithRedirect(auth, googleAuthProvider);
+        return null;
+      } catch (redirectErr) {
+        throw new Error(formatGoogleAuthError(redirectErr));
+      }
+    }
+    throw new Error(formatGoogleAuthError(err));
   } finally {
     isSigningIn = false;
   }
@@ -244,6 +397,12 @@ export const BLUEPRINT_LIMITS = {
   seoDescMaxLength: 320,
   inquirySubjectMaxLength: 200,
   inquiryMessageMaxLength: 5000,
+  ga4IdMaxLength: 40,
+  gscTagMaxLength: 300,
+  gscSiteUrlMaxLength: 240,
+  geoLabelMaxLength: 80,
+  countryCodeMaxLength: 8,
+  pathMaxLength: 240,
 } as const;
 
 export interface SavedBookmarkRecord {

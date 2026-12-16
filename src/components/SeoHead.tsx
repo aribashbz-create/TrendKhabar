@@ -6,6 +6,12 @@ interface SeoHeadProps {
   canonicalPath?: string;
   type?: 'website' | 'article';
   image?: string;
+  siteName?: string;
+  twitterSite?: string;
+  publishedTime?: string;
+  modifiedTime?: string;
+  section?: string;
+  author?: string;
   schemaData?: Record<string, unknown> | Record<string, unknown>[];
 }
 
@@ -19,12 +25,23 @@ function setMetaTag(attr: 'name' | 'property', key: string, content: string) {
   el.setAttribute('content', content);
 }
 
+function removeMetaTag(attr: 'name' | 'property', key: string) {
+  const el = document.head.querySelector(`meta[${attr}="${key}"]`);
+  if (el) el.remove();
+}
+
 export function SeoHead({
   title,
   description,
   canonicalPath,
   type = 'website',
   image,
+  siteName = 'Trend Khabar',
+  twitterSite,
+  publishedTime,
+  modifiedTime,
+  section,
+  author,
   schemaData,
 }: SeoHeadProps) {
   useEffect(() => {
@@ -35,19 +52,49 @@ export function SeoHead({
       ? image.startsWith('http')
         ? image
         : `${origin}${image}`
-      : '';
+      : `${origin}/Khabar-01.png`;
 
     setMetaTag('name', 'description', description);
     setMetaTag('property', 'og:title', title);
     setMetaTag('property', 'og:description', description);
     setMetaTag('property', 'og:type', type);
     setMetaTag('property', 'og:url', canonicalUrl);
-    if (resolvedImage) {
-      setMetaTag('property', 'og:image', resolvedImage);
-      setMetaTag('name', 'twitter:image', resolvedImage);
-    }
+    setMetaTag('property', 'og:site_name', siteName);
+    setMetaTag('property', 'og:image', resolvedImage);
+
+    setMetaTag('name', 'twitter:card', 'summary_large_image');
     setMetaTag('name', 'twitter:title', title);
     setMetaTag('name', 'twitter:description', description);
+    setMetaTag('name', 'twitter:image', resolvedImage);
+    if (twitterSite && twitterSite.trim()) {
+      setMetaTag('name', 'twitter:site', twitterSite.trim());
+    } else {
+      removeMetaTag('name', 'twitter:site');
+    }
+
+    if (type === 'article' && publishedTime) {
+      setMetaTag('property', 'article:published_time', publishedTime);
+    } else {
+      removeMetaTag('property', 'article:published_time');
+    }
+
+    if (type === 'article' && modifiedTime) {
+      setMetaTag('property', 'article:modified_time', modifiedTime);
+    } else {
+      removeMetaTag('property', 'article:modified_time');
+    }
+
+    if (type === 'article' && section) {
+      setMetaTag('property', 'article:section', section);
+    } else {
+      removeMetaTag('property', 'article:section');
+    }
+
+    if (author) {
+      setMetaTag('name', 'author', author);
+    } else {
+      removeMetaTag('name', 'author');
+    }
 
     let canonicalEl = document.head.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
     if (!canonicalEl) {
@@ -70,7 +117,20 @@ export function SeoHead({
     } else if (scriptEl) {
       scriptEl.remove();
     }
-  }, [title, description, canonicalPath, type, image, schemaData]);
+  }, [
+    title,
+    description,
+    canonicalPath,
+    type,
+    image,
+    siteName,
+    twitterSite,
+    publishedTime,
+    modifiedTime,
+    section,
+    author,
+    schemaData,
+  ]);
 
   return null;
 }

@@ -146,8 +146,13 @@ export function MediaLibraryView({
 
   const handleAddUrl = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!externalUrl.trim()) return;
     const user = auth.currentUser;
-    if (!user || !externalUrl.trim()) return;
+    if (!user) {
+      setError('Connect your authorized Google publisher account to register media URLs.');
+      setNeedsDriveAuth(true);
+      return;
+    }
     setBusy(true);
     setError('');
     try {

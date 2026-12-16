@@ -132,6 +132,9 @@
         "tickerText": { "type": "string", "maxLength": 400 },
         "footerAbout": { "type": "string", "maxLength": 500 },
         "socialLinksJson": { "type": "string", "maxLength": 1000 },
+        "ga4MeasurementId": { "type": "string", "maxLength": 40 },
+        "gscVerificationTag": { "type": "string", "maxLength": 300 },
+        "gscSiteUrl": { "type": "string", "maxLength": 240 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -148,6 +151,9 @@
         "tickerText",
         "footerAbout",
         "socialLinksJson",
+        "ga4MeasurementId",
+        "gscVerificationTag",
+        "gscSiteUrl",
         "updatedAt"
       ]
     },
@@ -234,6 +240,74 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "email", "createdAt"]
+    },
+    "ActiveSession": {
+      "title": "ActiveSession",
+      "description": "Real-time reader heartbeat session for live traffic monitoring",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "path": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "articleSlug": { "type": "string", "maxLength": 128 },
+        "articleTitle": { "type": "string", "maxLength": 240 },
+        "country": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "countryCode": { "type": "string", "minLength": 2, "maxLength": 8 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "source": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "deviceType": { "type": "string", "enum": ["Mobile", "Desktop"] },
+        "lastSeenMs": { "type": "integer", "minimum": 0 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionId",
+        "path",
+        "articleSlug",
+        "articleTitle",
+        "country",
+        "countryCode",
+        "city",
+        "source",
+        "deviceType",
+        "lastSeenMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PageVisit": {
+      "title": "PageVisit",
+      "description": "Logged public page visit with geolocation, referrer source, device type, and read dwell duration",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "path": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "articleSlug": { "type": "string", "maxLength": 128 },
+        "articleTitle": { "type": "string", "maxLength": 240 },
+        "country": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "countryCode": { "type": "string", "minLength": 2, "maxLength": 8 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "source": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "deviceType": { "type": "string", "enum": ["Mobile", "Desktop"] },
+        "dwellSeconds": { "type": "integer", "minimum": 0, "maximum": 7200 },
+        "visitedAtMs": { "type": "integer", "minimum": 0 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionId",
+        "path",
+        "articleSlug",
+        "articleTitle",
+        "country",
+        "countryCode",
+        "city",
+        "source",
+        "deviceType",
+        "dwellSeconds",
+        "visitedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -280,6 +354,14 @@
     "/users/{userId}/bookmarks/{bookmarkId}": {
       "schema": { "$ref": "#/entities/SavedArticleBookmark" },
       "description": "Reader-saved article bookmarks restricted strictly to owner"
+    },
+    "/activeSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ActiveSession" },
+      "description": "Live visitor heartbeat sessions writable by public visitors for their own sessionId and readable strictly by admin"
+    },
+    "/pageVisits/{visitId}": {
+      "schema": { "$ref": "#/entities/PageVisit" },
+      "description": "Public visit logs (country, city, source, device, dwellSeconds) writable on visit and readable strictly by admin"
     }
   }
 }

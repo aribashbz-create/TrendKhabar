@@ -539,6 +539,7 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
             <p>© {new Date().getFullYear()} {settings?.siteName || 'Trend Khabar'}. All rights reserved.</p>
             <div className="flex flex-wrap items-center gap-6">
               <Link to="/about" className="hover:text-white">About Us</Link>
+              <Link to="/editorial-policy" className="hover:text-white">Editorial Policy</Link>
               <Link to="/contact" className="hover:text-white">Contact</Link>
               <Link to="/privacy-policy" className="hover:text-white">Privacy Policy</Link>
               <Link to="/terms" className="hover:text-white">Terms</Link>

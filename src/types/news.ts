@@ -68,6 +68,9 @@ export interface SiteSettings {
   tickerText: string;
   footerAbout: string;
   socialLinksJson: string;
+  ga4MeasurementId?: string;
+  gscVerificationTag?: string;
+  gscSiteUrl?: string;
 }
 
 export interface NavItem {
@@ -107,6 +110,7 @@ export interface Profile {
   uid: string;
   email: string;
   fullName: string;
+  photoURL?: string | null;
   role: 'admin' | 'visitor';
   title: string;
   bio: string;
@@ -144,4 +148,56 @@ export interface AdminOverviewData {
   };
   mostViewed: Article[];
   recentActivity: Article[];
+}
+
+export interface ActiveSessionRecord {
+  id: string;
+  sessionId: string;
+  path: string;
+  articleSlug: string;
+  articleTitle: string;
+  country: string;
+  countryCode: string;
+  city: string;
+  source: string;
+  deviceType: 'Mobile' | 'Desktop';
+  lastSeenMs: number;
+}
+
+export interface PageVisitRecord {
+  id: string;
+  sessionId: string;
+  path: string;
+  articleSlug: string;
+  articleTitle: string;
+  country: string;
+  countryCode: string;
+  city: string;
+  source: string;
+  deviceType: 'Mobile' | 'Desktop';
+  dwellSeconds: number;
+  visitedAtMs: number;
+}
+
+export interface SearchConsoleKeyword {
+  query: string;
+  clicks: number;
+  impressions: number;
+  ctr: number;
+  position: number;
+}
+
+export interface SearchConsoleOverview {
+  status: 'linked' | 'unlinked' | 'needs_auth' | 'error';
+  siteUrl: string;
+  totalClicks: number;
+  totalImpressions: number;
+  averageCtr: number;
+  averagePosition: number;
+  topKeywords: SearchConsoleKeyword[];
+  pageMetrics: Record<
+    string,
+    { clicks: number; impressions: number; ctr: number; position: number }
+  >;
+  errorMessage?: string;
 }

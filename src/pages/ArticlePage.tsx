@@ -13,7 +13,9 @@ import {
   saveArticleBookmark,
 } from '../lib/firebase.ts';
 import { Link } from '../lib/router.tsx';
+import { trackPublicPageView } from '../lib/analyticsTracker.ts';
 import {
+  authorToSlug,
   getArticleBySlug,
   getTrendingArticles,
   incrementArticleView,
@@ -130,6 +132,15 @@ export function ArticlePage({
     };
   }, [slug]);
 
+  useEffect(() => {
+    if (!data?.article) return;
+    return trackPublicPageView({
+      path: `/post/${data.article.slug}`,
+      articleSlug: data.article.slug,
+      articleTitle: data.article.title,
+    });
+  }, [data?.article?.id, data?.article?.slug, data?.article?.title]);
+
   const { firstHalfHtml, secondHalfHtml } = useMemo(() => {
     const cleaned = data?.article?.content ? sanitizeClientHtml(data.article.content) : '';
     if (!cleaned) return { firstHalfHtml: '', secondHalfHtml: '' };
@@ -238,6 +249,10 @@ export function ArticlePage({
     }
   };
 
+  const authorSlug = authorToSlug(article.authorName);
+  const authorUrl = `${origin}/author/${authorSlug}`;
+  const publishedIso = article.publishedAt || article.createdAt;
+
   const schemas = [
     {
       '@context': 'https://schema.org',
@@ -248,18 +263,28 @@ export function ArticlePage({
         ? article.featuredImage.startsWith('http')
           ? [article.featuredImage]
           : [`${origin}${article.featuredImage}`]
-        : [],
-      datePublished: article.publishedAt || article.createdAt,
+        : [`${origin}/Khabar-01.png`],
+      datePublished: publishedIso,
       dateModified: article.updatedAt,
       author: {
         '@type': 'Person',
         name: article.authorName,
+        url: authorUrl,
       },
       publisher: {
         '@type': 'NewsMediaOrganization',
         name: siteName,
+        url: origin,
+        logo: {
+          '@type': 'ImageObject',
+          url: `${origin}/Khabar-01.png`,
+        },
       },
-      mainEntityOfPage: shareUrl,
+      ...(article.category?.name ? { articleSection: article.category.name } : {}),
+      mainEntityOfPage: {
+        '@type': 'WebPage',
+        '@id': shareUrl,
+      },
     },
     {
       '@context': 'https://schema.org',
@@ -284,6 +309,17 @@ export function ArticlePage({
         },
       ],
     },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'NewsMediaOrganization',
+      name: siteName,
+      url: origin,
+      logo: {
+        '@type': 'ImageObject',
+        url: `${origin}/Khabar-01.png`,
+      },
+      publishingPrinciples: `${origin}/editorial-policy`,
+    },
   ];
 
   return (
@@ -301,6 +337,12 @@ export function ArticlePage({
         canonicalPath={canonicalPath}
         type="article"
         image={article.featuredImage}
+        siteName={siteName}
+        twitterSite={bootstrap?.settings?.twitterHandle}
+        publishedTime={publishedIso}
+        modifiedTime={article.updatedAt}
+        section={article.category?.name}
+        author={article.authorName}
         schemaData={schemas}
       />
 
@@ -375,7 +417,13 @@ export function ArticlePage({
             <div className="py-4 border-y border-black/8 mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="text-sm font-medium text-[#777489] space-y-1">
                 <div className="text-[#17152B] font-bold text-base">
-                  By {article.authorName}
+                  By{' '}
+                  <Link
+                    to={`/author/${authorSlug}`}
+                    className="hover:text-[#F62970] hover:underline transition-colors"
+                  >
+                    {article.authorName}
+                  </Link>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span>

@@ -1,16 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { GoogleIntegrationsHead } from './components/GoogleIntegrationsHead.tsx';
 import { SiteChrome } from './components/SiteChrome.tsx';
+import { trackPublicPageView } from './lib/analyticsTracker.ts';
+import { resolveGoogleRedirectSignIn } from './lib/firebase.ts';
 import { getPublicBootstrap } from './lib/newsStore.ts';
 import { RouterProvider, useRouter } from './lib/router.tsx';
 import { AdminDashboardPage } from './pages/AdminDashboardPage.tsx';
 import { ArticlePage } from './pages/ArticlePage.tsx';
+import { AuthorPage } from './pages/AuthorPage.tsx';
 import { CategoryPage } from './pages/CategoryPage.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 import { SearchPage } from './pages/SearchPage.tsx';
 import { StaticPage } from './pages/StaticPage.tsx';
 import { TrendingPage } from './pages/TrendingPage.tsx';
 import type { BootstrapData } from './types/news.ts';
+
+function isArticleRoute(pathname: string): boolean {
+  return (
+    pathname.startsWith('/post/') ||
+    pathname.startsWith('/news/') ||
+    pathname.startsWith('/article/') ||
+    pathname.startsWith('/blog/')
+  );
+}
 
 function AppRoutes() {
   const { pathname } = useRouter();
@@ -26,11 +39,31 @@ function AppRoutes() {
   }, []);
 
   useEffect(() => {
+    void resolveGoogleRedirectSignIn();
     void loadBootstrap();
   }, [loadBootstrap]);
 
+  useEffect(() => {
+    if (pathname === '/admin' || pathname.startsWith('/admin/')) return;
+    if (isArticleRoute(pathname)) return;
+    return trackPublicPageView({ path: pathname });
+  }, [pathname]);
+
+  const headIntegrations = (
+    <GoogleIntegrationsHead
+      ga4MeasurementId={bootstrap?.settings?.ga4MeasurementId}
+      gscVerificationTag={bootstrap?.settings?.gscVerificationTag}
+      pathname={pathname}
+    />
+  );
+
   if (pathname === '/admin' || pathname.startsWith('/admin/')) {
-    return <AdminDashboardPage onRefreshBootstrap={loadBootstrap} />;
+    return (
+      <>
+        {headIntegrations}
+        <AdminDashboardPage onRefreshBootstrap={loadBootstrap} />
+      </>
+    );
   }
 
   let content = <HomePage bootstrap={bootstrap} />;
@@ -42,12 +75,10 @@ function AppRoutes() {
   } else if (pathname.startsWith('/category/')) {
     const slug = decodeURIComponent(pathname.replace('/category/', '').split('/')[0]);
     content = <CategoryPage slug={slug} bootstrap={bootstrap} />;
-  } else if (
-    pathname.startsWith('/post/') ||
-    pathname.startsWith('/news/') ||
-    pathname.startsWith('/article/') ||
-    pathname.startsWith('/blog/')
-  ) {
+  } else if (pathname.startsWith('/author/')) {
+    const slug = decodeURIComponent(pathname.replace('/author/', '').split('/')[0]);
+    content = <AuthorPage slug={slug} bootstrap={bootstrap} />;
+  } else if (isArticleRoute(pathname)) {
     const slug = decodeURIComponent(
       pathname.replace(/^\/(post|news|article|blog)\//, '').split('/')[0],
     );
@@ -72,7 +103,12 @@ function AppRoutes() {
     content = <StaticPage pageKey={key} bootstrap={bootstrap} />;
   }
 
-  return <SiteChrome bootstrap={bootstrap}>{content}</SiteChrome>;
+  return (
+    <>
+      {headIntegrations}
+      <SiteChrome bootstrap={bootstrap}>{content}</SiteChrome>
+    </>
+  );
 }
 
 export default function App() {

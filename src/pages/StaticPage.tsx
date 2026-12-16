@@ -232,13 +232,57 @@ export function StaticPage({
   };
 
   const doc = contentMap[pageKey];
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const canonicalPath = `/${pageKey}`;
+  const canonicalUrl = `${origin}${canonicalPath}`;
+
+  let socialSameAs: string[] = [];
+  try {
+    const parsed = JSON.parse(bootstrap?.settings?.socialLinksJson || '{}') as Record<string, string>;
+    socialSameAs = Object.values(parsed).filter((v) => typeof v === 'string' && v.startsWith('http'));
+  } catch {
+    socialSameAs = [];
+  }
+
+  const orgSchema = {
+    '@context': 'https://schema.org',
+    '@type': 'NewsMediaOrganization',
+    name: siteName,
+    url: origin,
+    description: bootstrap?.settings?.defaultSeoDescription || doc.subtitle,
+    email: contactEmail,
+    logo: {
+      '@type': 'ImageObject',
+      url: `${origin}/Khabar-01.png`,
+    },
+    publishingPrinciples: `${origin}/editorial-policy`,
+    ...(socialSameAs.length > 0 ? { sameAs: socialSameAs } : {}),
+  };
+
+  const pageSchema =
+    pageKey === 'contact'
+      ? [
+          {
+            '@context': 'https://schema.org',
+            '@type': 'ContactPage',
+            url: canonicalUrl,
+            name: `${doc.title} — ${siteName}`,
+            mainEntity: orgSchema,
+          },
+        ]
+      : pageKey === 'about' || pageKey === 'editorial-policy'
+        ? [orgSchema]
+        : undefined;
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-12 bg-[#FFFFFF]">
       <SeoHead
         title={`${doc.title} — ${siteName}`}
         description={doc.subtitle}
-        canonicalPath={`/${pageKey}`}
+        canonicalPath={canonicalPath}
+        siteName={siteName}
+        twitterSite={bootstrap?.settings?.twitterHandle}
+        schemaData={pageSchema}
       />
 
       <div className="pb-6 border-b border-black/8 pt-4 mb-10">

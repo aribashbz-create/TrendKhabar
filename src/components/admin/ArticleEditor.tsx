@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Clock, Flame, FolderOpen, Globe, Image as ImageIcon, Plus, Save, X } from 'lucide-react';
+import { Clock, Flame, FolderOpen, Globe, Image as ImageIcon, Plus, Save, Send, X } from 'lucide-react';
 import {
   auth,
   clearWorkspaceAccessToken,
@@ -11,6 +11,7 @@ import {
   openGoogleDriveImagePicker,
   type PickedDriveImage,
 } from '../../lib/googlePicker.ts';
+import { invalidateSeoCache, requestUrlIndexing } from '../../lib/indexingClient.ts';
 import {
   addAdminMediaAsset,
   estimateReadingTimeMinutes,
@@ -27,7 +28,7 @@ interface ArticleEditorProps {
   categories: Category[];
   tags: Tag[];
   defaultAuthorName: string;
-  onSaved: () => Promise<void>;
+  onSaved: (notice?: string) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -100,6 +101,8 @@ export function ArticleEditor({
   const [newTagNames, setNewTagNames] = useState<string[]>([]);
 
   const [saving, setSaving] = useState(false);
+  const [pinging, setPinging] = useState(false);
+  const [pingStatus, setPingStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [driveBusy, setDriveBusy] = useState(false);
   const [needsDriveAuth, setNeedsDriveAuth] = useState(false);
   const [pendingPublicShare, setPendingPublicShare] = useState<PickedDriveImage | null>(null);
@@ -227,7 +230,7 @@ export function ArticleEditor({
   const handleSave = async (overrideStatus?: 'draft' | 'published' | 'scheduled') => {
     const user = auth.currentUser;
     if (!user) {
-      setError('Please sign in with the authorized admin account before saving.');
+      setError('Cloud Firestore writes require connecting an authorized Google publisher account.');
       return;
     }
 
@@ -250,6 +253,7 @@ export function ArticleEditor({
       (s) => tags.find((t) => t.slug === s)?.name || s,
     );
 
+    const finalSlug = slug.trim() || toSlug(title);
     setSaving(true);
     setError('');
     try {
@@ -257,7 +261,7 @@ export function ArticleEditor({
         user,
         {
           title: title.trim(),
-          slug: slug.trim() || toSlug(title),
+          slug: finalSlug,
           excerpt: excerpt.trim(),
           content,
           featuredImage: featuredImage.trim(),
@@ -286,11 +290,42 @@ export function ArticleEditor({
         },
         initialArticle,
       );
-      await onSaved();
+      await invalidateSeoCache();
+      let savedNotice = 'Article saved to Firestore.';
+      if (targetStatus === 'published') {
+        const idxAttempt = await requestUrlIndexing(`/post/${finalSlug}`, 'URL_UPDATED');
+        if (idxAttempt.ok) {
+          savedNotice = `Article published & Instant Indexing ping sent to Google (${idxAttempt.url}).`;
+        } else if (idxAttempt.status === 'not_configured') {
+          savedNotice =
+            'Article published to Firestore & sitemaps updated. (Add Google Service Account JSON in SEO Settings to enable automatic Google Indexing API pings.)';
+        } else {
+          savedNotice = `Article published to Firestore. Google Indexing note: ${idxAttempt.message}`;
+        }
+      }
+      await onSaved(savedNotice);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save article.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleManualPingGoogle = async () => {
+    const targetSlug = (initialArticle?.slug || slug).trim();
+    if (!targetSlug || pinging) return;
+    setPinging(true);
+    setPingStatus(null);
+    try {
+      const res = await requestUrlIndexing(`/post/${targetSlug}`, 'URL_UPDATED');
+      setPingStatus({ ok: res.ok, message: res.message });
+    } catch (err) {
+      setPingStatus({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to request Google indexing.',
+      });
+    } finally {
+      setPinging(false);
     }
   };
 
@@ -334,6 +369,17 @@ export function ArticleEditor({
           >
             Save Draft
           </button>
+          {initialArticle?.status === 'published' && (
+            <button
+              type="button"
+              disabled={pinging || saving}
+              onClick={() => void handleManualPingGoogle()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-[#E5DFD5] bg-white text-[#6a24d2] hover:border-[#6a24d2] cursor-pointer disabled:opacity-50"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{pinging ? 'Pinging Google...' : 'Ping Google Indexing'}</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={saving}
@@ -353,6 +399,18 @@ export function ArticleEditor({
           </button>
         </div>
       </div>
+
+      {pingStatus && (
+        <div
+          className={`px-4 py-3 text-xs font-semibold border ${
+            pingStatus.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-[#F5F0FF] border-[#FECDD3] text-[#881337]'
+          }`}
+        >
+          {pingStatus.message}
+        </div>
+      )}
 
       {error && (
         <div className="bg-[#F5F0FF] border border-[#FECDD3] px-4 py-3 text-xs font-semibold text-[#881337]">
