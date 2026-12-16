@@ -11,6 +11,7 @@ import { ArticlePage } from './pages/ArticlePage.tsx';
 import { AuthorPage } from './pages/AuthorPage.tsx';
 import { CategoryPage } from './pages/CategoryPage.tsx';
 import { HomePage } from './pages/HomePage.tsx';
+import { NotFoundPage } from './pages/NotFoundPage.tsx';
 import { SearchPage } from './pages/SearchPage.tsx';
 import { StaticPage } from './pages/StaticPage.tsx';
 import { TrendingPage } from './pages/TrendingPage.tsx';
@@ -101,6 +102,8 @@ function AppRoutes() {
       | 'editorial-policy'
       | 'disclaimer';
     content = <StaticPage pageKey={key} bootstrap={bootstrap} />;
+  } else {
+    content = <NotFoundPage bootstrap={bootstrap} />;
   }
 
   return (
