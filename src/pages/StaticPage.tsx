@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Check, Mail, X } from 'lucide-react';
 import { GoogleSignInButton } from '../components/GoogleSignInButton.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { getCanonicalOrigin } from '../lib/seo.ts';
 import {
   auth,
   clearWorkspaceAccessToken,
@@ -232,7 +233,7 @@ export function StaticPage({
   };
 
   const doc = contentMap[pageKey];
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const origin = getCanonicalOrigin();
   const canonicalPath = `/${pageKey}`;
   const canonicalUrl = `${origin}${canonicalPath}`;
 

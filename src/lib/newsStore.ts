@@ -1257,8 +1257,10 @@ export async function seedInitialNewsroomIfNeeded(user: User, forcePostsOnly = f
 
   const authorEmail = PUBLIC_EDITORIAL_EMAIL;
   for (const post of samplePosts) {
+    // Never publish fictional sample stories during first-run setup.
+    // The sample edition is loaded only after an administrator explicitly requests it.
     const postRef = doc(db, 'posts', post.slug);
-    if (!forcePostsOnly || !(await getDoc(postRef)).exists()) {
+    if (forcePostsOnly && !(await getDoc(postRef)).exists()) {
       batch.set(postRef, {
         ...post,
         authorUid: user.uid,

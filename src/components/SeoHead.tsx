@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { getCanonicalOrigin } from '../lib/seo.ts';
 
 interface SeoHeadProps {
   title: string;
@@ -12,6 +13,7 @@ interface SeoHeadProps {
   modifiedTime?: string;
   section?: string;
   author?: string;
+  noIndex?: boolean;
   schemaData?: Record<string, unknown> | Record<string, unknown>[];
 }
 
@@ -42,11 +44,12 @@ export function SeoHead({
   modifiedTime,
   section,
   author,
+  noIndex = false,
   schemaData,
 }: SeoHeadProps) {
   useEffect(() => {
     document.title = title;
-    const origin = window.location.origin;
+    const origin = getCanonicalOrigin();
     const canonicalUrl = `${origin}${canonicalPath ?? window.location.pathname}`;
     const resolvedImage = image
       ? image.startsWith('http')
@@ -104,6 +107,19 @@ export function SeoHead({
     }
     canonicalEl.setAttribute('href', canonicalUrl);
 
+    const shouldNoIndex = noIndex || canonicalPath === '/admin' || window.location.pathname === '/admin';
+    let robotsEl = document.head.querySelector('meta[name="robots"]') as HTMLMetaElement | null;
+    if (shouldNoIndex) {
+      if (!robotsEl) {
+        robotsEl = document.createElement('meta');
+        robotsEl.name = 'robots';
+        document.head.appendChild(robotsEl);
+      }
+      robotsEl.content = 'noindex,follow';
+    } else {
+      robotsEl?.remove();
+    }
+
     const scriptId = 'meridian-jsonld-schema';
     let scriptEl = document.getElementById(scriptId) as HTMLScriptElement | null;
     if (schemaData) {
@@ -129,6 +145,7 @@ export function SeoHead({
     modifiedTime,
     section,
     author,
+    noIndex,
     schemaData,
   ]);
 

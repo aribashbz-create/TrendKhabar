@@ -7,7 +7,6 @@ import {
 import { getAdminSettings, saveAdminSettings } from '../../lib/newsStore.ts';
 import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import type { SiteSettings } from '../../types/news.ts';
-import { IndexingServiceAccountBox } from './IndexingServiceAccountBox.tsx';
 
 interface GoogleSeoSettingsModalProps {
   open: boolean;
@@ -259,9 +258,6 @@ export function GoogleSeoSettingsModal({
             </div>
           </div>
         </form>
-        <div className="px-6 pb-6">
-          <IndexingServiceAccountBox compact />
-        </div>
       </div>
     </div>
   );

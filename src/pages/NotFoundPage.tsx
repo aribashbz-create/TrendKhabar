@@ -26,6 +26,7 @@ export function NotFoundPage({ bootstrap }: { bootstrap: BootstrapData | null })
         title={`404 — Page Not Found | ${siteName}`}
         description="The requested news report, category, or page could not be located on Trend Khabar."
         canonicalPath="/404"
+        noIndex
       />
 
       {/* Header Banner */}

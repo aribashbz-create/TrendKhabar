@@ -5,6 +5,7 @@ import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard, formatEditorialDate } from '../components/ArticleCard.tsx';
 import { EditorialImage } from '../components/EditorialImage.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { getCanonicalOrigin } from '../lib/seo.ts';
 import {
   auth,
   deleteSavedBookmark,
@@ -206,7 +207,7 @@ export function ArticlePage({
     .filter((t) => t.id !== article.id)
     .slice(0, 5);
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const origin = getCanonicalOrigin();
   const canonicalPath = `/post/${article.slug}`;
   const shareUrl = `${origin}${canonicalPath}`;
 

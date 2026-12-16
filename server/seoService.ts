@@ -1,6 +1,5 @@
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
+import firebaseConfig from '../firebase-applet-config.json';
 
 export interface FirestoreSiteSettings {
   siteName: string;
@@ -47,25 +46,6 @@ export interface FirestorePost {
   isTrending: boolean;
 }
 
-interface ServiceAccountCreds {
-  type: 'service_account';
-  project_id: string;
-  private_key_id?: string;
-  private_key: string;
-  client_email: string;
-  token_uri: string;
-}
-
-export interface IndexingAttemptStatus {
-  at: string;
-  url: string;
-  type: 'URL_UPDATED' | 'URL_DELETED';
-  ok: boolean;
-  status: 'submitted' | 'not_configured' | 'error';
-  message: string;
-  httpStatus?: number;
-}
-
 const AUTHORIZED_ADMIN_EMAILS = ['aribashbz@gmail.com', 'admin@trendkhabar.com'];
 const FIREBASE_SECURETOKEN_X509_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
@@ -99,117 +79,12 @@ let cachedFirebaseConfig: {
 
 export function getFirebaseConfig() {
   if (cachedFirebaseConfig) return cachedFirebaseConfig;
-  const raw = JSON.parse(
-    fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8'),
-  ) as {
-    projectId?: string;
-    apiKey?: string;
-    firestoreDatabaseId?: string;
-  };
   cachedFirebaseConfig = {
-    projectId: raw.projectId || '',
-    apiKey: raw.apiKey || '',
-    firestoreDatabaseId: raw.firestoreDatabaseId || '(default)',
+    projectId: firebaseConfig.projectId || '',
+    apiKey: firebaseConfig.apiKey || '',
+    firestoreDatabaseId: firebaseConfig.firestoreDatabaseId || '(default)',
   };
   return cachedFirebaseConfig;
-}
-
-// ============================================================================
-// SECURE GOOGLE INDEXING SERVICE ACCOUNT STATE (SERVER-MEMORY ONLY)
-// ============================================================================
-let runtimeServiceAccount: ServiceAccountCreds | null = null;
-let cachedOAuthToken: { token: string; expiresAtMs: number; clientEmail: string } | null = null;
-let lastIndexingAttempt: IndexingAttemptStatus | null = null;
-
-function parseServiceAccountJson(rawInput: string): ServiceAccountCreds {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawInput);
-  } catch {
-    throw new Error('Invalid JSON format for Google Service Account credentials.');
-  }
-  if (!parsed || typeof parsed !== 'object') {
-    throw new Error('Service Account JSON must be a valid JSON object.');
-  }
-  const obj = parsed as Record<string, unknown>;
-  if (obj.type !== 'service_account') {
-    throw new Error('JSON must have "type": "service_account".');
-  }
-  const clientEmail = typeof obj.client_email === 'string' ? obj.client_email.trim() : '';
-  const privateKey = typeof obj.private_key === 'string' ? obj.private_key.replace(/\\n/g, '\n') : '';
-  const projectId = typeof obj.project_id === 'string' ? obj.project_id.trim() : '';
-  const tokenUri =
-    typeof obj.token_uri === 'string' && obj.token_uri.startsWith('https://')
-      ? obj.token_uri.trim()
-      : 'https://oauth2.googleapis.com/token';
-
-  if (!clientEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail)) {
-    throw new Error('Service Account JSON is missing a valid client_email.');
-  }
-  if (!privateKey.includes('BEGIN') || !privateKey.includes('PRIVATE KEY')) {
-    throw new Error('Service Account JSON is missing a valid PEM private_key.');
-  }
-  if (!projectId) {
-    throw new Error('Service Account JSON is missing project_id.');
-  }
-
-  return {
-    type: 'service_account',
-    project_id: projectId,
-    private_key_id: typeof obj.private_key_id === 'string' ? obj.private_key_id : undefined,
-    private_key: privateKey,
-    client_email: clientEmail,
-    token_uri: tokenUri,
-  };
-}
-
-function getActiveServiceAccount(): {
-  creds: ServiceAccountCreds | null;
-  source: 'env' | 'runtime' | 'none';
-} {
-  const envRaw = (process.env['GOOGLE_INDEXING_SA_JSON'] || '').trim();
-  if (envRaw) {
-    try {
-      return { creds: parseServiceAccountJson(envRaw), source: 'env' };
-    } catch {
-      // Fall back cleanly if env value is malformed
-    }
-  }
-  if (runtimeServiceAccount) {
-    return { creds: runtimeServiceAccount, source: 'runtime' };
-  }
-  return { creds: null, source: 'none' };
-}
-
-function maskEmail(email: string): string {
-  const [local, domain] = email.split('@');
-  if (!local || !domain) return '***';
-  const head = local.slice(0, Math.min(4, local.length));
-  return `${head}***@${domain}`;
-}
-
-export function getIndexingConfigSummary() {
-  const { creds, source } = getActiveServiceAccount();
-  return {
-    configured: Boolean(creds),
-    source,
-    projectId: creds?.project_id || '',
-    clientEmailMasked: creds ? maskEmail(creds.client_email) : '',
-    lastAttempt: lastIndexingAttempt,
-  };
-}
-
-export function setRuntimeServiceAccountJson(rawJson: string) {
-  const parsed = parseServiceAccountJson(rawJson);
-  runtimeServiceAccount = parsed;
-  cachedOAuthToken = null;
-  return getIndexingConfigSummary();
-}
-
-export function clearRuntimeServiceAccountJson() {
-  runtimeServiceAccount = null;
-  cachedOAuthToken = null;
-  return getIndexingConfigSummary();
 }
 
 // ============================================================================
@@ -295,144 +170,6 @@ export async function verifyAuthorizedFirebaseAdminBearer(
 }
 
 // ============================================================================
-// GOOGLE INDEXING API v3 PUBLISHER
-// ============================================================================
-async function getGoogleIndexingAccessToken(creds: ServiceAccountCreds): Promise<string> {
-  if (
-    cachedOAuthToken &&
-    cachedOAuthToken.clientEmail === creds.client_email &&
-    Date.now() < cachedOAuthToken.expiresAtMs - 60_000
-  ) {
-    return cachedOAuthToken.token;
-  }
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' }), 'utf8').toString(
-    'base64url',
-  );
-  const claim = Buffer.from(
-    JSON.stringify({
-      iss: creds.client_email,
-      scope: 'https://www.googleapis.com/auth/indexing',
-      aud: 'https://oauth2.googleapis.com/token',
-      iat: nowSec,
-      exp: nowSec + 3600,
-    }),
-    'utf8',
-  ).toString('base64url');
-
-  const signer = crypto.createSign('RSA-SHA256');
-  signer.update(`${header}.${claim}`);
-  signer.end();
-  const signature = signer.sign(creds.private_key).toString('base64url');
-  const assertion = `${header}.${claim}.${signature}`;
-
-  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion,
-    }),
-  });
-
-  const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
-    access_token?: string;
-    expires_in?: number;
-    error_description?: string;
-    error?: string;
-  };
-
-  if (!tokenRes.ok || !tokenJson.access_token) {
-    throw new Error(
-      tokenJson.error_description || tokenJson.error || 'Failed to obtain Google Indexing OAuth token.',
-    );
-  }
-
-  cachedOAuthToken = {
-    token: tokenJson.access_token,
-    expiresAtMs: Date.now() + Number(tokenJson.expires_in || 3600) * 1000,
-    clientEmail: creds.client_email,
-  };
-  return cachedOAuthToken.token;
-}
-
-export async function publishUrlToGoogleIndexing(
-  targetUrl: string,
-  type: 'URL_UPDATED' | 'URL_DELETED' = 'URL_UPDATED',
-): Promise<IndexingAttemptStatus> {
-  const { creds } = getActiveServiceAccount();
-  if (!creds) {
-    const status: IndexingAttemptStatus = {
-      at: new Date().toISOString(),
-      url: targetUrl,
-      type,
-      ok: false,
-      status: 'not_configured',
-      message:
-        'Google Indexing API Service Account JSON is not configured yet. Add it in Admin -> SEO Settings to enable instant Google indexing.',
-    };
-    lastIndexingAttempt = status;
-    return status;
-  }
-
-  try {
-    const accessToken = await getGoogleIndexingAccessToken(creds);
-    const res = await fetch('https://indexing.googleapis.com/v3/urlNotifications:publish', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({ url: targetUrl, type }),
-    });
-
-    const data = (await res.json().catch(() => ({}))) as {
-      urlNotificationMetadata?: { url?: string };
-      error?: { message?: string };
-    };
-
-    if (!res.ok) {
-      const status: IndexingAttemptStatus = {
-        at: new Date().toISOString(),
-        url: targetUrl,
-        type,
-        ok: false,
-        status: 'error',
-        httpStatus: res.status,
-        message:
-          data.error?.message || `Google Indexing API returned HTTP ${res.status}.`,
-      };
-      lastIndexingAttempt = status;
-      return status;
-    }
-
-    const status: IndexingAttemptStatus = {
-      at: new Date().toISOString(),
-      url: data.urlNotificationMetadata?.url || targetUrl,
-      type,
-      ok: true,
-      status: 'submitted',
-      httpStatus: res.status,
-      message: `Submitted ${type} notification to Google Indexing API.`,
-    };
-    lastIndexingAttempt = status;
-    return status;
-  } catch (err) {
-    const status: IndexingAttemptStatus = {
-      at: new Date().toISOString(),
-      url: targetUrl,
-      type,
-      ok: false,
-      status: 'error',
-      message: err instanceof Error ? err.message : 'Google Indexing API request failed.',
-    };
-    lastIndexingAttempt = status;
-    return status;
-  }
-}
-
-// ============================================================================
 // PUBLIC FIRESTORE REST SNAPSHOT (WITH 30-SECOND CACHE)
 // ============================================================================
 type FirestoreFieldVal = {
@@ -513,6 +250,61 @@ export function invalidateSeoSnapshotCache() {
   cachedSnapshot = null;
 }
 
+async function fetchPublishedPostPages(
+  documentsUrl: string,
+  keyParam: string,
+  projectId: string,
+  databaseId: string,
+): Promise<Array<{ document?: { name?: string; createTime?: string; updateTime?: string; fields?: Record<string, FirestoreFieldVal> } }>> {
+  const rows: Array<{ document?: { name?: string; createTime?: string; updateTime?: string; fields?: Record<string, FirestoreFieldVal> } }> = [];
+  let cursor: string | undefined;
+  const pageSize = 1_000;
+  // A Pages Function has a bounded outbound subrequest budget; settings and
+  // categories consume two calls, leaving room for at most 48 post pages.
+  const maxPages = 48;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const structuredQuery: Record<string, unknown> = {
+      from: [{ collectionId: 'posts' }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'status' },
+          op: 'EQUAL',
+          value: { stringValue: 'published' },
+        },
+      },
+      orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+      limit: pageSize,
+    };
+    if (cursor) {
+      structuredQuery.startAt = {
+        values: [{ referenceValue: cursor }],
+        before: false,
+      };
+    }
+
+    const response = await fetch(`${documentsUrl}:runQuery${keyParam}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ structuredQuery }),
+    });
+    if (!response.ok) throw new Error(`Firestore sitemap query failed (${response.status}).`);
+    const pageRows = (await response.json()) as Array<{
+      document?: { name?: string; createTime?: string; updateTime?: string; fields?: Record<string, FirestoreFieldVal> };
+    }>;
+    const documents = pageRows.filter((row) => row.document?.name);
+    rows.push(...documents);
+    if (documents.length < pageSize) break;
+    const lastName = documents[documents.length - 1]?.document?.name;
+    if (!lastName || page === maxPages - 1) break;
+    const documentPath = `projects/${projectId}/databases/${databaseId}/documents/`;
+    cursor = lastName.startsWith(`${documentPath}posts/`)
+      ? lastName
+      : `${documentPath}posts/${lastName.split('/').pop()}`;
+  }
+  return rows;
+}
+
 export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
   if (cachedSnapshot && Date.now() - cachedSnapshot.fetchedAtMs < SNAPSHOT_TTL_MS) {
     return cachedSnapshot;
@@ -522,7 +314,7 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
   const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents`;
   const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
 
-  const [settingsRes, categoriesRes, postsRes] = await Promise.allSettled([
+  const [settingsRes, categoriesRes, postRowsResult] = await Promise.allSettled([
     fetch(`${base}/settings/site${keyParam}`),
     fetch(`${base}:runQuery${keyParam}`, {
       method: 'POST',
@@ -534,24 +326,10 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
         },
       }),
     }),
-    fetch(`${base}:runQuery${keyParam}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: 'posts' }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: 'status' },
-              op: 'EQUAL',
-              value: { stringValue: 'published' },
-            },
-          },
-          limit: 200,
-        },
-      }),
-    }),
+    fetchPublishedPostPages(base, keyParam, projectId, firestoreDatabaseId),
   ]);
+
+  if (postRowsResult.status === 'rejected') throw postRowsResult.reason;
 
   let settings: FirestoreSiteSettings = { ...DEFAULT_SETTINGS };
   if (settingsRes.status === 'fulfilled' && settingsRes.value.ok) {
@@ -603,15 +381,8 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
   }
 
   const posts: FirestorePost[] = [];
-  if (postsRes.status === 'fulfilled' && postsRes.value.ok) {
-    const rows = (await postsRes.value.json().catch(() => [])) as Array<{
-      document?: {
-        name?: string;
-        createTime?: string;
-        updateTime?: string;
-        fields?: Record<string, FirestoreFieldVal>;
-      };
-    }>;
+  if (postRowsResult.status === 'fulfilled') {
+    const rows = postRowsResult.value;
     const nowIso = new Date().toISOString();
     for (const row of rows) {
       const docObj = row.document;
@@ -747,7 +518,7 @@ export function buildRobotsTxt(baseUrl: string): string {
   ].join('\n');
 }
 
-export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot): string {
+export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, page?: number): string {
   const todayIso = new Date().toISOString();
   const staticUrls = [
     { path: '/', lastmod: snap.posts[0]?.updatedAtIso || todayIso, changefreq: 'hourly', priority: '1.0' },
@@ -758,7 +529,6 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot): s
     { path: '/privacy-policy', lastmod: todayIso, changefreq: 'monthly', priority: '0.4' },
     { path: '/terms', lastmod: todayIso, changefreq: 'monthly', priority: '0.4' },
     { path: '/disclaimer', lastmod: todayIso, changefreq: 'monthly', priority: '0.4' },
-    { path: '/search', lastmod: todayIso, changefreq: 'daily', priority: '0.5' },
   ];
 
   const categoryUrls = snap.categories.map((cat) => ({
@@ -790,8 +560,27 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot): s
   }));
 
   const entries = [...staticUrls, ...categoryUrls, ...authorUrls, ...articleUrls];
+  const sitemapPageSize = 45_000;
 
-  const xmlRows = entries
+  if (page === undefined && entries.length > 50_000) {
+    const sitemapCount = Math.ceil(entries.length / sitemapPageSize);
+    const sitemapRows = Array.from({ length: sitemapCount }, (_, index) =>
+      `  <sitemap><loc>${escapeXml(`${baseUrl}/sitemap-${index + 1}.xml`)}</loc></sitemap>`,
+    ).join('\n');
+    return [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+      sitemapRows,
+      '</sitemapindex>',
+      '',
+    ].join('\n');
+  }
+
+  const sitemapEntries = page === undefined
+    ? entries
+    : entries.slice(Math.max(0, page) * sitemapPageSize, (Math.max(0, page) + 1) * sitemapPageSize);
+
+  const xmlRows = sitemapEntries
     .map(
       (entry) =>
         `  <url>\n    <loc>${escapeXml(`${baseUrl}${entry.path}`)}</loc>\n    <lastmod>${escapeXml(entry.lastmod)}</lastmod>\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>\n  </url>`,
@@ -809,7 +598,10 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot): s
 
 export function buildNewsSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot): string {
   const cutoffMs = Date.now() - 48 * 60 * 60 * 1000;
-  const recentPosts = snap.posts.filter((p) => p.publishedAtMs >= cutoffMs);
+  const nowMs = Date.now();
+  const recentPosts = snap.posts.filter(
+    (p) => p.publishedAtMs >= cutoffMs && p.publishedAtMs <= nowMs,
+  ).slice(0, 1_000);
   const pubName = snap.settings.siteName || 'Trend Khabar';
 
   const xmlRows = recentPosts
@@ -984,13 +776,21 @@ function buildRouteHeadMetadata(
   authorName?: string;
   schemas: Record<string, unknown>[];
 } {
-  const cleanPath = reqPath.split('?')[0] || '/';
+  const rawPath = reqPath.split('?')[0] || '/';
+  const cleanPath = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') : '/';
   const siteName = snap.settings.siteName || 'Trend Khabar';
 
   let socialSameAs: string[] = [];
   try {
     const parsed = JSON.parse(snap.settings.socialLinksJson || '{}') as Record<string, string>;
-    socialSameAs = Object.values(parsed).filter((v) => typeof v === 'string' && v.startsWith('http'));
+      socialSameAs = Object.values(parsed).filter((v) => {
+        if (typeof v !== 'string' || !v.startsWith('https://')) return false;
+        try {
+          return new URL(v).pathname !== '/';
+        } catch {
+          return false;
+        }
+      });
   } catch {
     socialSameAs = [];
   }
@@ -1131,8 +931,8 @@ function buildRouteHeadMetadata(
     const authorName = matchedPost?.authorName || aSlug.replace(/-/g, ' ');
     const canonicalUrl = `${baseUrl}/author/${aSlug}`;
     return {
-      title: `${authorName} — Journalist Archive — ${siteName}`,
-      description: `Read published articles and investigative reporting by ${authorName} at ${siteName}.`,
+      title: `Articles by ${authorName} — ${siteName}`,
+      description: `Published articles attributed to ${authorName} at ${siteName}.`,
       canonicalUrl,
       ogType: 'website',
       ogImage: resolvePublicImageUrl(matchedPost?.featuredImage || '', baseUrl),
@@ -1224,7 +1024,7 @@ export function injectSeoIntoHtml(
 ): string {
   // Never inject public SEO/GA4 snippets into /admin console HTML
   if (reqPath === '/admin' || reqPath.startsWith('/admin/')) {
-    return html;
+    return html.replace('</head>', '<meta name="robots" content="noindex,follow" /></head>');
   }
 
   const meta = buildRouteHeadMetadata(reqPath, baseUrl, snap);
@@ -1241,7 +1041,8 @@ export function injectSeoIntoHtml(
       `<meta name="description" content="${escapeHtmlAttr(meta.description)}" />`,
     )
     .replace(/<meta\s+property="og:(title|description|type|site_name|image)"[\s\S]*?\/>\s*/gi, '')
-    .replace(/<meta\s+name="twitter:(card|title|description|image)"[\s\S]*?\/>\s*/gi, '');
+    .replace(/<meta\s+name="twitter:(card|title|description|image)"[\s\S]*?\/>\s*/gi, '')
+    .replace(/<meta\s+name="robots"[\s\S]*?\/>\s*/gi, '');
 
   const headAdditions: string[] = [
     `<link rel="canonical" href="${escapeHtmlAttr(meta.canonicalUrl)}" />`,
@@ -1256,6 +1057,10 @@ export function injectSeoIntoHtml(
     `<meta name="twitter:description" content="${escapeHtmlAttr(meta.description)}" />`,
     `<meta name="twitter:image" content="${escapeHtmlAttr(meta.ogImage)}" />`,
   ];
+
+  if (reqPath.startsWith('/search') || reqPath === '/404' || reqPath.startsWith('/admin')) {
+    headAdditions.push('<meta name="robots" content="noindex,follow" />');
+  }
 
   if (twitterSite) {
     headAdditions.push(`<meta name="twitter:site" content="${escapeHtmlAttr(twitterSite)}" />`);
