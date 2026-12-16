@@ -123,7 +123,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
   const { pathname } = url;
 
   if (pathname === '/api/auth/status' && request.method === 'GET') {
-    const configured = Boolean(env.ADMIN_USERNAME && env.ADMIN_PASSWORD);
+    const configured = Boolean(env.ADMIN_USERNAME && env.ADMIN_PASSWORD && env.SESSION_SECRET);
     return json({ envConfigured: configured, needsSetup: false });
   }
   if (pathname === '/api/auth/session' && request.method === 'GET') {
@@ -192,14 +192,18 @@ function getBaseUrl(request: Request, env: Record<string, string | undefined>): 
 
 function routeExists(pathname: string, snapshot: Awaited<ReturnType<typeof getPublicSeoSnapshot>>): boolean {
   if (['/', '/admin', '/trending', '/search', '/about', '/contact', '/privacy-policy', '/terms', '/editorial-policy', '/disclaimer'].includes(pathname)) return true;
-  const article = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
-  if (article) return snapshot.posts.some((post) => post.slug === decodeURIComponent(article[1] || '').toLowerCase());
-  const category = pathname.match(/^\/category\/([^/]+)$/);
-  if (category) return snapshot.categories.some((item) => item.slug === decodeURIComponent(category[1] || '').toLowerCase());
-  const author = pathname.match(/^\/author\/([^/]+)$/);
-  if (author) {
-    const slug = decodeURIComponent(author[1] || '').toLowerCase();
-    return snapshot.posts.some((post) => post.authorName.toLowerCase().replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-').replace(/-+/g, '-') === slug);
+  try {
+    const article = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
+    if (article) return snapshot.posts.some((post) => post.slug === decodeURIComponent(article[1] || '').toLowerCase());
+    const category = pathname.match(/^\/category\/([^/]+)$/);
+    if (category) return snapshot.categories.some((item) => item.slug === decodeURIComponent(category[1] || '').toLowerCase());
+    const author = pathname.match(/^\/author\/([^/]+)$/);
+    if (author) {
+      const slug = decodeURIComponent(author[1] || '').toLowerCase();
+      return snapshot.posts.some((post) => post.authorName.toLowerCase().replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-').replace(/-+/g, '-') === slug);
+    }
+  } catch {
+    // Invalid percent-encoding is not a valid application route.
   }
   return false;
 }
