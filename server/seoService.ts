@@ -948,6 +948,14 @@ function buildRouteHeadMetadata(
             worksFor: { '@type': 'NewsMediaOrganization', name: siteName, url: baseUrl },
           },
         },
+        {
+          '@context': 'https://schema.org',
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: baseUrl },
+            { '@type': 'ListItem', position: 2, name: authorName, item: canonicalUrl },
+          ],
+        },
       ],
     };
   }
@@ -988,6 +996,34 @@ function buildRouteHeadMetadata(
           mainEntity: orgSchema,
         },
       ],
+    };
+  }
+
+  // Other trust and policy pages have distinct server-delivered titles and descriptions.
+  const staticPageMeta: Record<string, { title: string; description: string }> = {
+    '/privacy-policy': {
+      title: `Privacy Policy — ${siteName}`,
+      description: `How ${siteName} collects, uses, protects, and shares visitor information, including advertising and cookie disclosures.`,
+    },
+    '/terms': {
+      title: `Terms of Use — ${siteName}`,
+      description: `Terms and conditions governing access to and use of ${siteName} and its published content.`,
+    },
+    '/disclaimer': {
+      title: `Editorial Disclaimer — ${siteName}`,
+      description: `Important information about the scope, accuracy, sources, and use of reporting published by ${siteName}.`,
+    },
+  };
+  const pageMeta = staticPageMeta[cleanPath];
+  if (pageMeta) {
+    const canonicalUrl = `${baseUrl}${cleanPath}`;
+    return {
+      title: pageMeta.title,
+      description: pageMeta.description,
+      canonicalUrl,
+      ogType: 'website',
+      ogImage: `${baseUrl}/Khabar-01.png`,
+      schemas: [orgSchema],
     };
   }
 

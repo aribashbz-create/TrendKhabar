@@ -231,19 +231,31 @@ async function handleApi(context: PagesContext): Promise<Response> {
   return json({ error: 'API route not found.' }, 404);
 }
 
+const CANONICAL_ORIGIN = 'https://www.trendkhabar.com';
+
 function getBaseUrl(request: Request, env: Record<string, string | undefined>): string {
+  const requestUrl = new URL(request.url);
+  const hostname = requestUrl.hostname.toLowerCase();
+
+  // The purchased production host has one canonical origin.
+  if (hostname === 'trendkhabar.com' || hostname === 'www.trendkhabar.com') {
+    return CANONICAL_ORIGIN;
+  }
+
+  // Keep Cloudflare preview deployments on their own origin unless APP_URL is explicitly set.
   const configured = (env.APP_URL || '').trim();
   if (configured) {
     try {
       const parsed = new URL(configured);
-      if ((parsed.protocol === 'https:' || parsed.hostname === 'localhost') && !parsed.username && !parsed.password) {
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) {
         return parsed.origin;
       }
     } catch {
-      // Use the active HTTPS Pages origin until APP_URL is configured with a valid production URL.
+      // Ignore invalid APP_URL and fall back to the active preview origin.
     }
   }
-  return new URL(request.url).origin;
+
+  return requestUrl.origin;
 }
 
 function routeExists(pathname: string, snapshot: Awaited<ReturnType<typeof getPublicSeoSnapshot>>): boolean {
@@ -269,6 +281,12 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const url = new URL(request.url);
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
+  if (url.hostname.toLowerCase() === 'trendkhabar.com') {
+    url.protocol = 'https:';
+    url.hostname = 'www.trendkhabar.com';
+    return Response.redirect(url.toString(), 308);
+  }
+
   if (url.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(url.hostname)) {
     url.protocol = 'https:';
     return Response.redirect(url.toString(), 308);
@@ -278,12 +296,22 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') return context.next();
 
   const baseUrl = getBaseUrl(request, context.env);
+  if (pathname === '/robots.txt') {
+    const body = buildRobotsTxt(baseUrl);
+    return new Response(request.method === 'HEAD' ? null : body, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'public, max-age=300',
+        ...securityHeaders,
+      },
+    });
+  }
   const sitemapShard = pathname.match(/^\/sitemap-([1-9]\d*)\.xml$/);
-  if (['/robots.txt', '/sitemap.xml', '/news-sitemap.xml', '/llms.txt', '/llms-full.txt'].includes(pathname) || sitemapShard) {
+  if (['/sitemap.xml', '/news-sitemap.xml', '/llms.txt', '/llms-full.txt'].includes(pathname) || sitemapShard) {
     try {
       const snapshot = await getPublicSeoSnapshot();
       const bodies: Record<string, string> = {
-        '/robots.txt': buildRobotsTxt(baseUrl),
         '/sitemap.xml': buildSitemapXml(baseUrl, snapshot),
         '/news-sitemap.xml': buildNewsSitemapXml(baseUrl, snapshot),
         '/llms.txt': buildLlmsTxt(baseUrl, snapshot),
