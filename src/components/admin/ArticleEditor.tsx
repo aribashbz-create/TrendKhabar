@@ -472,6 +472,11 @@ export function ArticleEditor({
                 placeholder="Uses headline automatically if left blank"
                 className={inputClass}
               />
+              {(seoTitle || title).trim().length > 60 && (
+                <p className="mt-1.5 text-xs text-amber-700">
+                  This title is longer than the 60-character guide and may be truncated in search results.
+                </p>
+              )}
             </div>
             <div>
               <div className="flex justify-between text-sm mb-1.5">
@@ -487,6 +492,11 @@ export function ArticleEditor({
                 placeholder="Uses short summary automatically if left blank"
                 className="w-full rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
               />
+              {(seoDescription || excerpt).trim().length > 160 && (
+                <p className="mt-1.5 text-xs text-amber-700">
+                  This description is longer than the 160-character guide and may be truncated in search results.
+                </p>
+              )}
             </div>
 
             <div className="pt-3 border-t border-[#E5E5EA]">
