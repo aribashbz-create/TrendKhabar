@@ -233,9 +233,29 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
 const CANONICAL_ORIGIN = 'https://www.trendkhabar.com';
 
-function getBaseUrl(_request: Request, _env: Record<string, string | undefined>): string {
-  // Public SEO URLs must never inherit a Pages preview hostname or the non-www alias.
-  return CANONICAL_ORIGIN;
+function getBaseUrl(request: Request, env: Record<string, string | undefined>): string {
+  const requestUrl = new URL(request.url);
+  const hostname = requestUrl.hostname.toLowerCase();
+
+  // The purchased production host has one canonical origin.
+  if (hostname === 'trendkhabar.com' || hostname === 'www.trendkhabar.com') {
+    return CANONICAL_ORIGIN;
+  }
+
+  // Keep Cloudflare preview deployments on their own origin unless APP_URL is explicitly set.
+  const configured = (env.APP_URL || '').trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore invalid APP_URL and fall back to the active preview origin.
+    }
+  }
+
+  return requestUrl.origin;
 }
 
 function routeExists(pathname: string, snapshot: Awaited<ReturnType<typeof getPublicSeoSnapshot>>): boolean {
