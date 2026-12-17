@@ -418,45 +418,54 @@ async function fetchPublishedPosts(catMap?: Map<string, Category>): Promise<Arti
 export async function getPublicBootstrap(options?: {
   fromServer?: boolean;
 }): Promise<BootstrapData> {
+  const settingsRef = doc(db, 'settings', 'site');
+
+  const [settingsResult, categoriesResult, navResult] = await Promise.allSettled([
+    options?.fromServer ? getDocFromServer(settingsRef) : getDoc(settingsRef),
+    fetchCategoriesMap(),
+    getDocs(query(collection(db, 'navigation'), limit(50))),
+  ]);
+
   let settings: SiteSettings | null = null;
-  try {
-    const settingsRef = doc(db, 'settings', 'site');
-    const settingsSnap = options?.fromServer
-      ? await getDocFromServer(settingsRef)
-      : await getDoc(settingsRef);
-    if (settingsSnap.exists()) {
-      const raw = settingsSnap.data() as Partial<Omit<SiteSettings, 'id'>>;
-      settings = {
-        ...DEFAULT_SITE_SETTINGS,
-        ...raw,
-        id: settingsSnap.id,
-        contactEmail: sanitizePublicEmail(raw.contactEmail),
-        ga4MeasurementId: raw.ga4MeasurementId || '',
-        gscVerificationTag: raw.gscVerificationTag || '',
-        gscSiteUrl: raw.gscSiteUrl || DEFAULT_SITE_SETTINGS.gscSiteUrl,
-      };
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, 'settings/site');
+  if (settingsResult.status === 'fulfilled' && settingsResult.value.exists()) {
+    const raw = settingsResult.value.data() as Partial<Omit<SiteSettings, 'id'>>;
+    settings = {
+      ...DEFAULT_SITE_SETTINGS,
+      ...raw,
+      id: settingsResult.value.id,
+      contactEmail: sanitizePublicEmail(raw.contactEmail),
+      ga4MeasurementId: raw.ga4MeasurementId || '',
+      gscVerificationTag: raw.gscVerificationTag || '',
+      gscSiteUrl: raw.gscSiteUrl || DEFAULT_SITE_SETTINGS.gscSiteUrl,
+    };
   }
 
-  const { list: categoriesList, map: catMap } = await fetchCategoriesMap();
+  const categoriesList =
+    categoriesResult.status === 'fulfilled' ? categoriesResult.value.list : [];
+  const catMap =
+    categoriesResult.status === 'fulfilled'
+      ? categoriesResult.value.map
+      : new Map(
+          DEFAULT_CATEGORIES_SEED.map((c) => [c.slug, { ...c, id: c.slug } as Category]),
+        );
 
   let navList: NavItem[] = [];
-  try {
-    const navSnap = await getDocs(query(collection(db, 'navigation'), limit(50)));
-    navList = navSnap.docs
+  if (navResult.status === 'fulfilled') {
+    navList = navResult.value.docs
       .map((d) => {
         const data = d.data() as Omit<NavItem, 'id'>;
         return { id: d.id, ...data };
       })
       .sort((a, b) => a.location.localeCompare(b.location) || a.displayOrder - b.displayOrder);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'navigation');
   }
 
-  const published = await fetchPublishedPosts(catMap);
-  const breaking = published.filter((a) => a.isBreaking).slice(0, 5);
+  let breaking: Article[] = [];
+  try {
+    const published = await fetchPublishedPosts(catMap);
+    breaking = published.filter((a) => a.isBreaking).slice(0, 5);
+  } catch {
+    breaking = [];
+  }
 
   return {
     settings: settings || DEFAULT_SITE_SETTINGS,

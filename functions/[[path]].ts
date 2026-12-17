@@ -331,17 +331,26 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
 
   const assetResponse = await context.next();
+  if (assetResponse.status >= 500) return assetResponse;
   const contentType = assetResponse.headers.get('Content-Type') || '';
   if (!contentType.includes('text/html')) return assetResponse;
 
   const snapshot = await getPublicSeoSnapshot().catch(() => null);
   if (!snapshot) return assetResponse;
-  const exists = routeExists(pathname, snapshot);
+
   const rawHtml = await assetResponse.text();
-  const html = injectSeoIntoHtml(rawHtml, exists ? `${pathname}${url.search}` : '/404', baseUrl, snapshot);
-  const headers = new Headers(assetResponse.headers);
-  headers.set('Content-Type', 'text/html; charset=utf-8');
-  headers.set('Cache-Control', 'no-store');
-  for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
-  return new Response(html, { status: exists ? 200 : 404, headers });
+  try {
+    const exists = routeExists(pathname, snapshot);
+    const html = injectSeoIntoHtml(rawHtml, exists ? `${pathname}${url.search}` : '/404', baseUrl, snapshot);
+    const headers = new Headers(assetResponse.headers);
+    headers.set('Content-Type', 'text/html; charset=utf-8');
+    headers.set('Cache-Control', 'no-store');
+    for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
+    return new Response(html, { status: exists ? 200 : 404, headers });
+  } catch {
+    const headers = new Headers(assetResponse.headers);
+    headers.set('Content-Type', 'text/html; charset=utf-8');
+    for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
+    return new Response(rawHtml, { status: assetResponse.status, headers });
+  }
 }

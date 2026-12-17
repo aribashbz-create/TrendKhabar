@@ -245,9 +245,33 @@ interface PublicCatalogSnapshot {
 
 let cachedSnapshot: PublicCatalogSnapshot | null = null;
 const SNAPSHOT_TTL_MS = 30_000;
+const STALE_FALLBACK_MAX_AGE_MS = 15 * 60_000;
+const FIRESTORE_FETCH_TIMEOUT_MS = 4_500;
 
 export function invalidateSeoSnapshotCache() {
   cachedSnapshot = null;
+}
+
+function safeDecodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = FIRESTORE_FETCH_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function fetchPublishedPostPages(
@@ -283,7 +307,7 @@ async function fetchPublishedPostPages(
       };
     }
 
-    const response = await fetch(`${documentsUrl}:runQuery${keyParam}`, {
+    const response = await fetchWithTimeout(`${documentsUrl}:runQuery${keyParam}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ structuredQuery }),
@@ -315,8 +339,8 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
   const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
 
   const [settingsRes, categoriesRes, postRowsResult] = await Promise.allSettled([
-    fetch(`${base}/settings/site${keyParam}`),
-    fetch(`${base}:runQuery${keyParam}`, {
+    fetchWithTimeout(`${base}/settings/site${keyParam}`),
+    fetchWithTimeout(`${base}:runQuery${keyParam}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -329,7 +353,15 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
     fetchPublishedPostPages(base, keyParam, projectId, firestoreDatabaseId),
   ]);
 
-  if (postRowsResult.status === 'rejected') throw postRowsResult.reason;
+  if (postRowsResult.status === 'rejected') {
+    if (
+      cachedSnapshot &&
+      Date.now() - cachedSnapshot.fetchedAtMs < STALE_FALLBACK_MAX_AGE_MS
+    ) {
+      return cachedSnapshot;
+    }
+    throw postRowsResult.reason;
+  }
 
   let settings: FirestoreSiteSettings = { ...DEFAULT_SETTINGS };
   if (settingsRes.status === 'fulfilled' && settingsRes.value.ok) {
@@ -812,7 +844,7 @@ function buildRouteHeadMetadata(
   // Article Route (/post/:slug, /news/:slug, /article/:slug, /blog/:slug)
   const articleMatch = cleanPath.match(/^\/(post|news|article|blog)\/([^/]+)/);
   if (articleMatch) {
-    const slug = decodeURIComponent(articleMatch[2]).toLowerCase();
+    const slug = safeDecodeSegment(articleMatch[2]).toLowerCase();
     const post = snap.posts.find((p) => p.slug === slug);
     if (post) {
       const canonicalUrl = `${baseUrl}/post/${post.slug}`;
@@ -891,7 +923,7 @@ function buildRouteHeadMetadata(
 
   // Category Route (/category/:slug)
   if (cleanPath.startsWith('/category/')) {
-    const slug = decodeURIComponent(cleanPath.replace('/category/', '').split('/')[0]).toLowerCase();
+    const slug = safeDecodeSegment(cleanPath.replace('/category/', '').split('/')[0]).toLowerCase();
     const cat = snap.categories.find((c) => c.slug === slug);
     const catName = cat?.name || slug;
     const canonicalUrl = `${baseUrl}/category/${slug}`;
@@ -926,7 +958,7 @@ function buildRouteHeadMetadata(
 
   // Author Archive Route (/author/:slug)
   if (cleanPath.startsWith('/author/')) {
-    const aSlug = decodeURIComponent(cleanPath.replace('/author/', '').split('/')[0]).toLowerCase();
+    const aSlug = safeDecodeSegment(cleanPath.replace('/author/', '').split('/')[0]).toLowerCase();
     const matchedPost = snap.posts.find((p) => authorToSlug(p.authorName) === aSlug);
     const authorName = matchedPost?.authorName || aSlug.replace(/-/g, ' ');
     const canonicalUrl = `${baseUrl}/author/${aSlug}`;

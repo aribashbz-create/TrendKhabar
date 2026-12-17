@@ -256,6 +256,14 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   if (loading) {
     return (
       <div className="min-h-screen bg-[#F5F4FA]">
+        <SeoHead
+          title={seoTitle}
+          description={seoDescription}
+          canonicalPath="/"
+          siteName={siteName}
+          twitterSite={settings?.twitterHandle}
+          schemaData={orgSchema}
+        />
         <div className="h-[520px] aurora-hero-backdrop animate-pulse flex items-center justify-center">
           <div className="text-white/40 text-sm font-semibold tracking-widest uppercase">
             Loading Trend Khabar Edition...
@@ -265,20 +273,17 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     );
   }
 
-  if (error || !data) {
-    return (
-      <div className="max-w-[1400px] mx-auto px-4 py-20 text-center">
-        <p className="text-lg text-[#F62970] font-bold mb-4">{error || 'No stories available.'}</p>
-        <button
-          type="button"
-          onClick={() => void loadFrontPage()}
-          className="px-6 py-3 text-xs font-bold uppercase tracking-wider aurora-cta-btn rounded-full cursor-pointer"
-        >
-          Retry Loading Edition
-        </button>
-      </div>
-    );
-  }
+  const safeData: HomeData = data ?? {
+    heroArticle: null,
+    secondaryFeatured: [],
+    trending: [],
+    latest: [],
+    popular: [],
+    techBusiness: [],
+    worldNews: [],
+    pakistanNews: [],
+    entertainmentSports: [],
+  };
 
   const {
     heroArticle,
@@ -288,9 +293,8 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     popular,
     techBusiness,
     worldNews,
-    pakistanNews,
     entertainmentSports,
-  } = data;
+  } = safeData;
 
   // Editor's picks fallback: use secondaryFeatured or popular
   const editorsPicks = (secondaryFeatured.length > 0 ? secondaryFeatured : popular).slice(0, 3);
@@ -304,7 +308,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         : latest.slice(0, 6);
 
   // Breaking news items on the right side of the Top Stories feed
-  const breakingList = (data.trending.length > 0 ? data.trending : latest).slice(0, 4);
+  const breakingList = (safeData.trending.length > 0 ? safeData.trending : latest).slice(0, 4);
 
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] selection:bg-[#F62970] selection:text-white">
@@ -521,11 +525,28 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
             </div>
 
             {/* Grid of Top Stories */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
-              {activeFeedStories.map((story) => (
-                <ArticleCard key={story.id} article={story} variant="standard" />
-              ))}
-            </div>
+            {error ? (
+              <div className="aurora-card p-8 text-center space-y-3 border border-[#F62970]/20">
+                <p className="text-sm font-semibold text-[#17152B]">{error}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadFrontPage()}
+                  className="px-6 py-2.5 text-xs font-bold uppercase tracking-wider aurora-cta-btn rounded-full cursor-pointer"
+                >
+                  Retry Loading Edition
+                </button>
+              </div>
+            ) : activeFeedStories.length === 0 ? (
+              <div className="aurora-card p-8 text-center text-sm text-[#777489]">
+                No published dispatches in this feed yet.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
+                {activeFeedStories.map((story) => (
+                  <ArticleCard key={story.id} article={story} variant="standard" />
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Right Column: Breaking News Widget Banner & List */}

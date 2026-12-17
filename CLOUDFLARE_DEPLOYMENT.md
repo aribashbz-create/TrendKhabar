@@ -8,9 +8,13 @@ npm install --legacy-peer-deps && npm run build
 
 The build emits `dist/_routes.json`; Pages Functions in `functions/` provide sitemap, robots, LLMs, route metadata, 404 status, and API behavior. `wrangler.toml` enables the Node.js compatibility layer required by the Firebase ID token verifier.
 
-## Canonical host
+## Canonical host & apex domain DNS
 
-The production Pages Function redirects `https://trendkhabar.com/*` to `https://www.trendkhabar.com/*` and emits canonical URLs on the www host. Do not configure conflicting apex redirects or alternate canonical hosts in Cloudflare. The Express development server may use `APP_URL`; production Pages SEO URLs are fixed to the canonical www origin.
+The production Pages Function redirects `https://trendkhabar.com/*` to `https://www.trendkhabar.com/*` (308) and emits canonical URLs on the `www` host. Do not configure conflicting apex redirects or alternate canonical hosts in Cloudflare.
+
+Both `www.trendkhabar.com` and `trendkhabar.com` (apex) **must** be added under **Cloudflare Pages → Custom domains** so Cloudflare provisions edge SSL and routes apex requests to Pages Functions. Never leave an old registrar/Namecheap URL-Forwarding A record on `@` (`trendkhabar.com`): registrar URL forwarders only listen on port 80 (`http://`) and drop port 443 (`https://`), which causes Cloudflare to return **HTTP 522 (5xx)** to Googlebot and HTTPS visitors.
+
+The Express development server may use `APP_URL`; production Pages SEO URLs are fixed to the canonical `www` origin.
 
 ## Production and preview variables
 
