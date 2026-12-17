@@ -66,7 +66,7 @@ function loadPickerLibrary(): Promise<void> {
   if (win.google?.picker?.PickerBuilder) return Promise.resolve();
   if (pickerLibraryPromise) return pickerLibraryPromise;
 
-  pickerLibraryPromise = new Promise((resolve, reject) => {
+  const pending = new Promise<void>((resolve, reject) => {
     let attempts = 0;
     const waitForGapi = () => {
       if (win.google?.picker?.PickerBuilder) {
@@ -107,12 +107,14 @@ function loadPickerLibrary(): Promise<void> {
     };
 
     waitForGapi();
-  }).catch((error: unknown) => {
+  });
+
+  const guarded = pending.catch((error: unknown) => {
     pickerLibraryPromise = null;
     throw error;
   });
-
-  return pickerLibraryPromise;
+  pickerLibraryPromise = guarded;
+  return guarded;
 }
 
 export async function openGoogleDriveImagePicker(
