@@ -188,15 +188,55 @@ export function StaticPage({
     'privacy-policy': {
       title: 'Privacy Policy',
       subtitle:
-        'How we collect, limit, and protect reader data across our digital publication.',
+        'How Trend Khabar collects, uses, stores, and shares information when you read or interact with this publication.',
       sections: [
         {
-          heading: 'Data Minimization',
-          body: 'Visitors can browse and read all published news articles without creating an account. We collect email addresses only when you voluntarily subscribe to our morning newsletter or submit a direct inquiry through our contact form.',
+          heading: 'Who We Are & Contact',
+          body: `Trend Khabar (the “Publication”, “we”, “us”, or “our”) operates this website at https://www.trendkhabar.com/. For privacy questions, data requests, or concerns about this policy, contact our editorial office at ${contactEmail}. This policy was last updated on 17 December 2026.`,
         },
         {
-          heading: 'Aggregate Readership Metrics',
-          body: 'Article view counts are recorded solely in aggregate to measure readership interest and power our Most Read and Trending rankings without building invasive personal profiles.',
+          heading: 'Information We Collect',
+          body: 'You can read public articles without registering. Depending on how you use the website, we may process information you choose to send through the contact form, newsletter sign-up details where that feature is enabled, and technical information normally transmitted by your browser such as IP address, device and browser characteristics, referral page, requested URL, and timestamps. Our website also records article views and basic visit events to understand readership and maintain site functionality. Do not send sensitive personal information through general contact forms.',
+        },
+        {
+          heading: 'Cookies & Similar Technologies',
+          body: 'Cookies, local storage, pixels, and similar technologies may be used for essential site functions, security, preferences, audience measurement, and advertising where enabled. Essential technologies help deliver pages and protect the service. Analytics technologies help us understand site usage. Advertising technologies may store or access information on your device to measure advertising, limit repeated ads, prevent fraud, and, where permitted by your choices and applicable law, support personalized advertising. You can manage or delete cookies through your browser settings; disabling some technologies may affect site features.',
+        },
+        {
+          heading: 'Google AdSense & Advertising Cookies',
+          body: 'Trend Khabar may use Google AdSense or other advertising services in the future. If Google-served ads are enabled, Google and its partners may use cookies or similar identifiers to serve, measure, and limit ads. Third-party vendors, including Google, may use cookies to serve ads based on a user’s prior visits to this website or other websites. Google’s advertising cookies may enable Google and its partners to show ads based on visits to this site and/or other sites. We will not represent advertising as active until an authorized advertising account and ad tags have actually been configured. When advertising is enabled, this policy will apply to the advertising technologies used on the pages where those ads appear.',
+        },
+        {
+          heading: 'Personalized & Non-Personalized Ads',
+          body: 'Where permitted by law and supported by the advertising provider, ads may be personalized using information such as browsing activity, approximate location, or inferred interests. Non-personalized ads may still use cookies or similar technologies for frequency capping, aggregated ad reporting, and fraud prevention. You can review or change Google advertising personalization choices at https://adssettings.google.com/. You can also find information about opting out of some participating third-party vendors’ personalized advertising at https://www.aboutads.info/choices/ and https://www.youronlinechoices.com/ where available.',
+        },
+        {
+          heading: 'Third-Party Vendors & External Services',
+          body: 'If advertising is enabled, ads may be provided by Google and other advertising technology providers or ad networks. Those providers may collect or receive information through their own cookies, pixels, or similar technologies and process it under their own privacy policies. We do not control the independent privacy practices of third parties. We will identify material advertising vendors and provide relevant privacy or opt-out information when those vendors are selected and configured. The site may also link to third-party websites; visiting those sites is subject to their own terms and privacy notices.',
+        },
+        {
+          heading: 'Consent for Visitors in the EEA, UK & Switzerland',
+          body: 'For visitors in the European Economic Area, the United Kingdom, and Switzerland, we will use a Google-certified Consent Management Platform (CMP) where required for Google advertising and will request and record the applicable consent choices before using cookies or local storage for advertising or processing personal data for ad personalization where consent is required. You can change or withdraw a choice through the consent controls provided on the site, where available. Consent requirements depend on your location and the technologies used. Do not assume that non-personalized advertising is automatically exempt from all cookie-consent requirements.',
+        },
+        {
+          heading: 'How We Use Information',
+          body: 'We use information to operate and secure the website, respond to messages and correction requests, maintain editorial and publishing workflows, understand aggregated readership, improve content and usability, detect abuse, and—if advertising is activated—deliver, measure, and protect advertising in accordance with applicable settings and your choices.',
+        },
+        {
+          heading: 'Disclosure & Data Retention',
+          body: 'We may share limited information with service providers that help host, secure, measure, or operate the publication, and with advertising providers when advertising is enabled. We may also disclose information where required by law or to protect the rights, safety, and integrity of the Publication and its users. We retain information only for as long as reasonably necessary for the purpose for which it was collected, legal obligations, security, and dispute resolution.',
+        },
+        {
+          heading: 'Your Privacy Choices & Rights',
+          body: 'Depending on your location, applicable law may provide rights to access, correct, delete, restrict, object to, or obtain a copy of personal information, and to withdraw consent. To make a request, email the editorial office at ${contactEmail}. We may need to verify your request and may retain information where the law permits or requires it. You can also manage browser cookies and Google ad personalization using the controls described above.',
+        },
+        {
+          heading: 'Children’s Privacy',
+          body: 'This publication is intended for a general audience and is not designed to knowingly collect personal information from children. If you believe a child has provided personal information to us, contact the editorial office so we can review the request and take appropriate action.',
+        },
+        {
+          heading: 'Policy Updates',
+          body: 'We may update this policy when our services, advertising arrangements, or legal requirements change. The “last updated” date at the top identifies the latest revision. Material changes will be reflected on this page.',
         },
       ],
     },
