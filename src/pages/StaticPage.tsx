@@ -228,7 +228,7 @@ export function StaticPage({
         },
         {
           heading: 'Your Privacy Choices & Rights',
-          body: 'Depending on your location, applicable law may provide rights to access, correct, delete, restrict, object to, or obtain a copy of personal information, and to withdraw consent. To make a request, email the editorial office at ${contactEmail}. We may need to verify your request and may retain information where the law permits or requires it. You can also manage browser cookies and Google ad personalization using the controls described above.',
+          body: `Depending on your location, applicable law may provide rights to access, correct, delete, restrict, object to, or obtain a copy of personal information, and to withdraw consent. To make a request, email the editorial office at ${contactEmail}. We may need to verify your request and may retain information where the law permits or requires it. You can also manage browser cookies and Google ad personalization using the controls described above.`,
         },
         {
           heading: 'Children’s Privacy',
