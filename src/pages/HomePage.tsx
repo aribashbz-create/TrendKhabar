@@ -20,7 +20,7 @@ import { ArticleCard } from '../components/ArticleCard.tsx';
 import { GoogleSignInButton } from '../components/GoogleSignInButton.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { getCanonicalOrigin } from '../lib/seo.ts';
-import { auth, googleWorkspaceSignIn } from '../lib/firebase.ts';
+import { auth, googleFirebaseSignIn } from '../lib/firebase.ts';
 import {
   DEFAULT_CATEGORIES_SEED,
   getHomeData,
@@ -110,7 +110,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   const handleSignInAndSubscribe = async () => {
     setNewsletterStatus({ type: 'loading' });
     try {
-      const res = await googleWorkspaceSignIn();
+      const res = await googleFirebaseSignIn();
       if (res?.user) {
         const targetEmail = newsletterEmail.trim() || res.user.email || '';
         await subscribeNewsletter(res.user, targetEmail);

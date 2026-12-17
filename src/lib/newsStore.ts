@@ -5,6 +5,7 @@ import {
   doc,
   getCountFromServer,
   getDoc,
+  getDocFromServer,
   getDocs,
   increment,
   limit,
@@ -26,12 +27,15 @@ import {
   auth,
   BLUEPRINT_LIMITS,
   db,
+  describeAdminAuthRequirement,
+  FirebaseAdminAuthError,
   handleFirestoreError,
   isAuthorizedAdminUser,
   OperationType,
   PUBLIC_EDITORIAL_EMAIL,
   sanitizePublicEmail,
   toTimestampMs,
+  waitForFirebaseAuthReady,
 } from './firebase.ts';
 import type {
   ActiveSessionRecord,
@@ -411,10 +415,15 @@ async function fetchPublishedPosts(catMap?: Map<string, Category>): Promise<Arti
   }
 }
 
-export async function getPublicBootstrap(): Promise<BootstrapData> {
+export async function getPublicBootstrap(options?: {
+  fromServer?: boolean;
+}): Promise<BootstrapData> {
   let settings: SiteSettings | null = null;
   try {
-    const settingsSnap = await getDoc(doc(db, 'settings', 'site'));
+    const settingsRef = doc(db, 'settings', 'site');
+    const settingsSnap = options?.fromServer
+      ? await getDocFromServer(settingsRef)
+      : await getDoc(settingsRef);
     if (settingsSnap.exists()) {
       const raw = settingsSnap.data() as Partial<Omit<SiteSettings, 'id'>>;
       settings = {
@@ -792,14 +801,36 @@ export function hasActiveAdminSession(expectedUid?: string): boolean {
   return false;
 }
 
-function assertFirebaseAdminWrite(): User {
-  const current = auth.currentUser;
-  if (!current || !isAuthorizedAdminUser(current)) {
-    throw new Error(
-      'Cloud Firestore writes require connecting an authorized Google publisher account.',
+async function assertFirebaseAdminWrite(): Promise<User> {
+  const current = await waitForFirebaseAuthReady();
+  if (!current) {
+    const detail = describeAdminAuthRequirement(null);
+    throw new FirebaseAdminAuthError(
+      detail?.message ||
+        'Cloud Firestore writes require connecting an authorized Google publisher account.',
+      'auth-required',
+      null,
     );
   }
-  return current;
+  if (isAuthorizedAdminUser(current)) {
+    return current;
+  }
+  // Support UID-based /admins/{uid} authorization from firestore.rules if explicitly provisioned
+  try {
+    const adminDocSnap = await getDoc(doc(db, 'admins', current.uid));
+    if (adminDocSnap.exists()) {
+      return current;
+    }
+  } catch {
+    // Non-admin read falls back to descriptive email/verification check
+  }
+  const detail = describeAdminAuthRequirement(current);
+  throw new FirebaseAdminAuthError(
+    detail?.message ||
+      'Cloud Firestore writes require connecting an authorized Google publisher account.',
+    detail?.code || 'unauthorized-account',
+    detail?.signedInEmail || current.email || null,
+  );
 }
 
 export async function getOrCreateAdminProfile(user: {
@@ -883,7 +914,7 @@ export async function updateAdminProfileRecord(
   user: { uid: string; photoURL?: string | null },
   input: { fullName: string; title: string; bio: string },
 ): Promise<Profile> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   const path = `admins/${user.uid}`;
   const cleanName =
     input.fullName.trim().slice(0, BLUEPRINT_LIMITS.displayNameMaxLength) || 'Managing Editor';
@@ -1389,7 +1420,7 @@ export async function saveAdminPost(
   payload: PostSavePayload,
   existingArticle?: Article | null,
 ): Promise<string> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   const cleanTitle = payload.title.trim().slice(0, BLUEPRINT_LIMITS.titleMaxLength);
   if (!cleanTitle) throw new Error('Article title is required.');
 
@@ -1524,7 +1555,7 @@ export async function saveAdminPost(
 }
 
 export async function deleteAdminPost(postId: string): Promise<void> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   const path = `posts/${postId}`;
   try {
     await deleteDoc(doc(db, 'posts', postId));
@@ -1538,7 +1569,7 @@ export async function updateTrendingControl(
   action: 'activate' | 'extend' | 'remove',
   days = 10,
 ): Promise<void> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   const path = `posts/${post.id}`;
   const now = Date.now();
   let isTrending = true;
@@ -1576,7 +1607,7 @@ export async function saveCategory(
   input: { name: string; slug?: string; description: string; displayOrder: number },
   editingSlug?: string | null,
 ): Promise<void> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   const name = input.name.trim().slice(0, BLUEPRINT_LIMITS.categoryNameMaxLength);
   if (!name) throw new Error('Category name is required.');
   const slug = slugify(input.slug || name, BLUEPRINT_LIMITS.taxonomySlugMaxLength);
@@ -1619,7 +1650,7 @@ export async function saveCategory(
 }
 
 export async function deleteCategoryRecord(categoryId: string): Promise<void> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'categories', categoryId));
   } catch (error) {
@@ -1628,7 +1659,7 @@ export async function deleteCategoryRecord(categoryId: string): Promise<void> {
 }
 
 export async function createTagRecord(nameInput: string): Promise<void> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   const name = nameInput.trim().slice(0, BLUEPRINT_LIMITS.tagNameMaxLength);
   if (!name) throw new Error('Tag name is required.');
   const slug = slugify(name, BLUEPRINT_LIMITS.taxonomySlugMaxLength);
@@ -1652,7 +1683,7 @@ export async function createTagRecord(nameInput: string): Promise<void> {
 }
 
 export async function deleteTagRecord(tagId: string): Promise<void> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'tags', tagId));
   } catch (error) {
@@ -1677,7 +1708,7 @@ export async function createNavItemRecord(input: {
   location: 'header' | 'footer';
   displayOrder: number;
 }): Promise<void> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   const cleanLabel = input.label.trim().slice(0, 80);
   const cleanHref = input.href.trim().slice(0, 240);
   if (!cleanLabel) throw new Error('Navigation label is required.');
@@ -1701,7 +1732,7 @@ export async function createNavItemRecord(input: {
 }
 
 export async function toggleNavItemActive(item: NavItem): Promise<void> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   try {
     await updateDoc(doc(db, 'navigation', item.id), {
       isActive: !item.isActive,
@@ -1713,7 +1744,7 @@ export async function toggleNavItemActive(item: NavItem): Promise<void> {
 }
 
 export async function deleteNavItemRecord(navId: string): Promise<void> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'navigation', navId));
   } catch (error) {
@@ -1721,9 +1752,14 @@ export async function deleteNavItemRecord(navId: string): Promise<void> {
   }
 }
 
-export async function getAdminSettings(): Promise<SiteSettings> {
+export async function getAdminSettings(options?: {
+  fromServer?: boolean;
+}): Promise<SiteSettings> {
   try {
-    const snap = await getDoc(doc(db, 'settings', 'site'));
+    const settingsRef = doc(db, 'settings', 'site');
+    const snap = options?.fromServer
+      ? await getDocFromServer(settingsRef)
+      : await getDoc(settingsRef);
     if (snap.exists()) {
       const data = snap.data() as Partial<Omit<SiteSettings, 'id'>>;
       return {
@@ -1743,7 +1779,7 @@ export async function getAdminSettings(): Promise<SiteSettings> {
 }
 
 export async function saveAdminSettings(settings: SiteSettings): Promise<void> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   const cleanEmail = sanitizePublicEmail(settings.contactEmail?.trim() || '').slice(0, 254);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     throw new Error('Please enter a valid editorial contact email address.');
@@ -1818,7 +1854,7 @@ export async function addAdminMediaAsset(
     caption?: string;
   },
 ): Promise<string> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   const cleanUrl = input.url.trim().slice(0, 1000);
   if (!cleanUrl || !/^(https?:\/\/|\/)/i.test(cleanUrl)) {
     throw new Error('Image URL must start with https://, http://, or /.');
@@ -1847,7 +1883,7 @@ export async function addAdminMediaAsset(
 }
 
 export async function deleteAdminMediaAsset(mediaId: string): Promise<void> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'media', mediaId));
   } catch (error) {
@@ -1884,7 +1920,7 @@ export async function getAdminContactInquiries(): Promise<ContactInquiry[]> {
 }
 
 export async function deleteAdminContactInquiry(inquiryId: string): Promise<void> {
-  assertFirebaseAdminWrite();
+  await assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'contactInquiries', inquiryId));
   } catch (error) {

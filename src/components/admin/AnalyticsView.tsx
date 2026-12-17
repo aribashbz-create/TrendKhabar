@@ -18,7 +18,11 @@ import {
 } from '../GoogleIntegrationsHead.tsx';
 import { DottedWorldMap } from './DottedWorldMap.tsx';
 import { IndexingServiceAccountBox } from './IndexingServiceAccountBox.tsx';
-import { getWorkspaceAccessToken } from '../../lib/firebase.ts';
+import {
+  formatFirestoreAdminError,
+  getWorkspaceAccessToken,
+  googleFirebaseSignIn,
+} from '../../lib/firebase.ts';
 import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import {
   getAdminSettings,
@@ -40,6 +44,9 @@ interface AnalyticsViewProps {
   articles: Article[];
   onEditArticle?: (article: Article) => void;
   onRefreshBootstrap: () => Promise<void>;
+  hasGoogleAdmin?: boolean;
+  connectingGoogle?: boolean;
+  onConnectGoogle?: () => Promise<void>;
 }
 
 const ACTIVE_WINDOW_MS = 90_000;
@@ -67,6 +74,9 @@ export function AnalyticsView({
   articles,
   onEditArticle,
   onRefreshBootstrap,
+  hasGoogleAdmin = false,
+  connectingGoogle = false,
+  onConnectGoogle,
 }: AnalyticsViewProps) {
   const [liveSessionsRaw, setLiveSessionsRaw] = useState<ActiveSessionRecord[]>([]);
   const [pageVisits, setPageVisits] = useState<PageVisitRecord[]>([]);
@@ -80,6 +90,8 @@ export function AnalyticsView({
   const [savingSeo, setSavingSeo] = useState(false);
   const [seoSaved, setSeoSaved] = useState(false);
   const [seoError, setSeoError] = useState('');
+  const [seoNeedsGoogleAuth, setSeoNeedsGoogleAuth] = useState(false);
+  const [localConnectingGoogle, setLocalConnectingGoogle] = useState(false);
 
   const [searchConsole, setSearchConsole] = useState<SearchConsoleOverview | null>(null);
   const [loadingGsc, setLoadingGsc] = useState(false);
@@ -93,26 +105,37 @@ export function AnalyticsView({
     setLoadingVisits(true);
     setAnalyticsError('');
     try {
-      const [visits, settings] = await Promise.all([
+      const [visitsResult, settingsResult] = await Promise.allSettled([
         getAnalyticsPageVisits(500),
-        getAdminSettings(),
+        getAdminSettings({ fromServer: true }).catch(() => getAdminSettings()),
       ]);
-      setPageVisits(visits);
-      setSiteSettings(settings);
-      setGa4Input(settings.ga4MeasurementId || '');
-      setGscTagInput(settings.gscVerificationTag || '');
-      setGscUrlInput(settings.gscSiteUrl || '');
 
-      setLoadingGsc(true);
-      const gsc = await fetchSearchConsoleOverview(
-        settings.gscSiteUrl || '',
-        getWorkspaceAccessToken(),
-      );
-      setSearchConsole(gsc);
+      if (visitsResult.status === 'fulfilled') {
+        setPageVisits(visitsResult.value);
+      } else {
+        setAnalyticsError(
+          formatFirestoreAdminError(visitsResult.reason).message,
+        );
+      }
+
+      if (settingsResult.status === 'fulfilled') {
+        const settings = settingsResult.value;
+        setSiteSettings(settings);
+        setGa4Input(settings.ga4MeasurementId || '');
+        setGscTagInput(settings.gscVerificationTag || '');
+        setGscUrlInput(settings.gscSiteUrl || '');
+
+        setLoadingGsc(true);
+        const gsc = await fetchSearchConsoleOverview(
+          settings.gscSiteUrl || '',
+          getWorkspaceAccessToken(),
+        );
+        setSearchConsole(gsc);
+      } else {
+        setSeoError(formatFirestoreAdminError(settingsResult.reason).message);
+      }
     } catch (err) {
-      setAnalyticsError(
-        err instanceof Error ? err.message : 'Unable to load analytics data.',
-      );
+      setAnalyticsError(formatFirestoreAdminError(err).message);
     } finally {
       setLoadingVisits(false);
       setLoadingGsc(false);
@@ -122,6 +145,13 @@ export function AnalyticsView({
   useEffect(() => {
     void loadAnalyticsSnapshot();
   }, [loadAnalyticsSnapshot]);
+
+  useEffect(() => {
+    if (hasGoogleAdmin) {
+      setSeoNeedsGoogleAuth(false);
+      setSeoError('');
+    }
+  }, [hasGoogleAdmin]);
 
   useEffect(() => {
     const unsub = subscribeLiveSessions(
@@ -294,10 +324,29 @@ export function AnalyticsView({
     }
   };
 
+  const handleConnectGoogleInline = async () => {
+    setLocalConnectingGoogle(true);
+    setSeoError('');
+    try {
+      if (onConnectGoogle) {
+        await onConnectGoogle();
+      } else {
+        await googleFirebaseSignIn();
+      }
+      setSeoNeedsGoogleAuth(false);
+    } catch (err) {
+      setSeoError(formatFirestoreAdminError(err).message);
+      setSeoNeedsGoogleAuth(true);
+    } finally {
+      setLocalConnectingGoogle(false);
+    }
+  };
+
   const handleSaveGoogleSeo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!siteSettings) return;
     setSeoError('');
+    setSeoNeedsGoogleAuth(false);
     setSeoSaved(false);
 
     const trimmedGa4 = ga4Input.trim();
@@ -330,14 +379,20 @@ export function AnalyticsView({
         gscSiteUrl: cleanUrl,
       };
       await saveAdminSettings(next);
+      const persisted = await getAdminSettings({ fromServer: true }).catch(() => next);
+      setSiteSettings(persisted);
+      setGa4Input(persisted.ga4MeasurementId || '');
+      setGscTagInput(persisted.gscVerificationTag || '');
+      setGscUrlInput(persisted.gscSiteUrl || '');
       await invalidateSeoCache();
       await onRefreshBootstrap();
-      setSiteSettings(next);
       setSeoSaved(true);
       void loadAnalyticsSnapshot();
       window.setTimeout(() => setSeoSaved(false), 3000);
     } catch (err) {
-      setSeoError(err instanceof Error ? err.message : 'Unable to save Google SEO settings.');
+      const formatted = formatFirestoreAdminError(err);
+      setSeoError(formatted.message);
+      setSeoNeedsGoogleAuth(formatted.needsGoogleAuth);
     } finally {
       setSavingSeo(false);
     }
@@ -767,9 +822,38 @@ export function AnalyticsView({
             </p>
           </div>
 
+          {!hasGoogleAdmin && !seoError && (
+            <div className="bg-[#FFF7ED] border border-[#FED7AA] rounded-xl px-4 py-3 text-sm text-[#9A3412] flex flex-wrap items-center justify-between gap-3">
+              <span>
+                Connect an authorized Google admin account (<code>aribashbz@gmail.com</code> or{' '}
+                <code>admin@trendkhabar.com</code>) to save SEO settings to Cloud Firestore.
+              </span>
+              <button
+                type="button"
+                disabled={connectingGoogle || localConnectingGoogle}
+                onClick={() => void handleConnectGoogleInline()}
+                className="min-h-[36px] px-3.5 rounded-lg text-sm font-medium bg-white border border-[#FED7AA] text-[#9A3412] hover:bg-[#FFEDD5] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {connectingGoogle || localConnectingGoogle ? 'Connecting...' : 'Connect Google'}
+              </button>
+            </div>
+          )}
+
           {seoError && (
-            <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm font-medium text-[#DC2626]">
-              {seoError}
+            <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm font-medium text-[#DC2626] space-y-2.5">
+              <div>{seoError}</div>
+              {seoNeedsGoogleAuth && (
+                <button
+                  type="button"
+                  disabled={connectingGoogle || localConnectingGoogle}
+                  onClick={() => void handleConnectGoogleInline()}
+                  className="inline-flex items-center min-h-[36px] px-3.5 rounded-lg text-sm font-medium bg-white border border-[#FECACA] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-50"
+                >
+                  {connectingGoogle || localConnectingGoogle
+                    ? 'Connecting...'
+                    : 'Connect Authorized Google Account'}
+                </button>
+              )}
             </div>
           )}
 

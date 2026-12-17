@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, Check, Edit3, Plus, Trash2 } from 'lucide-react';
-import { auth, sanitizePublicEmail } from '../../lib/firebase.ts';
+import {
+  auth,
+  formatFirestoreAdminError,
+  googleFirebaseSignIn,
+  sanitizePublicEmail,
+} from '../../lib/firebase.ts';
 import {
   createNavItemRecord,
   createTagRecord,
@@ -17,6 +22,7 @@ import {
 } from '../../lib/newsStore.ts';
 import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import type { Category, NavItem, Profile, SiteSettings, Tag } from '../../types/news.ts';
+import { normalizeGa4MeasurementId } from '../GoogleIntegrationsHead.tsx';
 import { IndexingServiceAccountBox } from './IndexingServiceAccountBox.tsx';
 
 function ErrorAlert({ message }: { message: string }) {
@@ -613,24 +619,41 @@ export function NavigationManager({
 export function SettingsPanel({
   mode,
   onRefreshBootstrap,
+  hasGoogleAdmin = false,
+  connectingGoogle = false,
+  onConnectGoogle,
 }: {
   mode: 'website' | 'seo' | 'comments';
   onRefreshBootstrap: () => Promise<void>;
+  hasGoogleAdmin?: boolean;
+  connectingGoogle?: boolean;
+  onConnectGoogle?: () => Promise<void>;
 }) {
   const [settings, setSettings] = useState<SiteSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  const [needsGoogleAuth, setNeedsGoogleAuth] = useState(false);
+  const [localConnecting, setLocalConnecting] = useState(false);
 
   useEffect(() => {
     if (!hasActiveAdminSession()) return;
     setError('');
-    void getAdminSettings()
+    setNeedsGoogleAuth(false);
+    void getAdminSettings({ fromServer: true })
+      .catch(() => getAdminSettings())
       .then((s) => setSettings(s))
       .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Unable to load website settings.');
+        setError(formatFirestoreAdminError(err).message);
       });
   }, [mode]);
+
+  useEffect(() => {
+    if (hasGoogleAdmin) {
+      setNeedsGoogleAuth(false);
+      setError('');
+    }
+  }, [hasGoogleAdmin]);
 
   if (error && !settings) {
     return <ErrorAlert message={error} />;
@@ -642,19 +665,53 @@ export function SettingsPanel({
     );
   }
 
+  const handleConnectGoogleInline = async () => {
+    setLocalConnecting(true);
+    setError('');
+    try {
+      if (onConnectGoogle) {
+        await onConnectGoogle();
+      } else {
+        await googleFirebaseSignIn();
+      }
+      setNeedsGoogleAuth(false);
+    } catch (err) {
+      setError(formatFirestoreAdminError(err).message);
+      setNeedsGoogleAuth(true);
+    } finally {
+      setLocalConnecting(false);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setSaved(false);
     setError('');
+    setNeedsGoogleAuth(false);
     try {
-      await saveAdminSettings(settings);
+      const rawGa4 = (settings.ga4MeasurementId || '').trim();
+      const normalizedGa4 = normalizeGa4MeasurementId(rawGa4);
+      if (rawGa4 && !normalizedGa4) {
+        setError('GA4 Measurement ID should follow the format G-XXXXXXXXXX.');
+        setSaving(false);
+        return;
+      }
+      const next: SiteSettings = {
+        ...settings,
+        ga4MeasurementId: normalizedGa4,
+      };
+      await saveAdminSettings(next);
+      const persisted = await getAdminSettings({ fromServer: true }).catch(() => next);
+      setSettings(persisted);
       await invalidateSeoCache();
       setSaved(true);
       await onRefreshBootstrap();
       setTimeout(() => setSaved(false), 3000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save settings.');
+      const formatted = formatFirestoreAdminError(err);
+      setError(formatted.message);
+      setNeedsGoogleAuth(formatted.needsGoogleAuth);
     } finally {
       setSaving(false);
     }
@@ -666,7 +723,26 @@ export function SettingsPanel({
         onSubmit={handleSave}
         className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5"
       >
-        <ErrorAlert message={error} />
+        {error && (
+          <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-[15px] font-medium text-[#DC2626] space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+            {needsGoogleAuth && (
+              <button
+                type="button"
+                disabled={connectingGoogle || localConnecting}
+                onClick={() => void handleConnectGoogleInline()}
+                className="inline-flex items-center min-h-[36px] px-3.5 rounded-lg text-sm font-medium bg-white border border-[#FECACA] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-50"
+              >
+                {connectingGoogle || localConnecting
+                  ? 'Connecting...'
+                  : 'Connect Authorized Google Account'}
+              </button>
+            )}
+          </div>
+        )}
 
         {mode === 'comments' && (
           <div className="space-y-4">

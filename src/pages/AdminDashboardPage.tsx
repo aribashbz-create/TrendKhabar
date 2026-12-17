@@ -44,7 +44,7 @@ import {
 } from '../lib/adminAuth.ts';
 import {
   auth,
-  googleWorkspaceSignIn,
+  googleFirebaseSignIn,
   initWorkspaceAuth,
   isAuthorizedAdminUser,
   PUBLIC_EDITORIAL_EMAIL,
@@ -331,9 +331,9 @@ export function AdminDashboardPage({
     setAuthError('');
     if (isAdminAuthenticated) setAdminError('');
     try {
-      const res = await googleWorkspaceSignIn();
+      const res = await googleFirebaseSignIn();
       if (res?.user && !isAuthorizedAdminUser(res.user)) {
-        const msg = `Signed in as ${res.user.email || 'this Google account'}. Only the authorized publisher account can access admin editing.`;
+        const msg = `Signed in as ${res.user.email || 'this Google account'}. Only authorized publisher accounts (aribashbz@gmail.com or admin@trendkhabar.com) can write to Cloud Firestore.`;
         setAuthError(msg);
         if (isAdminAuthenticated) setAdminError(msg);
       }
@@ -1443,6 +1443,9 @@ export function AdminDashboardPage({
               articles={articles}
               onRefreshBootstrap={onRefreshBootstrap}
               onEditArticle={openEditArticleEditor}
+              hasGoogleAdmin={hasGoogleAdmin}
+              connectingGoogle={signingIn}
+              onConnectGoogle={handleGoogleSignIn}
             />
           )}
 
@@ -1452,6 +1455,9 @@ export function AdminDashboardPage({
               <SettingsPanel
                 mode="website"
                 onRefreshBootstrap={onRefreshBootstrap}
+                hasGoogleAdmin={hasGoogleAdmin}
+                connectingGoogle={signingIn}
+                onConnectGoogle={handleGoogleSignIn}
               />
 
               <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5">

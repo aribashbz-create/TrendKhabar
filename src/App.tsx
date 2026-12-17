@@ -30,18 +30,22 @@ function AppRoutes() {
   const { pathname } = useRouter();
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
 
-  const loadBootstrap = useCallback(async () => {
+  const loadBootstrap = useCallback(async (fromServer = false) => {
     try {
-      const data = await getPublicBootstrap();
+      const data = await getPublicBootstrap(fromServer ? { fromServer: true } : undefined);
       setBootstrap(data);
     } catch {
       // Handled gracefully by page components
     }
   }, []);
 
+  const refreshBootstrapFromServer = useCallback(async () => {
+    await loadBootstrap(true);
+  }, [loadBootstrap]);
+
   useEffect(() => {
     void resolveGoogleRedirectSignIn();
-    void loadBootstrap();
+    void loadBootstrap(false);
   }, [loadBootstrap]);
 
   useEffect(() => {
@@ -62,7 +66,7 @@ function AppRoutes() {
     return (
       <>
         {headIntegrations}
-        <AdminDashboardPage onRefreshBootstrap={loadBootstrap} />
+        <AdminDashboardPage onRefreshBootstrap={refreshBootstrapFromServer} />
       </>
     );
   }

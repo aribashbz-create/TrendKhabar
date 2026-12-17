@@ -10,7 +10,7 @@ import {
   auth,
   deleteSavedBookmark,
   fetchSavedBookmarks,
-  googleWorkspaceSignIn,
+  googleFirebaseSignIn,
   saveArticleBookmark,
 } from '../lib/firebase.ts';
 import { Link } from '../lib/router.tsx';
@@ -227,7 +227,7 @@ export function ArticlePage({
     try {
       let currentUser = auth.currentUser;
       if (!currentUser) {
-        const res = await googleWorkspaceSignIn();
+        const res = await googleFirebaseSignIn();
         currentUser = res?.user ?? null;
       }
       if (!currentUser) return;

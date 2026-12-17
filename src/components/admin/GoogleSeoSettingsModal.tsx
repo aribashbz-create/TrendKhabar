@@ -4,6 +4,11 @@ import {
   extractGscVerificationContent,
   normalizeGa4MeasurementId,
 } from '../GoogleIntegrationsHead.tsx';
+import {
+  formatFirestoreAdminError,
+  googleFirebaseSignIn,
+  isAuthorizedAdminUser,
+} from '../../lib/firebase.ts';
 import { getAdminSettings, saveAdminSettings } from '../../lib/newsStore.ts';
 import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import type { SiteSettings } from '../../types/news.ts';
@@ -31,14 +36,18 @@ export function GoogleSeoSettingsModal({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [needsGoogleAuth, setNeedsGoogleAuth] = useState(false);
+  const [connectingGoogle, setConnectingGoogle] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setError('');
+    setNeedsGoogleAuth(false);
     setSavedNotice(false);
     setLoading(true);
-    void getAdminSettings()
+    void getAdminSettings({ fromServer: true })
+      .catch(() => getAdminSettings())
       .then((s) => {
         setSettings(s);
         setGa4Id(s.ga4MeasurementId || '');
@@ -46,7 +55,7 @@ export function GoogleSeoSettingsModal({
         setGscSiteUrl(s.gscSiteUrl || '');
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Unable to load Google SEO settings.');
+        setError(formatFirestoreAdminError(err).message);
       })
       .finally(() => setLoading(false));
   }, [open]);
@@ -67,10 +76,32 @@ export function GoogleSeoSettingsModal({
   const trimmedGscTag = gscTag.trim();
   const parsedGscToken = extractGscVerificationContent(trimmedGscTag);
 
+  const handleConnectGoogleInline = async () => {
+    setConnectingGoogle(true);
+    setError('');
+    try {
+      const res = await googleFirebaseSignIn();
+      if (res?.user && !isAuthorizedAdminUser(res.user)) {
+        setError(
+          `Signed in as ${res.user.email || 'this Google account'}. Only aribashbz@gmail.com or admin@trendkhabar.com can save settings to Cloud Firestore.`,
+        );
+        setNeedsGoogleAuth(true);
+      } else {
+        setNeedsGoogleAuth(false);
+      }
+    } catch (err) {
+      setError(formatFirestoreAdminError(err).message);
+      setNeedsGoogleAuth(true);
+    } finally {
+      setConnectingGoogle(false);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settings) return;
     setError('');
+    setNeedsGoogleAuth(false);
     setSavedNotice(false);
 
     if (trimmedGa4 && !parsedGa4) {
@@ -105,16 +136,19 @@ export function GoogleSeoSettingsModal({
         gscSiteUrl: cleanSiteUrl,
       };
       await saveAdminSettings(next);
+      const persisted = await getAdminSettings({ fromServer: true }).catch(() => next);
       await invalidateSeoCache();
       await onRefreshBootstrap();
-      setSettings(next);
+      setSettings(persisted);
       setSavedNotice(true);
-      onSaved?.(next);
+      onSaved?.(persisted);
       window.setTimeout(() => {
         onClose();
       }, 650);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save Google SEO settings.');
+      const formatted = formatFirestoreAdminError(err);
+      setError(formatted.message);
+      setNeedsGoogleAuth(formatted.needsGoogleAuth);
     } finally {
       setSaving(false);
     }
@@ -155,9 +189,21 @@ export function GoogleSeoSettingsModal({
 
         <form onSubmit={handleSave} className="p-6 space-y-5">
           {error && (
-            <div className="flex items-start gap-2.5 bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm font-medium text-[#DC2626]">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+            <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm font-medium text-[#DC2626] space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+              {needsGoogleAuth && (
+                <button
+                  type="button"
+                  disabled={connectingGoogle}
+                  onClick={() => void handleConnectGoogleInline()}
+                  className="inline-flex items-center min-h-[34px] px-3 rounded-lg text-sm font-medium bg-white border border-[#FECACA] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-50"
+                >
+                  {connectingGoogle ? 'Connecting...' : 'Connect Authorized Google Account'}
+                </button>
+              )}
             </div>
           )}
 

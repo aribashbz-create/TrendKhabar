@@ -67,17 +67,123 @@ const persistenceReady: Promise<void> =
     : Promise.resolve();
 
 export const SCOPES = [
-  // Only the scopes used by the current optional integrations.
+  // Only the scopes used by the current optional integrations (Gmail contact & Drive Picker).
   'https://www.googleapis.com/auth/gmail.send',
   // Picker-selected files can be accessed through the per-file scope.
   'https://www.googleapis.com/auth/drive.file',
 ] as const;
+
+export const basicGoogleAuthProvider = new GoogleAuthProvider();
+basicGoogleAuthProvider.addScope('email');
+basicGoogleAuthProvider.addScope('profile');
+basicGoogleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.addScope('email');
 googleAuthProvider.addScope('profile');
 SCOPES.forEach((scope) => googleAuthProvider.addScope(scope));
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+
+export async function waitForFirebaseAuthReady(): Promise<User | null> {
+  await persistenceReady;
+  const authWithReady = auth as typeof auth & { authStateReady?: () => Promise<void> };
+  if (typeof authWithReady.authStateReady === 'function') {
+    await authWithReady.authStateReady();
+  }
+  return auth.currentUser;
+}
+
+export class FirebaseAdminAuthError extends Error {
+  readonly code: 'auth-required' | 'email-unverified' | 'unauthorized-account';
+  readonly signedInEmail: string | null;
+
+  constructor(
+    message: string,
+    code: 'auth-required' | 'email-unverified' | 'unauthorized-account',
+    signedInEmail: string | null = null,
+  ) {
+    super(message);
+    this.name = 'FirebaseAdminAuthError';
+    this.code = code;
+    this.signedInEmail = signedInEmail;
+  }
+}
+
+export function describeAdminAuthRequirement(user: User | null): {
+  message: string;
+  code: 'auth-required' | 'email-unverified' | 'unauthorized-account';
+  signedInEmail: string | null;
+} | null {
+  if (!user) {
+    return {
+      code: 'auth-required',
+      signedInEmail: null,
+      message:
+        'You are signed in with Admin Username & Password only. To save settings to Cloud Firestore on the Starter Tier, click "Connect Google" and sign in with an authorized admin email (aribashbz@gmail.com or admin@trendkhabar.com).',
+    };
+  }
+  const email = (user.email || '').trim();
+  const normalized = email.toLowerCase();
+  if (!user.emailVerified) {
+    return {
+      code: 'email-unverified',
+      signedInEmail: email || null,
+      message: `Your Google account (${email || 'unknown'}) does not have a verified email address. Cloud Firestore requires a verified authorized admin email (aribashbz@gmail.com or admin@trendkhabar.com).`,
+    };
+  }
+  if (!(AUTHORIZED_ADMIN_EMAILS as readonly string[]).includes(normalized)) {
+    return {
+      code: 'unauthorized-account',
+      signedInEmail: email || null,
+      message: `Signed into Google as ${email || 'an unauthorized account'}, which is not permitted by Firestore Security Rules. Switch to aribashbz@gmail.com or admin@trendkhabar.com.`,
+    };
+  }
+  return null;
+}
+
+export function formatFirestoreAdminError(error: unknown): {
+  message: string;
+  needsGoogleAuth: boolean;
+} {
+  if (error instanceof FirebaseAdminAuthError) {
+    return { message: error.message, needsGoogleAuth: true };
+  }
+  const raw = error instanceof Error ? error.message : String(error || '');
+  if (raw.startsWith('{') && raw.includes('"operationType"')) {
+    try {
+      const parsed = JSON.parse(raw) as {
+        error?: string;
+        path?: string | null;
+        authInfo?: { email?: string | null; emailVerified?: boolean | null };
+      };
+      const baseErr = parsed.error || 'Missing or insufficient permissions.';
+      const email = parsed.authInfo?.email;
+      if (baseErr.toLowerCase().includes('permission')) {
+        if (!email) {
+          return {
+            needsGoogleAuth: true,
+            message:
+              'Cloud Firestore rejected this write (no Firebase Google session). Connect an authorized admin Google account (aribashbz@gmail.com or admin@trendkhabar.com) and try again.',
+          };
+        }
+        return {
+          needsGoogleAuth: true,
+          message: `Cloud Firestore rejected this write for ${email}${parsed.authInfo?.emailVerified === false ? ' (email not verified)' : ''}. Ensure you are signed in with aribashbz@gmail.com or admin@trendkhabar.com.`,
+        };
+      }
+      return {
+        needsGoogleAuth: false,
+        message: `Firestore error${parsed.path ? ` (${parsed.path})` : ''}: ${baseErr}`,
+      };
+    } catch {
+      // Fall through to plain message
+    }
+  }
+  return {
+    needsGoogleAuth: false,
+    message: raw || 'Operation failed. Please check your connection and try again.',
+  };
+}
 
 // Validate Firestore connection on initial startup
 async function testConnection() {
@@ -300,22 +406,24 @@ export function initWorkspaceAuth(
   };
 }
 
-export async function googleWorkspaceSignIn(): Promise<{
+async function signInWithGoogleProvider(provider: GoogleAuthProvider): Promise<{
   user: User;
   accessToken: string;
 } | null> {
   await persistenceReady;
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, googleAuthProvider);
+    const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
-    cachedAccessToken = credential?.accessToken || null;
+    if (credential?.accessToken) {
+      cachedAccessToken = credential.accessToken;
+    }
     try {
       await ensureUserWorkspaceProfile(result.user);
     } catch {
       // Non-fatal profile sync error should not prevent login
     }
-    return { user: result.user, accessToken: cachedAccessToken || '' };
+    return { user: result.user, accessToken: credential?.accessToken || '' };
   } catch (err) {
     const code =
       err && typeof err === 'object' && 'code' in err
@@ -326,7 +434,7 @@ export async function googleWorkspaceSignIn(): Promise<{
       code === 'auth/operation-not-supported-in-this-environment'
     ) {
       try {
-        await signInWithRedirect(auth, googleAuthProvider);
+        await signInWithRedirect(auth, provider);
         return null;
       } catch (redirectErr) {
         throw new Error(formatGoogleAuthError(redirectErr));
@@ -336,6 +444,21 @@ export async function googleWorkspaceSignIn(): Promise<{
   } finally {
     isSigningIn = false;
   }
+}
+
+export async function googleFirebaseSignIn(): Promise<{
+  user: User;
+} | null> {
+  const res = await signInWithGoogleProvider(basicGoogleAuthProvider);
+  if (!res) return null;
+  return { user: res.user };
+}
+
+export async function googleWorkspaceSignIn(): Promise<{
+  user: User;
+  accessToken: string;
+} | null> {
+  return signInWithGoogleProvider(googleAuthProvider);
 }
 
 export function getWorkspaceAccessToken(): string | null {
