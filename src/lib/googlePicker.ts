@@ -1,3 +1,5 @@
+import firebaseConfig from '../../firebase-applet-config.json';
+
 export interface PickedDriveImage {
   fileId: string;
   name: string;
@@ -19,7 +21,15 @@ interface GooglePickerResponse {
 }
 
 interface GapiGlobal {
-  load: (api: string, opts: { callback: () => void; onerror?: () => void }) => void;
+  load: (
+    api: string,
+    opts: {
+      callback: () => void;
+      onerror?: () => void;
+      ontimeout?: () => void;
+      timeout?: number;
+    },
+  ) => void;
 }
 
 interface GooglePickerGlobal {
@@ -36,41 +46,73 @@ interface GooglePickerGlobal {
       setOAuthToken: (token: string) => unknown;
       setOrigin: (origin: string) => unknown;
       setTitle: (title: string) => unknown;
+      setDeveloperKey: (key: string) => unknown;
+      setAppId: (appId: string) => unknown;
+      setSelectableMimeTypes: (mimeTypes: string) => unknown;
       setCallback: (cb: (data: GooglePickerResponse) => void) => unknown;
       build: () => { setVisible: (visible: boolean) => void };
     };
   };
 }
 
+let pickerLibraryPromise: Promise<void> | null = null;
+
 function loadPickerLibrary(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const win = window as unknown as {
-      gapi?: GapiGlobal;
-      google?: GooglePickerGlobal;
-    };
+  const win = window as unknown as {
+    gapi?: GapiGlobal;
+    google?: GooglePickerGlobal;
+  };
 
-    if (win.google?.picker?.PickerBuilder) {
-      resolve();
-      return;
-    }
+  if (win.google?.picker?.PickerBuilder) return Promise.resolve();
+  if (pickerLibraryPromise) return pickerLibraryPromise;
 
-    const waitForGapi = (attempt = 0) => {
+  pickerLibraryPromise = new Promise((resolve, reject) => {
+    let attempts = 0;
+    const waitForGapi = () => {
+      if (win.google?.picker?.PickerBuilder) {
+        resolve();
+        return;
+      }
+
       if (win.gapi?.load) {
         win.gapi.load('picker', {
-          callback: () => resolve(),
+          callback: () => {
+            if (win.google?.picker?.PickerBuilder) {
+              resolve();
+            } else {
+              reject(
+                new Error(
+                  'Google Picker loaded without its Builder. Check that the Google Picker API is enabled.',
+                ),
+              );
+            }
+          },
           onerror: () => reject(new Error('Failed to load Google Picker API.')),
+          ontimeout: () => reject(new Error('Google Picker API timed out while loading.')),
+          timeout: 10_000,
         });
         return;
       }
-      if (attempt >= 30) {
-        reject(new Error('Google Picker script did not initialize. Please reload and try again.'));
+
+      attempts += 1;
+      if (attempts >= 120) {
+        reject(
+          new Error(
+            'Google API did not initialize. Check the Google API script and reload the Admin Panel.',
+          ),
+        );
         return;
       }
-      setTimeout(() => waitForGapi(attempt + 1), 150);
+      window.setTimeout(waitForGapi, 100);
     };
 
     waitForGapi();
+  }).catch((error: unknown) => {
+    pickerLibraryPromise = null;
+    throw error;
   });
+
+  return pickerLibraryPromise;
 }
 
 export async function openGoogleDriveImagePicker(
@@ -84,18 +126,26 @@ export async function openGoogleDriveImagePicker(
     throw new Error('Google Picker is unavailable right now.');
   }
 
+  const apiKey = firebaseConfig.apiKey;
+  const cloudProjectNumber = firebaseConfig.messagingSenderId;
+  if (!apiKey || !cloudProjectNumber) {
+    throw new Error('Google Drive Picker is missing its API key or Cloud project number configuration.');
+  }
+
   const pickerOrigin =
     (window.location as unknown as { ancestorOrigins?: DOMStringList })
       .ancestorOrigins?.[0] ?? window.location.origin;
 
   return new Promise((resolve) => {
     const view = new pickerApi.DocsView(pickerApi.ViewId.DOCS_IMAGES);
-    view.setIncludeFolders(true);
-    view.setMimeTypes('image/png,image/jpeg,image/webp,image/gif');
+    view.setIncludeFolders(false);
 
     const builder = new pickerApi.PickerBuilder();
     builder.addView(view);
     builder.setOAuthToken(accessToken);
+    builder.setDeveloperKey(apiKey);
+    builder.setAppId(cloudProjectNumber);
+    builder.setSelectableMimeTypes('image/png,image/jpeg,image/webp,image/gif');
     builder.setOrigin(pickerOrigin);
     builder.setTitle('Select Featured Image from Google Drive');
     builder.setCallback((data: GooglePickerResponse) => {
@@ -120,31 +170,63 @@ export async function openGoogleDriveImagePicker(
   });
 }
 
+async function hasAnyoneReaderPermission(
+  accessToken: string,
+  fileId: string,
+): Promise<boolean> {
+  const url = new URL(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`,
+  );
+  url.searchParams.set('supportsAllDrives', 'true');
+  url.searchParams.set('fields', 'permissions(id,type,role)');
+
+  const response = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (response.status === 401) throw new Error('UNAUTHORIZED_DRIVE');
+  if (!response.ok) return false;
+
+  const data = (await response.json().catch(() => ({}))) as {
+    permissions?: { type?: string; role?: string }[];
+  };
+  return Boolean(
+    data.permissions?.some(
+      (permission) => permission.type === 'anyone' && permission.role === 'reader',
+    ),
+  );
+}
+
 export async function makeDriveFilePublicReader(
   accessToken: string,
   fileId: string,
 ): Promise<void> {
-  const res = await fetch(
+  if (await hasAnyoneReaderPermission(accessToken, fileId)) return;
+
+  const url = new URL(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        role: 'reader',
-        type: 'anyone',
-      }),
-    },
   );
-  if (res.status === 401) {
-    throw new Error('UNAUTHORIZED_DRIVE');
+  url.searchParams.set('supportsAllDrives', 'true');
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ role: 'reader', type: 'anyone' }),
+  });
+
+  if (response.status === 401) throw new Error('UNAUTHORIZED_DRIVE');
+  if (response.status === 409 && (await hasAnyoneReaderPermission(accessToken, fileId))) {
+    return;
   }
-  if (!res.ok) {
-    const errJson = await res.json().catch(() => ({}));
+  if (!response.ok) {
+    const errorJson = (await response.json().catch(() => ({}))) as {
+      error?: { message?: string };
+    };
     throw new Error(
-      errJson?.error?.message || 'Unable to grant public viewer access for Drive image.',
+      errorJson.error?.message ||
+        'Google Drive could not make this image public. Check the file owner and your organisation sharing policy.',
     );
   }
 }
