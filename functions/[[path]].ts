@@ -4,6 +4,7 @@ import {
   buildNewsSitemapXml,
   buildRobotsTxt,
   buildSitemapXml,
+  getFirebaseConfig,
   getPublicSeoSnapshot,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
@@ -18,7 +19,8 @@ type PagesContext = {
 
 type SessionPayload = { username: string; exp: number };
 const SESSION_COOKIE = 'tk_admin_session';
-const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+const SESSION_TTL_SECONDS = 8 * 60 * 60;
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
 const securityHeaders = {
   'Strict-Transport-Security': 'max-age=31536000',
@@ -59,6 +61,82 @@ async function signSession(payload: SessionPayload, secret: string): Promise<str
   );
   const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(encoded));
   return `${encoded}.${base64UrlEncode(new Uint8Array(signature))}`;
+}
+
+function encodeJsonBase64Url(value: unknown): string {
+  return base64UrlEncode(new TextEncoder().encode(JSON.stringify(value)));
+}
+
+async function createFirebaseAdminCustomToken(
+  env: Record<string, string | undefined>,
+  username: string,
+): Promise<string> {
+  const raw = env.FIREBASE_SERVICE_ACCOUNT_JSON || '';
+  if (!raw) throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is not configured.');
+  const serviceAccount = JSON.parse(raw) as {
+    project_id?: string;
+    client_email?: string;
+    private_key_id?: string;
+    private_key?: string;
+  };
+  const firebase = getFirebaseConfig();
+  if (
+    !serviceAccount.project_id || serviceAccount.project_id !== firebase.projectId ||
+    !serviceAccount.client_email || !serviceAccount.private_key
+  ) throw new Error('Firebase service account configuration is invalid.');
+
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const claims = {
+    email: 'admin@trendkhabar.com',
+    email_verified: true,
+    cloudflare_admin: true,
+    cloudflare_admin_exp: nowSeconds + SESSION_TTL_SECONDS,
+    cloudflare_admin_username: username.slice(0, 64),
+  };
+  const uid = `cloudflare-admin-${serviceAccount.project_id}`.slice(0, 128);
+  const header = encodeJsonBase64Url({ alg: 'RS256', typ: 'JWT', ...(serviceAccount.private_key_id ? { kid: serviceAccount.private_key_id } : {}) });
+  const payload = encodeJsonBase64Url({
+    iss: serviceAccount.client_email,
+    sub: serviceAccount.client_email,
+    aud: 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit',
+    iat: nowSeconds,
+    exp: nowSeconds + 60 * 60,
+    uid,
+    ...claims,
+  });
+  const pem = serviceAccount.private_key.replace(/\\n/g, '\n');
+  const der = Uint8Array.from(atob(pem.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g, '')), (char) => char.charCodeAt(0));
+  const key = await crypto.subtle.importKey(
+    'pkcs8', keyBuffer(der), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign'],
+  );
+  const input = `${header}.${payload}`;
+  const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(input));
+  return `${input}.${base64UrlEncode(new Uint8Array(signature))}`;
+}
+
+function keyBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+function constantTimeEqual(left: string, right: string): boolean {
+  const encoder = new TextEncoder();
+  const a = encoder.encode(left);
+  const b = encoder.encode(right);
+  let difference = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) difference |= (a[i] || 0) ^ (b[i] || 0);
+  return difference === 0;
+}
+
+function isLoginRateLimited(request: Request): boolean {
+  const key = request.headers.get('CF-Connecting-IP') || 'unknown-client';
+  const now = Date.now();
+  const record = loginAttempts.get(key);
+  if (!record || record.resetAt <= now) {
+    loginAttempts.set(key, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    return false;
+  }
+  record.count += 1;
+  return record.count > 5;
 }
 
 async function verifySession(token: string | undefined, secret: string): Promise<SessionPayload | null> {
@@ -111,6 +189,11 @@ function cookieHeader(token: string, request: Request): string {
   return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; Max-Age=${SESSION_TTL_SECONDS}; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
 
+function clearSessionCookie(request: Request): string {
+  const secure = new URL(request.url).protocol === 'https:';
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax${secure ? '; Secure' : ''}`;
+}
+
 async function requireAdmin(request: Request, env: Record<string, string | undefined>): Promise<boolean> {
   const session = await verifySession(cookieValue(request, SESSION_COOKIE), env.SESSION_SECRET || '');
   if (session && session.username.toLowerCase() === (env.ADMIN_USERNAME || '').trim().toLowerCase()) return true;
@@ -123,7 +206,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
   const { pathname } = url;
 
   if (pathname === '/api/auth/status' && request.method === 'GET') {
-    const configured = Boolean(env.ADMIN_USERNAME && env.ADMIN_PASSWORD && env.SESSION_SECRET);
+    const configured = Boolean(env.ADMIN_USERNAME && env.ADMIN_PASSWORD && env.SESSION_SECRET?.length && env.SESSION_SECRET.length >= 32 && env.FIREBASE_SERVICE_ACCOUNT_JSON);
     return json({ envConfigured: configured, needsSetup: false });
   }
   if (pathname === '/api/auth/session' && request.method === 'GET') {
@@ -142,25 +225,38 @@ async function handleApi(context: PagesContext): Promise<Response> {
     const body = await request.json().catch(() => ({})) as { username?: unknown; password?: unknown };
     const username = typeof body.username === 'string' ? body.username.trim() : '';
     const password = typeof body.password === 'string' ? body.password : '';
-    if (!env.ADMIN_USERNAME || !env.ADMIN_PASSWORD || !env.SESSION_SECRET) {
-      return json({ error: 'Configure ADMIN_USERNAME, ADMIN_PASSWORD, and SESSION_SECRET in Cloudflare Pages settings.' }, 503);
-    }
-    if (username !== env.ADMIN_USERNAME.trim() || password !== env.ADMIN_PASSWORD) {
+    if (!username || username.length > 128 || !password || password.length > 1024) {
       return json({ error: 'Invalid username or password.' }, 401);
     }
+    if (isLoginRateLimited(request)) return json({ error: 'Invalid username or password.' }, 429);
+    if (!env.ADMIN_USERNAME || !env.ADMIN_PASSWORD || !env.SESSION_SECRET || env.SESSION_SECRET.length < 32) {
+      return json({ error: 'Admin login is not configured.' }, 503);
+    }
+    if (!constantTimeEqual(username, env.ADMIN_USERNAME.trim()) || !constantTimeEqual(password, env.ADMIN_PASSWORD)) {
+      return json({ error: 'Invalid username or password.' }, 401);
+    }
+    let firebaseCustomToken: string;
+    try {
+      firebaseCustomToken = await createFirebaseAdminCustomToken(env, username);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'FIREBASE_SERVICE_ACCOUNT_JSON is not configured.') {
+        return json({ error: 'Full admin access requires the server-only FIREBASE_SERVICE_ACCOUNT_JSON Cloudflare secret.' }, 503);
+      }
+      return json({ error: 'Admin login is temporarily unavailable.' }, 503);
+    }
+    loginAttempts.delete(request.headers.get('CF-Connecting-IP') || 'unknown-client');
     const token = await signSession({ username, exp: Date.now() + SESSION_TTL_SECONDS * 1000 }, env.SESSION_SECRET);
     return json({ authenticated: true, user: {
       uid: 'secret-admin', username, displayName: username,
       email: 'Admin@trendkhabar.com', photoURL: null, provider: 'secret-env',
-    } }, 200, { 'Set-Cookie': cookieHeader(token, request) });
+    }, firebaseCustomToken }, 200, { 'Set-Cookie': cookieHeader(token, request) });
   }
   if (pathname === '/api/auth/setup' && request.method === 'POST') {
     return json({ error: 'Preview credential setup is not available on Cloudflare Pages. Configure server credentials or use Firebase Authentication.' }, 410);
   }
   if (pathname === '/api/auth/logout' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    const secure = new URL(request.url).protocol === 'https:';
-    const cookie = `${SESSION_COOKIE}=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax${secure ? '; Secure' : ''}`;
+    const cookie = clearSessionCookie(request);
     return json({ ok: true }, 200, { 'Set-Cookie': cookie });
   }
   if (pathname === '/api/seo/invalidate-cache' && request.method === 'POST') {
