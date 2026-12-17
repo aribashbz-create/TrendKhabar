@@ -76,6 +76,13 @@ export function GoogleIntegrationsHead({
       srcScript.id = srcId;
       srcScript.async = true;
       srcScript.src = expectedSrc;
+      srcScript.setAttribute('data-load-state', 'loading');
+      srcScript.addEventListener('load', () => {
+        srcScript.setAttribute('data-load-state', 'loaded');
+      });
+      srcScript.addEventListener('error', () => {
+        srcScript.setAttribute('data-load-state', 'error');
+      });
       document.head.appendChild(srcScript);
     }
 

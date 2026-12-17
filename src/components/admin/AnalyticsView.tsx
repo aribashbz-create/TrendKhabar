@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   ArrowUpDown,
   Check,
+  CheckCircle2,
   Clock,
   Edit3,
   ExternalLink,
@@ -10,7 +13,9 @@ import {
   Monitor,
   RefreshCw,
   Search,
+  Send,
   Smartphone,
+  XCircle,
 } from 'lucide-react';
 import {
   extractGscVerificationContent,
@@ -23,6 +28,10 @@ import {
   getWorkspaceAccessToken,
   googleFirebaseSignIn,
 } from '../../lib/firebase.ts';
+import {
+  runGa4DiagnosticEvent,
+  type Ga4DiagnosticReport,
+} from '../../lib/ga4Diagnostics.ts';
 import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import {
   DEFAULT_SITE_SETTINGS,
@@ -93,6 +102,8 @@ export function AnalyticsView({
   const [seoError, setSeoError] = useState('');
   const [seoNeedsGoogleAuth, setSeoNeedsGoogleAuth] = useState(false);
   const [localConnectingGoogle, setLocalConnectingGoogle] = useState(false);
+  const [testingGa4, setTestingGa4] = useState(false);
+  const [ga4Report, setGa4Report] = useState<Ga4DiagnosticReport | null>(null);
 
   const [searchConsole, setSearchConsole] = useState<SearchConsoleOverview | null>(null);
   const [loadingGsc, setLoadingGsc] = useState(false);
@@ -397,6 +408,20 @@ export function AnalyticsView({
       setSeoNeedsGoogleAuth(formatted.needsGoogleAuth);
     } finally {
       setSavingSeo(false);
+    }
+  };
+
+  const handleRunGa4Diagnostic = async () => {
+    setTestingGa4(true);
+    try {
+      const report = await runGa4DiagnosticEvent({
+        savedMeasurementId: siteSettings?.ga4MeasurementId,
+        draftMeasurementId: ga4Input,
+        eventName: 'tk_admin_diagnostic',
+      });
+      setGa4Report(report);
+    } finally {
+      setTestingGa4(false);
     }
   };
 
@@ -933,7 +958,85 @@ export function AnalyticsView({
           </div>
         </form>
 
-        <div className="lg:col-span-6">
+        <div className="lg:col-span-6 space-y-6">
+          <section className="rounded-2xl border border-[#E5E5EA] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[#E5E5EA]">
+              <div>
+                <h3 className="text-lg font-semibold text-[#1D1D1F] flex items-center gap-2">
+                  <Activity className="w-5 h-5 text-[#0071E3]" />
+                  <span>GA4 Diagnostic Event Tester</span>
+                </h3>
+                <p className="text-sm text-[#6E6E73] mt-1">
+                  Send a test event with <code>debug_mode</code> enabled to confirm your GA4 tag loads and fires in production.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={testingGa4 || !siteSettings}
+                onClick={() => void handleRunGa4Diagnostic()}
+                className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                <Send className="w-4 h-4" />
+                <span>{testingGa4 ? 'Testing...' : 'Send Test Event'}</span>
+              </button>
+            </div>
+
+            {!ga4Report ? (
+              <div className="rounded-xl bg-[#F5F5F7] px-4 py-3.5 text-sm text-[#6E6E73] leading-relaxed">
+                {siteSettings?.ga4MeasurementId ? (
+                  <>
+                    Active Measurement ID:{' '}
+                    <span className="font-tabular font-semibold text-[#1D1D1F]">
+                      {siteSettings.ga4MeasurementId}
+                    </span>
+                    . Click <span className="font-medium text-[#1D1D1F]">Send Test Event</span> to verify script injection,{' '}
+                    <code>dataLayer</code> dispatch, and outgoing analytics collection.
+                  </>
+                ) : (
+                  'Save a valid GA4 Measurement ID (G-XXXXXXXXXX) on the left, then click Send Test Event to verify collection.'
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div
+                  className={`rounded-xl border px-4 py-3 text-sm font-medium ${
+                    ga4Report.overallStatus === 'pass'
+                      ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#15803D]'
+                      : ga4Report.overallStatus === 'warn'
+                        ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                        : 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+                  }`}
+                >
+                  <div>{ga4Report.summary}</div>
+                  <div className="text-[12px] font-tabular opacity-85 mt-1">
+                    Event: {ga4Report.eventName} · Host: {ga4Report.hostname} ·{' '}
+                    {new Date(ga4Report.timestampIso).toLocaleTimeString()}
+                  </div>
+                </div>
+
+                <ul className="divide-y divide-[#E5E5EA] rounded-xl border border-[#E5E5EA]">
+                  {ga4Report.checks.map((chk) => (
+                    <li key={chk.id} className="px-4 py-3 flex items-start gap-3 text-sm">
+                      {chk.status === 'pass' ? (
+                        <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0 mt-0.5" />
+                      ) : chk.status === 'warn' ? (
+                        <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                      ) : (
+                        <XCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#1D1D1F]">{chk.label}</div>
+                        <div className="text-[#6E6E73] text-[13px] mt-0.5 leading-relaxed break-words">
+                          {chk.detail}
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+
           <IndexingServiceAccountBox />
         </div>
       </section>
