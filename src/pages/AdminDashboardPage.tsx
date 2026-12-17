@@ -157,11 +157,12 @@ export function AdminDashboardPage({
   const [articleSearch, setArticleSearch] = useState('');
 
   const authReady = firebaseReady && secretReady;
+  const [cloudflareAdminClaimValid, setCloudflareAdminClaimValid] = useState(false);
   const hasGoogleAdmin = Boolean(
     firebaseUser && isAuthorizedAdminUser(firebaseUser) &&
     firebaseUser.providerData.some((provider) => provider.providerId === 'google.com'),
   );
-  const hasSecretAdmin = Boolean(secretUser && firebaseUser && isAuthorizedAdminUser(firebaseUser));
+  const hasSecretAdmin = Boolean(secretUser && firebaseUser && cloudflareAdminClaimValid);
   const isAdminAuthenticated = hasGoogleAdmin || hasSecretAdmin;
 
   const activeSession: UnifiedAdminSession | null =
@@ -232,32 +233,39 @@ export function AdminDashboardPage({
   }, []);
 
   useEffect(() => {
-    if (!hasSecretAdmin || !firebaseUser) return;
     let active = true;
+    setCloudflareAdminClaimValid(false);
+    if (!secretUser || !firebaseUser) return () => { active = false; };
+
     const validateCloudflareSession = async () => {
       try {
-        const token = await firebaseUser.getIdTokenResult();
+        const token = await firebaseUser.getIdTokenResult(true);
         const expiresAt = Number(token.claims.cloudflare_admin_exp) * 1000;
-        if (token.claims.cloudflare_admin !== true || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-          if (!active) return;
+        const valid = token.claims.cloudflare_admin === true &&
+          Number.isFinite(expiresAt) && expiresAt > Date.now();
+        if (!active) return;
+        setCloudflareAdminClaimValid(valid);
+        if (!valid) {
           setSecretAdminSessionActive(false);
           setSecretUser(null);
           await Promise.allSettled([logoutSecretSession(), workspaceLogOut()]);
         }
       } catch {
         if (!active) return;
+        setCloudflareAdminClaimValid(false);
         setSecretAdminSessionActive(false);
         setSecretUser(null);
         await Promise.allSettled([logoutSecretSession(), workspaceLogOut()]);
       }
     };
+
     void validateCloudflareSession();
     const timer = window.setInterval(() => void validateCloudflareSession(), 30_000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [hasSecretAdmin, firebaseUser]);
+  }, [secretUser, firebaseUser]);
 
   useEffect(() => {
     if (!isAdminAuthenticated) return;
