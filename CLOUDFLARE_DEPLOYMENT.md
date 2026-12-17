@@ -16,4 +16,4 @@ Set these values under **Pages → Settings → Variables and Secrets** for prod
 
 The custom-token flow uses the `cloudflare_admin` and `cloudflare_admin_exp` claims. Deploy the repository's `firestore.rules` to the configured Firebase project before enabling this login; the rules accept only a live, signed Cloudflare admin claim and retain the existing Google administrator checks.
 
-No Firebase service account credential is required by these Functions. Firebase client configuration in `firebase-applet-config.json` is the public web client configuration; Firestore and Authentication continue to enforce their Firebase rules.
+The Firebase service account is required only for the server-side custom-token signing flow used by Cloudflare username/password login. Keep `FIREBASE_SERVICE_ACCOUNT_JSON` as a Cloudflare Pages secret (not a `VITE_` variable and never in committed files). The public Firebase client configuration in `firebase-applet-config.json` remains safe for browser use. Deploy `firestore.rules` to the exact Firebase project configured by that public client config before enabling Cloudflare credential login.
