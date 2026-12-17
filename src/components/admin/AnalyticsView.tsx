@@ -55,6 +55,7 @@ interface AnalyticsViewProps {
   onEditArticle?: (article: Article) => void;
   onRefreshBootstrap: () => Promise<void>;
   hasGoogleAdmin?: boolean;
+  connectedGoogleEmail?: string | null;
   connectingGoogle?: boolean;
   onConnectGoogle?: () => Promise<void>;
 }
@@ -85,6 +86,7 @@ export function AnalyticsView({
   onEditArticle,
   onRefreshBootstrap,
   hasGoogleAdmin = false,
+  connectedGoogleEmail = null,
   connectingGoogle = false,
   onConnectGoogle,
 }: AnalyticsViewProps) {
@@ -962,19 +964,30 @@ export function AnalyticsView({
           onSubmit={handleSaveGoogleSeo}
           className="lg:col-span-6 bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5"
         >
-          <div className="pb-3 border-b border-[#E5E5EA]">
-            <h3 className="text-xl font-semibold text-[#1D1D1F]">
-              Google Analytics &amp; Search Console
-            </h3>
-            <p className="text-sm text-[#6E6E73] mt-1">
-              Configure your GA4 Measurement ID and Search Console property URL. Changes apply to all public pages right away.
-            </p>
+          <div className="pb-3 border-b border-[#E5E5EA] flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-xl font-semibold text-[#1D1D1F]">
+                Google Analytics &amp; Search Console
+              </h3>
+              <p className="text-sm text-[#6E6E73] mt-1">
+                Configure your GA4 Measurement ID and Search Console property URL. Changes apply to all public pages right away.
+              </p>
+            </div>
+            {hasGoogleAdmin && (
+              <span
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#ECFDF5] border border-[#A7F3D0] text-[#15803D] shrink-0"
+                title={connectedGoogleEmail || 'Authorized Google account connected'}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Google Connected</span>
+              </span>
+            )}
           </div>
 
           {!hasGoogleAdmin && !seoError && (
             <div className="bg-[#FFF7ED] border border-[#FED7AA] rounded-xl px-4 py-3 text-sm text-[#9A3412] flex flex-wrap items-center justify-between gap-3">
               <span>
-                Connect an authorized Google admin account (<code>aribashbz@gmail.com</code> or{' '}
+                Connect an authorized Google admin account once (<code>aribashbz@gmail.com</code> or{' '}
                 <code>admin@trendkhabar.com</code>) to save SEO settings to Cloud Firestore.
               </span>
               <button

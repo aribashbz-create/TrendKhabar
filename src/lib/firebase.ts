@@ -446,9 +446,19 @@ async function signInWithGoogleProvider(provider: GoogleAuthProvider): Promise<{
   }
 }
 
-export async function googleFirebaseSignIn(): Promise<{
+export async function googleFirebaseSignIn(options?: {
+  forceSelectAccount?: boolean;
+}): Promise<{
   user: User;
 } | null> {
+  await waitForFirebaseAuthReady();
+  if (
+    !options?.forceSelectAccount &&
+    auth.currentUser &&
+    isAuthorizedAdminUser(auth.currentUser)
+  ) {
+    return { user: auth.currentUser };
+  }
   const res = await signInWithGoogleProvider(basicGoogleAuthProvider);
   if (!res) return null;
   return { user: res.user };

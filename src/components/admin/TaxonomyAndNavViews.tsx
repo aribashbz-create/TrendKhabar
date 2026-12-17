@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Check, Edit3, Plus, Trash2 } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, Edit3, Plus, Trash2 } from 'lucide-react';
 import {
   auth,
   formatFirestoreAdminError,
@@ -620,12 +620,14 @@ export function SettingsPanel({
   mode,
   onRefreshBootstrap,
   hasGoogleAdmin = false,
+  connectedGoogleEmail = null,
   connectingGoogle = false,
   onConnectGoogle,
 }: {
   mode: 'website' | 'seo' | 'comments';
   onRefreshBootstrap: () => Promise<void>;
   hasGoogleAdmin?: boolean;
+  connectedGoogleEmail?: string | null;
   connectingGoogle?: boolean;
   onConnectGoogle?: () => Promise<void>;
 }) {
@@ -723,6 +725,34 @@ export function SettingsPanel({
         onSubmit={handleSave}
         className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5"
       >
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E5E5EA]">
+          <div className="text-sm text-[#6E6E73]">
+            {hasGoogleAdmin ? (
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D] bg-[#ECFDF5] border border-[#A7F3D0] rounded-lg px-3 py-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>
+                  Google Connected
+                  {connectedGoogleEmail ? ` (${connectedGoogleEmail})` : ''}
+                </span>
+              </span>
+            ) : (
+              <span>
+                Connect Google once to enable saving website &amp; SEO settings to Cloud Firestore.
+              </span>
+            )}
+          </div>
+          {!hasGoogleAdmin && (
+            <button
+              type="button"
+              disabled={connectingGoogle || localConnecting}
+              onClick={() => void handleConnectGoogleInline()}
+              className="min-h-[36px] px-3.5 rounded-lg text-sm font-medium bg-[#EFF6FF] text-[#0071E3] hover:bg-[#DBEAFE] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              {connectingGoogle || localConnecting ? 'Connecting...' : 'Connect Google'}
+            </button>
+          )}
+        </div>
+
         {error && (
           <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-[15px] font-medium text-[#DC2626] space-y-2.5">
             <div className="flex items-start gap-2.5">

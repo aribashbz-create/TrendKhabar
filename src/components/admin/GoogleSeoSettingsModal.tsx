@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Check, Globe, LineChart, Search, X } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, Globe, LineChart, Search, X } from 'lucide-react';
 import {
   extractGscVerificationContent,
   normalizeGa4MeasurementId,
 } from '../GoogleIntegrationsHead.tsx';
 import {
+  auth,
   formatFirestoreAdminError,
   googleFirebaseSignIn,
   isAuthorizedAdminUser,
@@ -39,6 +40,23 @@ export function GoogleSeoSettingsModal({
   const [needsGoogleAuth, setNeedsGoogleAuth] = useState(false);
   const [connectingGoogle, setConnectingGoogle] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [googleAdminEmail, setGoogleAdminEmail] = useState<string | null>(() =>
+    auth.currentUser && isAuthorizedAdminUser(auth.currentUser)
+      ? auth.currentUser.email || 'Connected'
+      : null,
+  );
+
+  useEffect(() => {
+    const unsub = auth.onAuthStateChanged((user) => {
+      if (user && isAuthorizedAdminUser(user)) {
+        setGoogleAdminEmail(user.email || 'Connected');
+        setNeedsGoogleAuth(false);
+      } else {
+        setGoogleAdminEmail(null);
+      }
+    });
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -185,6 +203,31 @@ export function GoogleSeoSettingsModal({
         </div>
 
         <form onSubmit={handleSave} className="p-6 space-y-5">
+          {googleAdminEmail ? (
+            <div className="flex items-center justify-between gap-3 bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-4 py-2.5 text-sm font-medium text-[#15803D]">
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Google Connected ({googleAdminEmail})</span>
+              </span>
+            </div>
+          ) : (
+            !error && (
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FFF7ED] border border-[#FED7AA] rounded-xl px-4 py-3 text-sm text-[#9A3412]">
+                <span>
+                  Connect an authorized Google account once to save SEO settings.
+                </span>
+                <button
+                  type="button"
+                  disabled={connectingGoogle}
+                  onClick={() => void handleConnectGoogleInline()}
+                  className="min-h-[34px] px-3 rounded-lg text-sm font-medium bg-white border border-[#FED7AA] text-[#9A3412] hover:bg-[#FFEDD5] cursor-pointer disabled:opacity-50"
+                >
+                  {connectingGoogle ? 'Connecting...' : 'Connect Google'}
+                </button>
+              </div>
+            )
+          )}
+
           {error && (
             <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm font-medium text-[#DC2626] space-y-2.5">
               <div className="flex items-start gap-2.5">

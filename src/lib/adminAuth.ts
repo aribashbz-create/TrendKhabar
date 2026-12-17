@@ -24,6 +24,86 @@ export interface UnifiedAdminSession {
   firebaseUser: User | null;
 }
 
+export const ADMIN_DASHBOARD_LOGGED_OUT_KEY = 'tk_admin_dashboard_logged_out';
+
+let inMemoryLoggedOutFlag = false;
+
+export function getAdminDashboardLoggedOutFlag(storage?: {
+  getItem: (key: string) => string | null;
+} | null): boolean {
+  try {
+    const store =
+      storage !== undefined
+        ? storage
+        : typeof window !== 'undefined'
+          ? window.localStorage
+          : null;
+    if (store) {
+      return store.getItem(ADMIN_DASHBOARD_LOGGED_OUT_KEY) === '1';
+    }
+  } catch {
+    // Fall back to in-memory flag if storage is unavailable
+  }
+  return inMemoryLoggedOutFlag;
+}
+
+export function setAdminDashboardLoggedOutFlag(
+  loggedOut: boolean,
+  storage?: {
+    setItem: (key: string, value: string) => void;
+    removeItem: (key: string) => void;
+  } | null,
+): void {
+  inMemoryLoggedOutFlag = loggedOut;
+  try {
+    const store =
+      storage !== undefined
+        ? storage
+        : typeof window !== 'undefined'
+          ? window.localStorage
+          : null;
+    if (!store) return;
+    if (loggedOut) {
+      store.setItem(ADMIN_DASHBOARD_LOGGED_OUT_KEY, '1');
+    } else {
+      store.removeItem(ADMIN_DASHBOARD_LOGGED_OUT_KEY);
+    }
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
+
+export function resolveAdminSessionState(input: {
+  hasAuthorizedGoogleAdmin: boolean;
+  hasFirebaseUser: boolean;
+  hasSecretAdmin: boolean;
+  dashboardLoggedOut: boolean;
+}): {
+  isAdminAuthenticated: boolean;
+  isUnauthorizedGoogleBlocked: boolean;
+} {
+  if (input.hasSecretAdmin) {
+    return {
+      isAdminAuthenticated: true,
+      isUnauthorizedGoogleBlocked: false,
+    };
+  }
+  if (input.hasAuthorizedGoogleAdmin && !input.dashboardLoggedOut) {
+    return {
+      isAdminAuthenticated: true,
+      isUnauthorizedGoogleBlocked: false,
+    };
+  }
+  const isUnauthorizedGoogleBlocked =
+    input.hasFirebaseUser &&
+    !input.hasAuthorizedGoogleAdmin &&
+    !input.dashboardLoggedOut;
+  return {
+    isAdminAuthenticated: false,
+    isUnauthorizedGoogleBlocked,
+  };
+}
+
 const AUTH_HEADERS = {
   'Content-Type': 'application/json',
   'X-Requested-With': 'XMLHttpRequest',

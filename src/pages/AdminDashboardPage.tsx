@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BarChart3,
   Check,
+  CheckCircle2,
   Edit3,
   ExternalLink,
   FilePlus,
@@ -35,8 +36,11 @@ import {
 import {
   fetchAdminAuthStatus,
   fetchSecretAuthSession,
+  getAdminDashboardLoggedOutFlag,
   loginWithSecretCredentials,
   logoutSecretSession,
+  resolveAdminSessionState,
+  setAdminDashboardLoggedOutFlag,
   setupPreviewAdminCredentials,
   type AdminAuthStatus,
   type SecretAuthUser,
@@ -157,10 +161,19 @@ export function AdminDashboardPage({
   const [articleSearch, setArticleSearch] = useState('');
   const [articlePage, setArticlePage] = useState(1);
 
+  const [dashboardLoggedOut, setDashboardLoggedOut] = useState(() =>
+    getAdminDashboardLoggedOutFlag(),
+  );
+
   const authReady = firebaseReady && secretReady;
   const hasGoogleAdmin = Boolean(firebaseUser && isAuthorizedAdminUser(firebaseUser));
   const hasSecretAdmin = Boolean(secretUser);
-  const isAdminAuthenticated = hasGoogleAdmin || hasSecretAdmin;
+  const { isAdminAuthenticated, isUnauthorizedGoogleBlocked } = resolveAdminSessionState({
+    hasAuthorizedGoogleAdmin: hasGoogleAdmin,
+    hasFirebaseUser: Boolean(firebaseUser),
+    hasSecretAdmin,
+    dashboardLoggedOut,
+  });
 
   const activeSession: UnifiedAdminSession | null =
     hasGoogleAdmin && firebaseUser
@@ -335,22 +348,45 @@ export function AdminDashboardPage({
     onRefreshBootstrap,
   ]);
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = async (options?: { forceSelectAccount?: boolean }) => {
     setSigningIn(true);
     setAuthError('');
     if (isAdminAuthenticated) setAdminError('');
     try {
-      const res = await googleFirebaseSignIn();
+      const res = await googleFirebaseSignIn(options);
       if (res?.user && !isAuthorizedAdminUser(res.user)) {
         const msg = `Signed in as ${res.user.email || 'this Google account'}. Only authorized publisher accounts (aribashbz@gmail.com or admin@trendkhabar.com) can write to Cloud Firestore.`;
         setAuthError(msg);
         if (isAdminAuthenticated) setAdminError(msg);
+      } else if (res?.user) {
+        setAdminDashboardLoggedOutFlag(false);
+        setDashboardLoggedOut(false);
       }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Google Sign-In failed or was cancelled.';
       setAuthError(msg);
       if (isAdminAuthenticated) setAdminError(msg);
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleDisconnectGoogle = async () => {
+    setSigningIn(true);
+    setAuthError('');
+    setAdminError('');
+    try {
+      await workspaceLogOut();
+      setFirebaseUser(null);
+      if (!hasSecretAdmin) {
+        setAdminDashboardLoggedOutFlag(true);
+        setDashboardLoggedOut(true);
+      }
+    } catch (err) {
+      setAdminError(
+        err instanceof Error ? err.message : 'Unable to disconnect Google account.',
+      );
     } finally {
       setSigningIn(false);
     }
@@ -370,6 +406,8 @@ export function AdminDashboardPage({
       const user = setupMode
         ? await setupPreviewAdminCredentials(cleanUser, password)
         : await loginWithSecretCredentials(cleanUser, password);
+      setAdminDashboardLoggedOutFlag(false);
+      setDashboardLoggedOut(false);
       setSecretAdminSessionActive(true);
       setSecretUser(user);
       setPassword('');
@@ -386,9 +424,10 @@ export function AdminDashboardPage({
   };
 
   const handleLogout = async () => {
+    setAdminDashboardLoggedOutFlag(true);
+    setDashboardLoggedOut(true);
     setSecretAdminSessionActive(false);
     setSecretUser(null);
-    setFirebaseUser(null);
     setProfile(null);
     setOverview(null);
     setArticles([]);
@@ -398,7 +437,13 @@ export function AdminDashboardPage({
     setAuthError('');
     setAdminError('');
     setAdminNotice('');
-    await Promise.allSettled([logoutSecretSession(), workspaceLogOut()]);
+    await logoutSecretSession();
+    // Preserve valid authorized Google Firebase Auth session across username/password logouts,
+    // only clearing Firebase Auth if the cached Google account is unauthorized.
+    if (firebaseUser && !isAuthorizedAdminUser(firebaseUser)) {
+      await workspaceLogOut().catch(() => undefined);
+      setFirebaseUser(null);
+    }
     const nextStatus = await fetchAdminAuthStatus().catch(() => authStatus);
     setAuthStatus(nextStatus);
   };
@@ -550,7 +595,7 @@ export function AdminDashboardPage({
     );
   }
 
-  if (!isAdminAuthenticated && !firebaseUser) {
+  if (!isAdminAuthenticated && !isUnauthorizedGoogleBlocked) {
     return (
       <div className="apple-admin-theme min-h-screen flex flex-col items-center justify-center px-4 py-10">
         <SeoHead
@@ -670,12 +715,36 @@ export function AdminDashboardPage({
             <div className="flex-1 border-t border-[#E5E5EA]" />
           </div>
 
-          <div className="flex flex-col items-center">
+          <div className="flex flex-col items-center gap-2.5">
             <GoogleSignInButton
-              label={signingIn ? 'Signing in...' : 'Continue with Google'}
+              label={
+                signingIn
+                  ? 'Signing in...'
+                  : hasGoogleAdmin
+                    ? 'Continue with Connected Google'
+                    : 'Continue with Google'
+              }
               disabled={signingIn || credentialSigningIn}
               onClick={() => void handleGoogleSignIn()}
             />
+            {hasGoogleAdmin && firebaseUser?.email && (
+              <div className="text-center space-y-1">
+                <p className="text-xs font-medium text-[#15803D] inline-flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Google Connected ({firebaseUser.email})</span>
+                </p>
+                <div>
+                  <button
+                    type="button"
+                    disabled={signingIn}
+                    onClick={() => void handleDisconnectGoogle()}
+                    className="text-xs text-[#6E6E73] hover:text-[#DC2626] underline cursor-pointer"
+                  >
+                    Disconnect or switch Google account
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="pt-4 text-center border-t border-[#E5E5EA]">
@@ -688,7 +757,7 @@ export function AdminDashboardPage({
     );
   }
 
-  if (!isAdminAuthenticated && firebaseUser && !isAuthorizedAdminUser(firebaseUser)) {
+  if (isUnauthorizedGoogleBlocked && firebaseUser) {
     return (
       <div className="apple-admin-theme min-h-screen flex items-center justify-center px-4 py-10">
         <div className="w-full max-w-[440px] bg-white border border-[#E5E5EA] rounded-2xl p-8 sm:p-10 shadow-[0_2px_12px_rgba(0,0,0,0.04)] space-y-5 text-center">
@@ -882,6 +951,25 @@ export function AdminDashboardPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            {hasGoogleAdmin ? (
+              <span
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl text-sm font-medium bg-[#ECFDF5] border border-[#A7F3D0] text-[#15803D]"
+                title={firebaseUser?.email || 'Authorized Google account connected'}
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>Google Connected</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={() => void handleGoogleSignIn()}
+                className="inline-flex items-center min-h-[42px] px-4 rounded-xl text-sm font-medium bg-[#EFF6FF] text-[#0071E3] hover:bg-[#DBEAFE] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {signingIn ? 'Connecting...' : 'Connect Google'}
+              </button>
+            )}
+
             <button
               type="button"
               disabled={loadingData}
@@ -907,7 +995,7 @@ export function AdminDashboardPage({
           {hasSecretAdmin && !hasGoogleAdmin && (
             <div className="flex flex-wrap items-center justify-between gap-4 bg-white border border-[#E5E5EA] rounded-2xl px-5 py-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
               <div className="text-[15px] text-[#1D1D1F]">
-                Signed in with Admin Credentials. Connect your Google publisher account to publish stories or pick images from Google Drive.
+                Signed in with Admin Credentials. Connect your Google publisher account once to persist Cloud Firestore publishing and SEO write access.
               </div>
               <button
                 type="button"
@@ -1677,6 +1765,7 @@ export function AdminDashboardPage({
               onRefreshBootstrap={onRefreshBootstrap}
               onEditArticle={openEditArticleEditor}
               hasGoogleAdmin={hasGoogleAdmin}
+              connectedGoogleEmail={firebaseUser?.email || null}
               connectingGoogle={signingIn}
               onConnectGoogle={handleGoogleSignIn}
             />
@@ -1689,6 +1778,7 @@ export function AdminDashboardPage({
                 mode="website"
                 onRefreshBootstrap={onRefreshBootstrap}
                 hasGoogleAdmin={hasGoogleAdmin}
+                connectedGoogleEmail={firebaseUser?.email || null}
                 connectingGoogle={signingIn}
                 onConnectGoogle={handleGoogleSignIn}
               />
@@ -1714,15 +1804,30 @@ export function AdminDashboardPage({
                       </h3>
                       <p className="text-sm text-[#6E6E73]">
                         Signed in via{' '}
-                        {activeSession?.provider === 'google'
-                          ? `Google (${activeSession.email})`
-                          : `Admin Username${activeSession?.username ? ` (@${activeSession.username})` : ''}` }
+                        {hasSecretAdmin
+                          ? `Admin Username${secretUser?.username ? ` (@${secretUser.username})` : ''}`
+                          : `Google (${activeSession?.email || ''})`}
                       </p>
+                      {hasGoogleAdmin && firebaseUser?.email && (
+                        <p className="text-xs font-medium text-[#15803D] mt-1 inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Google Connected ({firebaseUser.email})</span>
+                        </p>
+                      )}
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3">
-                    {hasSecretAdmin && !hasGoogleAdmin && (
+                    {hasGoogleAdmin ? (
+                      <button
+                        type="button"
+                        disabled={signingIn}
+                        onClick={() => void handleDisconnectGoogle()}
+                        className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-50"
+                      >
+                        Disconnect Google
+                      </button>
+                    ) : (
                       <button
                         type="button"
                         disabled={signingIn}
