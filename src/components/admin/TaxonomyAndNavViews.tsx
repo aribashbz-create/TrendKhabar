@@ -620,14 +620,12 @@ export function SettingsPanel({
   mode,
   onRefreshBootstrap,
   hasGoogleAdmin = false,
-  connectedGoogleEmail = null,
   connectingGoogle = false,
   onConnectGoogle,
 }: {
   mode: 'website' | 'seo' | 'comments';
   onRefreshBootstrap: () => Promise<void>;
   hasGoogleAdmin?: boolean;
-  connectedGoogleEmail?: string | null;
   connectingGoogle?: boolean;
   onConnectGoogle?: () => Promise<void>;
 }) {
@@ -730,10 +728,7 @@ export function SettingsPanel({
             {hasGoogleAdmin ? (
               <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D] bg-[#ECFDF5] border border-[#A7F3D0] rounded-lg px-3 py-1">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>
-                  Google Connected
-                  {connectedGoogleEmail ? ` (${connectedGoogleEmail})` : ''}
-                </span>
+                <span>Authorized Google account connected</span>
               </span>
             ) : (
               <span>
