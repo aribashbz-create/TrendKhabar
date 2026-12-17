@@ -25,6 +25,7 @@ import {
 } from '../../lib/firebase.ts';
 import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import {
+  DEFAULT_SITE_SETTINGS,
   getAdminSettings,
   getAnalyticsPageVisits,
   saveAdminSettings,
@@ -120,14 +121,15 @@ export function AnalyticsView({
 
       if (settingsResult.status === 'fulfilled') {
         const settings = settingsResult.value;
+        const resolvedGscUrl = settings.gscSiteUrl || DEFAULT_SITE_SETTINGS.gscSiteUrl || 'https://trendkhabar.com/';
         setSiteSettings(settings);
         setGa4Input(settings.ga4MeasurementId || '');
         setGscTagInput(settings.gscVerificationTag || '');
-        setGscUrlInput(settings.gscSiteUrl || '');
+        setGscUrlInput(resolvedGscUrl);
 
         setLoadingGsc(true);
         const gsc = await fetchSearchConsoleOverview(
-          settings.gscSiteUrl || '',
+          resolvedGscUrl,
           getWorkspaceAccessToken(),
         );
         setSearchConsole(gsc);
@@ -353,7 +355,7 @@ export function AnalyticsView({
     const parsedGa4 = normalizeGa4MeasurementId(trimmedGa4);
     const trimmedGscTag = gscTagInput.trim();
     const parsedGscToken = extractGscVerificationContent(trimmedGscTag);
-    const cleanUrl = gscUrlInput.trim();
+    const cleanUrl = gscUrlInput.trim() || 'https://trendkhabar.com/';
 
     if (trimmedGa4 && !parsedGa4) {
       setSeoError('GA4 Measurement ID should follow the format G-XXXXXXXXXX.');
@@ -361,11 +363,11 @@ export function AnalyticsView({
     }
     if (trimmedGscTag && !parsedGscToken) {
       setSeoError(
-        'Enter a valid Google Search Console verification tag or token.',
+        'Enter a valid Google Search Console verification tag or token, or leave it empty if verified via DNS.',
       );
       return;
     }
-    if (cleanUrl && !/^(https?:\/\/.+|sc-domain:.+)$/i.test(cleanUrl)) {
+    if (!/^(https?:\/\/.+|sc-domain:.+)$/i.test(cleanUrl)) {
       setSeoError('Site URL must start with https://, http://, or sc-domain:.');
       return;
     }
@@ -383,7 +385,7 @@ export function AnalyticsView({
       setSiteSettings(persisted);
       setGa4Input(persisted.ga4MeasurementId || '');
       setGscTagInput(persisted.gscVerificationTag || '');
-      setGscUrlInput(persisted.gscSiteUrl || '');
+      setGscUrlInput(persisted.gscSiteUrl || 'https://trendkhabar.com/');
       await invalidateSeoCache();
       await onRefreshBootstrap();
       setSeoSaved(true);
@@ -818,7 +820,7 @@ export function AnalyticsView({
               Google Analytics &amp; Search Console
             </h3>
             <p className="text-sm text-[#6E6E73] mt-1">
-              Add your GA4 ID and Google Search Console tag. Changes apply to all public pages right away.
+              Configure your GA4 Measurement ID and Search Console property URL. Changes apply to all public pages right away.
             </p>
           </div>
 
@@ -877,29 +879,11 @@ export function AnalyticsView({
 
           <div>
             <label
-              htmlFor="analytics-gsc-tag"
-              className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
-            >
-              <Search className="w-4 h-4 text-[#0071E3]" />
-              <span>Search Console Verification Meta Tag</span>
-            </label>
-            <input
-              id="analytics-gsc-tag"
-              type="text"
-              value={gscTagInput}
-              onChange={(e) => setGscTagInput(e.target.value)}
-              placeholder='<meta name="google-site-verification" content="your-token" />'
-              className={inputClass}
-            />
-          </div>
-
-          <div>
-            <label
               htmlFor="analytics-gsc-url"
               className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
             >
               <Globe className="w-4 h-4 text-[#0071E3]" />
-              <span>Search Console Property URL (Optional)</span>
+              <span>Search Console Property URL</span>
             </label>
             <input
               id="analytics-gsc-url"
@@ -907,6 +891,27 @@ export function AnalyticsView({
               value={gscUrlInput}
               onChange={(e) => setGscUrlInput(e.target.value)}
               placeholder="https://trendkhabar.com/"
+              className={inputClass}
+            />
+            <p className="text-[13px] text-[#6E6E73] mt-1">
+              Domain ownership verified via DNS provider.
+            </p>
+          </div>
+
+          <div>
+            <label
+              htmlFor="analytics-gsc-tag"
+              className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
+            >
+              <Search className="w-4 h-4 text-[#0071E3]" />
+              <span>Search Console Verification Meta Tag (Optional)</span>
+            </label>
+            <input
+              id="analytics-gsc-tag"
+              type="text"
+              value={gscTagInput}
+              onChange={(e) => setGscTagInput(e.target.value)}
+              placeholder="Optional — not required for DNS-verified properties"
               className={inputClass}
             />
           </div>

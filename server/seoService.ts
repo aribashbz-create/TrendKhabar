@@ -68,7 +68,7 @@ const DEFAULT_SETTINGS: FirestoreSiteSettings = {
   }),
   ga4MeasurementId: '',
   gscVerificationTag: '',
-  gscSiteUrl: '',
+  gscSiteUrl: 'https://trendkhabar.com/',
 };
 
 let cachedFirebaseConfig: {
@@ -354,7 +354,7 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
         socialLinksJson: readStr(f, 'socialLinksJson', DEFAULT_SETTINGS.socialLinksJson),
         ga4MeasurementId: readStr(f, 'ga4MeasurementId', ''),
         gscVerificationTag: readStr(f, 'gscVerificationTag', ''),
-        gscSiteUrl: readStr(f, 'gscSiteUrl', ''),
+        gscSiteUrl: readStr(f, 'gscSiteUrl', '') || DEFAULT_SETTINGS.gscSiteUrl,
       };
     }
   }

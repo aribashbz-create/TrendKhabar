@@ -52,7 +52,7 @@ export function GoogleSeoSettingsModal({
         setSettings(s);
         setGa4Id(s.ga4MeasurementId || '');
         setGscTag(s.gscVerificationTag || '');
-        setGscSiteUrl(s.gscSiteUrl || '');
+        setGscSiteUrl(s.gscSiteUrl || 'https://trendkhabar.com/');
       })
       .catch((err) => {
         setError(formatFirestoreAdminError(err).message);
@@ -111,16 +111,13 @@ export function GoogleSeoSettingsModal({
 
     if (trimmedGscTag && !parsedGscToken) {
       setError(
-        'Enter a valid Google Search Console meta tag (<meta name="google-site-verification" content="..." />) or verification token.',
+        'Enter a valid Google Search Console meta tag or verification token, or leave it empty if verified via DNS.',
       );
       return;
     }
 
-    const cleanSiteUrl = gscSiteUrl.trim();
-    if (
-      cleanSiteUrl &&
-      !/^(https?:\/\/.+|sc-domain:.+)$/i.test(cleanSiteUrl)
-    ) {
+    const cleanSiteUrl = gscSiteUrl.trim() || 'https://trendkhabar.com/';
+    if (!/^(https?:\/\/.+|sc-domain:.+)$/i.test(cleanSiteUrl)) {
       setError(
         'Search Console Site URL must start with https://, http://, or sc-domain:.',
       );
@@ -174,7 +171,7 @@ export function GoogleSeoSettingsModal({
               Google Analytics &amp; Search Console
             </h3>
             <p className="text-sm text-[#6E6E73] mt-0.5">
-              Connect your Google tracking ID and Search Console verification tag.
+              Configure your Google Analytics ID and Search Console property URL.
             </p>
           </div>
           <button
@@ -236,34 +233,11 @@ export function GoogleSeoSettingsModal({
 
               <div>
                 <label
-                  htmlFor="gsc-verification-tag-input"
-                  className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
-                >
-                  <Search className="w-4 h-4 text-[#0071E3]" />
-                  <span>Search Console Verification Tag</span>
-                </label>
-                <input
-                  id="gsc-verification-tag-input"
-                  type="text"
-                  value={gscTag}
-                  onChange={(e) => setGscTag(e.target.value)}
-                  placeholder='<meta name="google-site-verification" content="your-token" />'
-                  className={inputClass}
-                />
-                <p className="text-[13px] text-[#6E6E73] mt-1">
-                  {parsedGscToken
-                    ? `Token ready: ${parsedGscToken}`
-                    : 'Paste the full HTML verification tag or just the verification code.'}
-                </p>
-              </div>
-
-              <div>
-                <label
                   htmlFor="gsc-site-url-input"
                   className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
                 >
                   <Globe className="w-4 h-4 text-[#0071E3]" />
-                  <span>Search Console Property URL (Optional)</span>
+                  <span>Search Console Property URL</span>
                 </label>
                 <input
                   id="gsc-site-url-input"
@@ -273,6 +247,32 @@ export function GoogleSeoSettingsModal({
                   placeholder="https://trendkhabar.com/"
                   className={inputClass}
                 />
+                <p className="text-[13px] text-[#6E6E73] mt-1">
+                  Domain ownership verified via DNS provider.
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="gsc-verification-tag-input"
+                  className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
+                >
+                  <Search className="w-4 h-4 text-[#0071E3]" />
+                  <span>Search Console Verification Meta Tag (Optional)</span>
+                </label>
+                <input
+                  id="gsc-verification-tag-input"
+                  type="text"
+                  value={gscTag}
+                  onChange={(e) => setGscTag(e.target.value)}
+                  placeholder="Optional — not required for DNS-verified properties"
+                  className={inputClass}
+                />
+                {parsedGscToken && (
+                  <p className="text-[13px] text-[#6E6E73] mt-1">
+                    Token active: {parsedGscToken}
+                  </p>
+                )}
               </div>
             </>
           )}

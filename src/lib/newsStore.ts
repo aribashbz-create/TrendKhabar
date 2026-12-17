@@ -145,7 +145,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   }),
   ga4MeasurementId: '',
   gscVerificationTag: '',
-  gscSiteUrl: '',
+  gscSiteUrl: 'https://trendkhabar.com/',
 };
 
 export const DEFAULT_CATEGORIES_SEED: {
@@ -433,7 +433,7 @@ export async function getPublicBootstrap(options?: {
         contactEmail: sanitizePublicEmail(raw.contactEmail),
         ga4MeasurementId: raw.ga4MeasurementId || '',
         gscVerificationTag: raw.gscVerificationTag || '',
-        gscSiteUrl: raw.gscSiteUrl || '',
+        gscSiteUrl: raw.gscSiteUrl || DEFAULT_SITE_SETTINGS.gscSiteUrl,
       };
     }
   } catch (error) {
@@ -971,7 +971,7 @@ export async function seedInitialNewsroomIfNeeded(user: User, forcePostsOnly = f
       socialLinksJson: DEFAULT_SITE_SETTINGS.socialLinksJson,
       ga4MeasurementId: '',
       gscVerificationTag: '',
-      gscSiteUrl: '',
+      gscSiteUrl: DEFAULT_SITE_SETTINGS.gscSiteUrl,
       updatedAt: serverTimestamp(),
     });
   }
@@ -1769,7 +1769,7 @@ export async function getAdminSettings(options?: {
         contactEmail: sanitizePublicEmail(data.contactEmail),
         ga4MeasurementId: data.ga4MeasurementId || '',
         gscVerificationTag: data.gscVerificationTag || '',
-        gscSiteUrl: data.gscSiteUrl || '',
+        gscSiteUrl: data.gscSiteUrl || DEFAULT_SITE_SETTINGS.gscSiteUrl,
       };
     }
     return DEFAULT_SITE_SETTINGS;
@@ -1806,9 +1806,11 @@ export async function saveAdminSettings(settings: SiteSettings): Promise<void> {
       gscVerificationTag: (settings.gscVerificationTag || '')
         .trim()
         .slice(0, BLUEPRINT_LIMITS.gscTagMaxLength),
-      gscSiteUrl: (settings.gscSiteUrl || '')
-        .trim()
-        .slice(0, BLUEPRINT_LIMITS.gscSiteUrlMaxLength),
+      gscSiteUrl:
+        (settings.gscSiteUrl || '')
+          .trim()
+          .slice(0, BLUEPRINT_LIMITS.gscSiteUrlMaxLength) ||
+        DEFAULT_SITE_SETTINGS.gscSiteUrl,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

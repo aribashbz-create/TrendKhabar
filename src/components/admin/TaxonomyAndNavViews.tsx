@@ -816,7 +816,24 @@ export function SettingsPanel({
             </div>
             <div>
               <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
-                Search Console Verification Meta Tag
+                Search Console Property URL
+              </label>
+              <input
+                type="text"
+                value={settings.gscSiteUrl || 'https://trendkhabar.com/'}
+                onChange={(e) =>
+                  setSettings({ ...settings, gscSiteUrl: e.target.value })
+                }
+                placeholder="https://trendkhabar.com/"
+                className={`${inputClass} font-tabular`}
+              />
+              <p className="text-[13px] text-[#6E6E73] mt-1">
+                Domain ownership verified via DNS provider.
+              </p>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Search Console Verification Meta Tag (Optional)
               </label>
               <input
                 type="text"
@@ -824,7 +841,7 @@ export function SettingsPanel({
                 onChange={(e) =>
                   setSettings({ ...settings, gscVerificationTag: e.target.value })
                 }
-                placeholder='<meta name="google-site-verification" content="your-token" />'
+                placeholder="Optional — not required for DNS-verified properties"
                 className={`${inputClass} font-tabular`}
               />
             </div>
