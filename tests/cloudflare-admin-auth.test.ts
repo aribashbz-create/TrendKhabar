@@ -73,10 +73,14 @@ test('Cloudflare login signs a bounded Firebase admin token and a verifiable ses
   verifier.end();
   assert.equal(verifier.verify(publicKey, Buffer.from(signature || '', 'base64url')), true);
   const claims = JSON.parse(Buffer.from(payload || '', 'base64url').toString('utf8')) as Record<string, unknown>;
-  assert.equal(claims.cloudflare_admin, true);
-  assert.equal(claims.email, 'admin@trendkhabar.com');
-  assert.equal(claims.email_verified, true);
-  assert.equal(typeof claims.cloudflare_admin_exp, 'number');
+  assert.equal(claims.uid, `cloudflare-admin-${firebaseConfig.projectId}`);
+  assert.equal(claims.email, undefined);
+  assert.equal(claims.email_verified, undefined);
+  assert.ok(claims.claims && typeof claims.claims === 'object');
+  const customClaims = claims.claims as Record<string, unknown>;
+  assert.equal(customClaims.cloudflare_admin, true);
+  assert.equal(typeof customClaims.cloudflare_admin_exp, 'number');
+  assert.equal(customClaims.cloudflare_admin_username, username);
 
   const cookie = response.headers.get('Set-Cookie') || '';
   assert.match(cookie, /HttpOnly/);
