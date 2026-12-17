@@ -188,7 +188,7 @@ export function StaticPage({
     'privacy-policy': {
       title: 'Privacy Policy',
       subtitle:
-        'How we collect, limit, and protect reader data across our digital publication.',
+        'How Trend Khabar handles reader information, cookies, analytics, and advertising technologies.',
       sections: [
         {
           heading: 'Data Minimization',
@@ -197,6 +197,26 @@ export function StaticPage({
         {
           heading: 'Aggregate Readership Metrics',
           body: 'Article view counts are recorded solely in aggregate to measure readership interest and power our Most Read and Trending rankings without building invasive personal profiles.',
+        },
+        {
+          heading: 'Cookies and Advertising',
+          body: 'Trend Khabar may use cookies and similar technologies for essential site operations, security, usage measurement, and advertising. When Google AdSense is enabled, Google and its advertising partners may use cookies or similar technologies to deliver ads, limit ad frequency, measure performance, and detect invalid activity. The use of these technologies depends on the services enabled and your consent choices where required by law.',
+        },
+        {
+          heading: 'Personalized Ads and Your Choices',
+          body: 'Depending on your location, applicable law, and consent choices, ads may be personalized or non-personalized. Personalized ads may use information about visits to this site or other sites. You can review or change Google ad personalization settings at https://adssettings.google.com/. Browser cookie controls and available industry opt-out tools may also help manage advertising choices; they do not replace consent where the law requires it.',
+        },
+        {
+          heading: 'Consent for EEA, UK, and Switzerland',
+          body: 'Before serving personalized Google ads to visitors in the European Economic Area, the United Kingdom, or Switzerland, Trend Khabar will use a Consent Management Platform (CMP) certified by Google and integrated with the IAB Transparency and Consent Framework (TCF), as required by Google policy. We will apply other consent requirements relevant to the visitor’s location and ad type. Where a consent interface is provided, visitors can review or withdraw their choices there. Ad serving depends on Google approval and activation; describing advertising here does not mean ads are currently being displayed.',
+        },
+        {
+          heading: 'Third-Party Services',
+          body: 'Google services used for advertising are subject to Google’s privacy information at https://policies.google.com/technologies/ads and https://policies.google.com/privacy. Third-party providers process information under their own privacy policies, which Trend Khabar does not control.',
+        },
+        {
+          heading: 'Privacy Requests',
+          body: 'For questions or requests concerning information submitted through the website, contact us at Admin@trendkhabar.com.',
         },
       ],
     },
