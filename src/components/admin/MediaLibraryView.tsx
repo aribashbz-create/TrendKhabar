@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Check, FolderOpen, Link as LinkIcon, Search, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, FolderOpen, Link as LinkIcon, Search, Trash2, Upload } from 'lucide-react';
 import {
   auth,
   clearWorkspaceAccessToken,
@@ -18,6 +18,11 @@ import {
   getAdminMedia,
   normalizeAssetUrl,
 } from '../../lib/newsStore.ts';
+import {
+  deleteUploadedAdminImage,
+  getAdminImageUploadErrorMessage,
+  uploadAdminImageFile,
+} from '../../lib/mediaStorage.ts';
 import type { MediaItem } from '../../types/news.ts';
 import { GoogleSignInButton } from '../GoogleSignInButton.tsx';
 
@@ -41,6 +46,8 @@ export function MediaLibraryView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [needsDriveAuth, setNeedsDriveAuth] = useState(false);
   const [pendingPublicShare, setPendingPublicShare] = useState<PickedDriveImage | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const localFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [authBlocked, setAuthBlocked] = useState(false);
 
@@ -74,7 +81,7 @@ export function MediaLibraryView({
   const launchDrivePicker = async (tokenOverride?: string) => {
     const user = auth.currentUser;
     const token = tokenOverride || getWorkspaceAccessToken();
-    if (!user || !token) {
+    if (!user || !isAuthorizedAdminUser(user) || !token) {
       setNeedsDriveAuth(true);
       return;
     }
@@ -83,18 +90,7 @@ export function MediaLibraryView({
     setError('');
     try {
       const picked = await openGoogleDriveImagePicker(token);
-      if (!picked) return;
-
-      await addAdminMediaAsset(user, {
-        filename: picked.name,
-        mimeType: picked.mimeType,
-        url: picked.url,
-        driveFileId: picked.fileId,
-        altText: altText.trim() || picked.name.replace(/\.[^.]+$/, ''),
-      });
-      setAltText('');
-      await loadMedia();
-      setPendingPublicShare(picked);
+      if (picked) setPendingPublicShare(picked);
     } catch (err) {
       if (err instanceof Error && err.message.includes('UNAUTHORIZED')) {
         clearWorkspaceAccessToken();
@@ -126,16 +122,32 @@ export function MediaLibraryView({
   const handleConfirmPublicShare = async () => {
     if (!pendingPublicShare) return;
     const token = getWorkspaceAccessToken();
+    const user = auth.currentUser;
     if (!token) {
-      setPendingPublicShare(null);
       setNeedsDriveAuth(true);
       return;
     }
+    if (!user || !isAuthorizedAdminUser(user)) {
+      setNeedsDriveAuth(true);
+      return;
+    }
+
     setBusy(true);
     setError('');
     try {
       await makeDriveFilePublicReader(token, pendingPublicShare.fileId);
+      const alt = altText.trim() || pendingPublicShare.name.replace(/\.[^.]+$/, '');
+      await addAdminMediaAsset(user, {
+        filename: pendingPublicShare.name,
+        mimeType: pendingPublicShare.mimeType,
+        url: pendingPublicShare.url,
+        driveFileId: pendingPublicShare.fileId,
+        altText: alt,
+      });
       setPendingPublicShare(null);
+      setAltText('');
+      if (pickerMode && onSelect) onSelect(pendingPublicShare.url, alt);
+      else await loadMedia();
     } catch (err) {
       if (err instanceof Error && err.message === 'UNAUTHORIZED_DRIVE') {
         clearWorkspaceAccessToken();
@@ -146,7 +158,6 @@ export function MediaLibraryView({
           ? err.message
           : 'Could not update Google Drive file sharing permissions.',
       );
-      setPendingPublicShare(null);
     } finally {
       setBusy(false);
     }
@@ -169,9 +180,11 @@ export function MediaLibraryView({
         altText: altText.trim() || 'News photo',
         filename: externalUrl.split('/').pop()?.split('?')[0] || 'image.jpg',
       });
+      const savedAlt = altText.trim() || 'News photo';
       setExternalUrl('');
       setAltText('');
-      await loadMedia();
+      if (pickerMode && onSelect) onSelect(externalUrl.trim(), savedAlt);
+      else await loadMedia();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save image URL.');
     } finally {
@@ -179,12 +192,58 @@ export function MediaLibraryView({
     }
   };
 
+  const handleLocalFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    const user = auth.currentUser;
+    if (!user || !isAuthorizedAdminUser(user)) {
+      setNeedsDriveAuth(true);
+      setError('Connect an authorized Google publisher account before uploading an image.');
+      input.value = '';
+      return;
+    }
+
+    setBusy(true);
+    setError('');
+    setUploadProgress(0);
+    let uploadedUrl = '';
+    try {
+      uploadedUrl = await uploadAdminImageFile(user, file, setUploadProgress);
+      const alt = altText.trim() || file.name.replace(/\.[^.]+$/, '');
+      await addAdminMediaAsset(user, {
+        filename: file.name,
+        mimeType: file.type,
+        url: uploadedUrl,
+        altText: alt,
+      });
+      setAltText('');
+      if (pickerMode && onSelect) onSelect(uploadedUrl, alt);
+      else await loadMedia();
+    } catch (err) {
+      if (uploadedUrl) {
+        await deleteUploadedAdminImage(uploadedUrl).catch(() => undefined);
+      }
+      setError(getAdminImageUploadErrorMessage(err));
+    } finally {
+      setBusy(false);
+      setUploadProgress(null);
+      input.value = '';
+    }
+  };
+
   const handleDelete = async (id: string) => {
     setError('');
+    const item = items.find((mediaItem) => mediaItem.id === id);
     try {
       await deleteAdminMediaAsset(id);
+      if (item) {
+        await deleteUploadedAdminImage(item.url).catch(() => {
+          setError('Media entry was removed, but its Storage file could not be deleted.');
+        });
+      }
       setConfirmDeleteId(null);
-      setItems((prev) => prev.filter((item) => item.id !== id));
+      setItems((prev) => prev.filter((mediaItem) => mediaItem.id !== id));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete image.');
     }
@@ -216,15 +275,31 @@ export function MediaLibraryView({
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={localFileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              className="hidden"
+              onChange={(event) => void handleLocalFileUpload(event)}
+            />
             <button
               type="button"
               disabled={busy}
               onClick={() => void launchDrivePicker()}
-              className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-2 min-h-[42px] px-3.5 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
             >
               <FolderOpen className="w-4 h-4" />
-              <span>{busy ? 'Opening...' : 'Pick from Google Drive'}</span>
+              <span>Google Drive</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => localFileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 min-h-[42px] px-3.5 rounded-xl text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-50"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Upload from device</span>
             </button>
           </div>
         </div>
@@ -242,26 +317,39 @@ export function MediaLibraryView({
           </div>
         )}
 
+        {uploadProgress !== null && (
+          <div className="space-y-1">
+            <div className="flex justify-between text-xs text-[#6E6E73]">
+              <span>Uploading image…</span>
+              <span>{uploadProgress}%</span>
+            </div>
+            <div className="h-1.5 rounded-full bg-[#E5E5EA] overflow-hidden">
+              <div className="h-full bg-[#0071E3] transition-[width]" style={{ width: `${uploadProgress}%` }} />
+            </div>
+          </div>
+        )}
+
         {pendingPublicShare && (
           <div className="bg-[#EFF6FF] border border-[#BFDBFE] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-sm text-[#1D1D1F]">
-              Selected <strong>{pendingPublicShare.name}</strong>. Make it visible to website readers?
+              <strong>{pendingPublicShare.name}</strong> must be public so website readers can view it.
             </p>
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleConfirmPublicShare()}
-                className="min-h-[38px] px-4 rounded-lg text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer"
+                className="min-h-[38px] px-4 rounded-lg text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
               >
-                Make Public
+                Make Public &amp; Use
               </button>
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => setPendingPublicShare(null)}
-                className="min-h-[38px] px-4 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] cursor-pointer"
+                className="min-h-[38px] px-4 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] cursor-pointer disabled:opacity-50"
               >
-                Skip
+                Cancel
               </button>
             </div>
           </div>
@@ -321,7 +409,7 @@ export function MediaLibraryView({
       ) : filteredItems.length === 0 ? (
         <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center text-[15px] text-[#6E6E73]">
           {items.length === 0
-            ? 'No saved photos yet. Pick an image from Google Drive or paste an image URL above.'
+            ? 'No saved photos yet. Upload from your device, pick from Google Drive, or add an image URL above.'
             : 'No photos match your search.'}
         </div>
       ) : (
