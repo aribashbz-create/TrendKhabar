@@ -119,7 +119,7 @@ export function describeAdminAuthRequirement(user: User | null): {
       code: 'auth-required',
       signedInEmail: null,
       message:
-        'You are signed in with Admin Username & Password only. To save settings to Cloud Firestore on the Starter Tier, click "Connect Google" and sign in with an authorized admin email (aribashbz@gmail.com or admin@trendkhabar.com).',
+        'You are signed in with Admin Username & Password only. Connect an authorized admin Google account to save changes to Cloud Firestore.',
     };
   }
   const email = (user.email || '').trim();
@@ -128,14 +128,14 @@ export function describeAdminAuthRequirement(user: User | null): {
     return {
       code: 'email-unverified',
       signedInEmail: email || null,
-      message: `Your Google account (${email || 'unknown'}) does not have a verified email address. Cloud Firestore requires a verified authorized admin email (aribashbz@gmail.com or admin@trendkhabar.com).`,
+      message: 'This Google account does not have a verified email address. Use a verified authorized admin Google account.',
     };
   }
   if (!(AUTHORIZED_ADMIN_EMAILS as readonly string[]).includes(normalized)) {
     return {
       code: 'unauthorized-account',
       signedInEmail: email || null,
-      message: `Signed into Google as ${email || 'an unauthorized account'}, which is not permitted by Firestore Security Rules. Switch to aribashbz@gmail.com or admin@trendkhabar.com.`,
+      message: 'This Google account is not authorized to access the Admin Panel.',
     };
   }
   return null;
@@ -163,12 +163,12 @@ export function formatFirestoreAdminError(error: unknown): {
           return {
             needsGoogleAuth: true,
             message:
-              'Cloud Firestore rejected this write (no Firebase Google session). Connect an authorized admin Google account (aribashbz@gmail.com or admin@trendkhabar.com) and try again.',
+              'Cloud Firestore rejected this write because no authorized Google admin session is connected. Connect an authorized admin account and try again.',
           };
         }
         return {
           needsGoogleAuth: true,
-          message: `Cloud Firestore rejected this write for ${email}${parsed.authInfo?.emailVerified === false ? ' (email not verified)' : ''}. Ensure you are signed in with aribashbz@gmail.com or admin@trendkhabar.com.`,
+          message: 'Cloud Firestore rejected this write for the connected Google account. Ensure you are signed in with an authorized admin account.',
         };
       }
       return {
