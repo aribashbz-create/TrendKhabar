@@ -4,9 +4,9 @@ interface AdSlotProps {
 }
 
 /**
- * AdSense is intentionally not activated until the publisher supplies a verified
- * publisher ID and per-placement slot IDs. Never display a fake ad or a placeholder
- * that could be mistaken for an active ad unit.
+ * Auto Ads are loaded globally from the site document using the configured publisher ID.
+ * Individual manual placements remain hidden until their own AdSense slot IDs are supplied.
+ * Never display a fake ad or a placeholder that could be mistaken for an active ad unit.
  */
 export function AdSlot({ variant, className = '' }: AdSlotProps) {
   const dimensions =
