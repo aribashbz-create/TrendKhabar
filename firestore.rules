@@ -20,20 +20,32 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isAdmin() {
+    function isCloudflareAdmin() {
       return isSignedIn()
-        && (!('cloudflare_admin' in request.auth.token)
-          || (request.auth.token.cloudflare_admin == true
-            && request.auth.token.cloudflare_admin_exp is int
-            && request.time.toMillis() < request.auth.token.cloudflare_admin_exp * 1000))
+        && 'cloudflare_admin' in request.auth.token
+        && request.auth.token.cloudflare_admin == true
+        && 'cloudflare_admin_exp' in request.auth.token
+        && request.auth.token.cloudflare_admin_exp is int
+        && request.time.toMillis() < request.auth.token.cloudflare_admin_exp * 1000;
+    }
+
+    function isGoogleOrDocumentAdmin() {
+      return (
+        isVerifiedUser()
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
         && (
-          (isVerifiedUser()
-            && 'email' in request.auth.token
-            && request.auth.token.email is string
-            && (request.auth.token.email.lower() == 'aribashbz@gmail.com'
-              || request.auth.token.email.lower() == 'admin@trendkhabar.com'))
-          || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-        );
+          request.auth.token.email.lower() == 'aribashbz@gmail.com'
+          || request.auth.token.email.lower() == 'admin@trendkhabar.com'
+        )
+      ) || (
+        isSignedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isAdmin() {
+      return isCloudflareAdmin() || isGoogleOrDocumentAdmin();
     }
 
     function isValidId(id) {
