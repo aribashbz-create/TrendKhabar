@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 const GA4_ID_REGEX = /^G-[A-Z0-9]{4,20}$/i;
 const TOKEN_REGEX = /^[A-Za-z0-9_-]{6,160}$/;
@@ -38,6 +38,7 @@ export function GoogleIntegrationsHead({
 }) {
   const cleanGa4Id = normalizeGa4MeasurementId(ga4MeasurementId);
   const cleanGscToken = extractGscVerificationContent(gscVerificationTag);
+  const lastTrackedPageViewRef = useRef<string>('');
 
   useEffect(() => {
     const selector = 'meta[name="google-site-verification"]';
@@ -81,15 +82,18 @@ export function GoogleIntegrationsHead({
     if (!existingInit || existingInit.getAttribute('data-ga4-id') !== cleanGa4Id) {
       existingInit?.remove();
       window.dataLayer = window.dataLayer || [];
-      window.gtag = function gtag(...args: unknown[]) {
-        window.dataLayer?.push(args);
-      };
+      if (typeof window.gtag !== 'function') {
+        window.gtag = function gtag() {
+          // eslint-disable-next-line prefer-rest-params
+          window.dataLayer?.push(arguments);
+        };
+      }
       const initScript = document.createElement('script');
       initScript.id = initId;
       initScript.setAttribute('data-ga4-id', cleanGa4Id);
       initScript.textContent = [
         'window.dataLayer = window.dataLayer || [];',
-        'function gtag(){dataLayer.push(arguments);}',
+        'window.gtag = window.gtag || function gtag(){dataLayer.push(arguments);};',
         `gtag('js', new Date());`,
         `gtag('config', ${JSON.stringify(cleanGa4Id)}, { send_page_view: false });`,
       ].join('\n');
@@ -99,6 +103,9 @@ export function GoogleIntegrationsHead({
 
   useEffect(() => {
     if (!cleanGa4Id || typeof window.gtag !== 'function') return;
+    const pageKey = `${cleanGa4Id}|${pathname}`;
+    if (lastTrackedPageViewRef.current === pageKey) return;
+    lastTrackedPageViewRef.current = pageKey;
     window.gtag('event', 'page_view', {
       page_path: pathname,
       page_location: window.location.href,
