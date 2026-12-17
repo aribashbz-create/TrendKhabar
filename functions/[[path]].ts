@@ -24,8 +24,6 @@ const securityHeaders = {
   'Strict-Transport-Security': 'max-age=31536000',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'X-Frame-Options': 'DENY',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
 };
 
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
@@ -193,27 +191,11 @@ async function handleApi(context: PagesContext): Promise<Response> {
     if (!configured) {
       return json({ error: 'Admin login is not configured. Set ADMIN_USERNAME, ADMIN_PASSWORD, and SESSION_SECRET in Cloudflare Pages settings.' }, 503);
     }
-    const contentLength = Number(request.headers.get('Content-Length') || 0);
-    if (Number.isFinite(contentLength) && contentLength > 4096) {
-      return json({ error: 'Login request is too large.' }, 413);
-    }
-    const rawBody = await request.text();
-    if (new TextEncoder().encode(rawBody).byteLength > 4096) {
-      return json({ error: 'Login request is too large.' }, 413);
-    }
-    let body: { username?: unknown; password?: unknown };
-    try {
-      body = JSON.parse(rawBody) as { username?: unknown; password?: unknown };
-    } catch {
-      return json({ error: 'Invalid login request.' }, 400);
-    }
+    const body = await request.json().catch(() => ({})) as { username?: unknown; password?: unknown };
     const username = typeof body.username === 'string' ? body.username.trim() : '';
     const password = typeof body.password === 'string' ? body.password : '';
     if (!username || !password) {
       return json({ error: 'Please enter both username and password.' }, 400);
-    }
-    if (username.length > 120 || password.length > 200) {
-      return json({ error: 'Username or password is too long.' }, 400);
     }
     const [userOk, passOk] = await Promise.all([
       constantTimeEqual(username, configured.adminUsername),
