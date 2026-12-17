@@ -1,3 +1,13 @@
+User-agent: Googlebot
+Allow: /
+Disallow: /admin
+Disallow: /api/
+
+User-agent: Googlebot-News
+Allow: /
+Disallow: /admin
+Disallow: /api/
+
 User-agent: GPTBot
 Allow: /
 Disallow: /admin
@@ -22,3 +32,6 @@ User-agent: *
 Allow: /
 Disallow: /admin
 Disallow: /api/
+
+Sitemap: https://www.trendkhabar.com/sitemap.xml
+Sitemap: https://www.trendkhabar.com/news-sitemap.xml
