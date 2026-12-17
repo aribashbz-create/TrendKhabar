@@ -182,7 +182,7 @@ export function AdminDashboardPage({
           return {
             uid: g.uid,
             displayName: g.displayName,
-            email: g.email || PUBLIC_EDITORIAL_EMAIL,
+            email: PUBLIC_EDITORIAL_EMAIL,
             photoURL: g.photoURL,
             provider: 'google',
             firebaseUser,
@@ -207,7 +207,13 @@ export function AdminDashboardPage({
   useEffect(() => {
     const unsub = initWorkspaceAuth(
       (user) => {
-        setFirebaseUser(user);
+        if (isAuthorizedAdminUser(user)) {
+          setFirebaseUser(user);
+        } else {
+          setFirebaseUser(null);
+          setAuthError('This Google account is not authorized to access the Admin Panel.');
+          void workspaceLogOut().catch(() => undefined);
+        }
         setFirebaseReady(true);
       },
       () => {
@@ -355,9 +361,11 @@ export function AdminDashboardPage({
     try {
       const res = await googleFirebaseSignIn(options);
       if (res?.user && !isAuthorizedAdminUser(res.user)) {
-        const msg = `Signed in as ${res.user.email || 'this Google account'}. Only authorized publisher accounts (aribashbz@gmail.com or admin@trendkhabar.com) can write to Cloud Firestore.`;
+        const msg = 'This Google account is not authorized to access the Admin Panel.';
         setAuthError(msg);
         if (isAdminAuthenticated) setAdminError(msg);
+        await workspaceLogOut().catch(() => undefined);
+        setFirebaseUser(null);
       } else if (res?.user) {
         setAdminDashboardLoggedOutFlag(false);
         setDashboardLoggedOut(false);
@@ -727,11 +735,11 @@ export function AdminDashboardPage({
               disabled={signingIn || credentialSigningIn}
               onClick={() => void handleGoogleSignIn()}
             />
-            {hasGoogleAdmin && firebaseUser?.email && (
+            {hasGoogleAdmin && (
               <div className="text-center space-y-1">
                 <p className="text-xs font-medium text-[#15803D] inline-flex items-center gap-1">
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Google Connected ({firebaseUser.email})</span>
+                  <span>Authorized Google account connected</span>
                 </p>
                 <div>
                   <button
@@ -771,11 +779,7 @@ export function AdminDashboardPage({
             Access Restricted
           </h1>
           <p className="text-[15px] text-[#6E6E73] leading-relaxed">
-            Signed in as{' '}
-            <span className="font-medium text-[#1D1D1F]">
-              {firebaseUser.email || 'this account'}
-            </span>
-            . Only the authorized publisher account can access this admin area.
+            This Google account is not authorized to access the Admin Panel.
           </p>
           <div className="flex items-center justify-center gap-3 pt-2">
             <button
@@ -916,7 +920,7 @@ export function AdminDashboardPage({
                 </div>
                 <div className="text-[13px] text-[#6E6E73] truncate">
                   {activeSession.provider === 'google'
-                    ? activeSession.email
+                    ? 'Google account'
                     : `@${activeSession.username || activeSession.displayName}`}
                 </div>
               </div>
@@ -954,7 +958,7 @@ export function AdminDashboardPage({
             {hasGoogleAdmin ? (
               <span
                 className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl text-sm font-medium bg-[#ECFDF5] border border-[#A7F3D0] text-[#15803D]"
-                title={firebaseUser?.email || 'Authorized Google account connected'}
+                title="Authorized Google account connected"
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>Google Connected</span>
@@ -1765,7 +1769,6 @@ export function AdminDashboardPage({
               onRefreshBootstrap={onRefreshBootstrap}
               onEditArticle={openEditArticleEditor}
               hasGoogleAdmin={hasGoogleAdmin}
-              connectedGoogleEmail={firebaseUser?.email || null}
               connectingGoogle={signingIn}
               onConnectGoogle={handleGoogleSignIn}
             />
@@ -1778,8 +1781,7 @@ export function AdminDashboardPage({
                 mode="website"
                 onRefreshBootstrap={onRefreshBootstrap}
                 hasGoogleAdmin={hasGoogleAdmin}
-                connectedGoogleEmail={firebaseUser?.email || null}
-                connectingGoogle={signingIn}
+                  connectingGoogle={signingIn}
                 onConnectGoogle={handleGoogleSignIn}
               />
 
@@ -1806,12 +1808,12 @@ export function AdminDashboardPage({
                         Signed in via{' '}
                         {hasSecretAdmin
                           ? `Admin Username${secretUser?.username ? ` (@${secretUser.username})` : ''}`
-                          : `Google (${activeSession?.email || ''})`}
+                          : 'Google account'}
                       </p>
-                      {hasGoogleAdmin && firebaseUser?.email && (
+                      {hasGoogleAdmin && (
                         <p className="text-xs font-medium text-[#15803D] mt-1 inline-flex items-center gap-1.5">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Google Connected ({firebaseUser.email})</span>
+                          <span>Authorized Google account connected</span>
                         </p>
                       )}
                     </div>
