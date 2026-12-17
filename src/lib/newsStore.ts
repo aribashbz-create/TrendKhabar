@@ -781,22 +781,14 @@ export function isFirebaseAdminActive(): boolean {
 }
 
 export function hasActiveAdminSession(expectedUid?: string): boolean {
-  if (isFirebaseAdminActive()) {
-    if (expectedUid && auth.currentUser?.uid !== expectedUid) return false;
-    return true;
-  }
-  if (secretAdminSessionActive) {
-    if (expectedUid && expectedUid !== 'secret-admin') return false;
-    return true;
-  }
-  return false;
+  return Boolean(isFirebaseAdminActive() && (!expectedUid || auth.currentUser?.uid === expectedUid));
 }
 
 function assertFirebaseAdminWrite(): User {
   const current = auth.currentUser;
   if (!current || !isAuthorizedAdminUser(current)) {
     throw new Error(
-      'Cloud Firestore writes require connecting an authorized Google publisher account.',
+      'Cloud Firestore writes require an authenticated authorized administrator.',
     );
   }
   return current;

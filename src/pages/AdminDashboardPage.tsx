@@ -157,8 +157,12 @@ export function AdminDashboardPage({
   const [articleSearch, setArticleSearch] = useState('');
 
   const authReady = firebaseReady && secretReady;
-  const hasGoogleAdmin = Boolean(firebaseUser && isAuthorizedAdminUser(firebaseUser));
-  const hasSecretAdmin = Boolean(secretUser);
+  const [cloudflareAdminClaimValid, setCloudflareAdminClaimValid] = useState(false);
+  const hasGoogleAdmin = Boolean(
+    firebaseUser && isAuthorizedAdminUser(firebaseUser) &&
+    firebaseUser.providerData.some((provider) => provider.providerId === 'google.com'),
+  );
+  const hasSecretAdmin = Boolean(secretUser && firebaseUser && cloudflareAdminClaimValid);
   const isAdminAuthenticated = hasGoogleAdmin || hasSecretAdmin;
 
   const activeSession: UnifiedAdminSession | null =
@@ -174,15 +178,15 @@ export function AdminDashboardPage({
             firebaseUser,
           };
         })()
-      : secretUser
+      : secretUser && firebaseUser && hasSecretAdmin
         ? {
-            uid: secretUser.uid,
+            uid: firebaseUser.uid,
             displayName: secretUser.displayName,
             email: secretUser.email,
             username: secretUser.username,
             photoURL: secretUser.photoURL,
             provider: 'secret-env',
-            firebaseUser: null,
+            firebaseUser,
           }
         : null;
 
@@ -227,6 +231,41 @@ export function AdminDashboardPage({
       unsub();
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    setCloudflareAdminClaimValid(false);
+    if (!secretUser || !firebaseUser) return () => { active = false; };
+
+    const validateCloudflareSession = async () => {
+      try {
+        const token = await firebaseUser.getIdTokenResult(true);
+        const expiresAt = Number(token.claims.cloudflare_admin_exp) * 1000;
+        const valid = token.claims.cloudflare_admin === true &&
+          Number.isFinite(expiresAt) && expiresAt > Date.now();
+        if (!active) return;
+        setCloudflareAdminClaimValid(valid);
+        if (!valid) {
+          setSecretAdminSessionActive(false);
+          setSecretUser(null);
+          await Promise.allSettled([logoutSecretSession(), workspaceLogOut()]);
+        }
+      } catch {
+        if (!active) return;
+        setCloudflareAdminClaimValid(false);
+        setSecretAdminSessionActive(false);
+        setSecretUser(null);
+        await Promise.allSettled([logoutSecretSession(), workspaceLogOut()]);
+      }
+    };
+
+    void validateCloudflareSession();
+    const timer = window.setInterval(() => void validateCloudflareSession(), 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [secretUser, firebaseUser]);
 
   useEffect(() => {
     if (!isAdminAuthenticated) return;

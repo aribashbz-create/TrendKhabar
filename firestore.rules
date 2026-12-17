@@ -20,7 +20,16 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isAdmin() {
+    function isCloudflareAdmin() {
+      return isSignedIn()
+        && 'cloudflare_admin' in request.auth.token
+        && request.auth.token.cloudflare_admin == true
+        && 'cloudflare_admin_exp' in request.auth.token
+        && request.auth.token.cloudflare_admin_exp is int
+        && request.time.toMillis() < request.auth.token.cloudflare_admin_exp * 1000;
+    }
+
+    function isGoogleOrDocumentAdmin() {
       return (
         isVerifiedUser()
         && 'email' in request.auth.token
@@ -33,6 +42,10 @@ service cloud.firestore {
         isSignedIn()
         && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
+    }
+
+    function isAdmin() {
+      return isCloudflareAdmin() || isGoogleOrDocumentAdmin();
     }
 
     function isValidId(id) {
