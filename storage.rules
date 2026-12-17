@@ -1,0 +1,36 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAuthorizedAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && (
+          request.auth.token.email.lower() == 'aribashbz@gmail.com'
+          || request.auth.token.email.lower() == 'admin@trendkhabar.com'
+        );
+    }
+
+    match /article-images/{adminUid}/{fileName} {
+      // Blog images must be publicly readable by site visitors.
+      allow read: if true;
+
+      // Only either verified publisher account can upload or replace image files.
+      allow create, update: if isAuthorizedAdmin()
+        && request.auth.uid == adminUid
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 8 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp|gif)');
+
+      // Either approved publisher account can clean up the media library.
+      allow delete: if isAuthorizedAdmin();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

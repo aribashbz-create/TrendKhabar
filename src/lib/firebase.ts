@@ -27,6 +27,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const FIRESTORE_DATABASE_ID =
@@ -60,6 +61,7 @@ export function sanitizePublicEmail(email?: string | null): string {
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 export const auth = getAuth(app);
+export const storage = getStorage(app);
 
 const persistenceReady: Promise<void> =
   typeof window !== 'undefined'
@@ -468,7 +470,14 @@ export async function googleWorkspaceSignIn(): Promise<{
   user: User;
   accessToken: string;
 } | null> {
-  return signInWithGoogleProvider(googleAuthProvider);
+  const result = await signInWithGoogleProvider(googleAuthProvider);
+  if (!result) return null;
+  if (!isAuthorizedAdminUser(result.user)) {
+    cachedAccessToken = null;
+    await signOut(auth).catch(() => undefined);
+    throw new Error('This Google account is not authorized to connect Google Drive.');
+  }
+  return result;
 }
 
 export function getWorkspaceAccessToken(): string | null {
