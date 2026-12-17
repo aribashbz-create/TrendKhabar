@@ -24,6 +24,8 @@ const securityHeaders = {
   'Strict-Transport-Security': 'max-age=31536000',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'X-Frame-Options': 'DENY',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
 };
 
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
@@ -191,11 +193,27 @@ async function handleApi(context: PagesContext): Promise<Response> {
     if (!configured) {
       return json({ error: 'Admin login is not configured. Set ADMIN_USERNAME, ADMIN_PASSWORD, and SESSION_SECRET in Cloudflare Pages settings.' }, 503);
     }
-    const body = await request.json().catch(() => ({})) as { username?: unknown; password?: unknown };
+    const contentLength = Number(request.headers.get('Content-Length') || 0);
+    if (Number.isFinite(contentLength) && contentLength > 4096) {
+      return json({ error: 'Login request is too large.' }, 413);
+    }
+    const rawBody = await request.text();
+    if (new TextEncoder().encode(rawBody).byteLength > 4096) {
+      return json({ error: 'Login request is too large.' }, 413);
+    }
+    let body: { username?: unknown; password?: unknown };
+    try {
+      body = JSON.parse(rawBody) as { username?: unknown; password?: unknown };
+    } catch {
+      return json({ error: 'Invalid login request.' }, 400);
+    }
     const username = typeof body.username === 'string' ? body.username.trim() : '';
     const password = typeof body.password === 'string' ? body.password : '';
     if (!username || !password) {
       return json({ error: 'Please enter both username and password.' }, 400);
+    }
+    if (username.length > 120 || password.length > 200) {
+      return json({ error: 'Username or password is too long.' }, 400);
     }
     const [userOk, passOk] = await Promise.all([
       constantTimeEqual(username, configured.adminUsername),
@@ -231,19 +249,11 @@ async function handleApi(context: PagesContext): Promise<Response> {
   return json({ error: 'API route not found.' }, 404);
 }
 
-function getBaseUrl(request: Request, env: Record<string, string | undefined>): string {
-  const configured = (env.APP_URL || '').trim();
-  if (configured) {
-    try {
-      const parsed = new URL(configured);
-      if ((parsed.protocol === 'https:' || parsed.hostname === 'localhost') && !parsed.username && !parsed.password) {
-        return parsed.origin;
-      }
-    } catch {
-      // Use the active HTTPS Pages origin until APP_URL is configured with a valid production URL.
-    }
-  }
-  return new URL(request.url).origin;
+const CANONICAL_ORIGIN = 'https://www.trendkhabar.com';
+
+function getBaseUrl(_request: Request, _env: Record<string, string | undefined>): string {
+  // Public SEO URLs must never inherit a Pages preview hostname or the non-www alias.
+  return CANONICAL_ORIGIN;
 }
 
 function routeExists(pathname: string, snapshot: Awaited<ReturnType<typeof getPublicSeoSnapshot>>): boolean {
@@ -269,6 +279,12 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const url = new URL(request.url);
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
+  if (url.hostname.toLowerCase() === 'trendkhabar.com') {
+    url.protocol = 'https:';
+    url.hostname = 'www.trendkhabar.com';
+    return Response.redirect(url.toString(), 308);
+  }
+
   if (url.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(url.hostname)) {
     url.protocol = 'https:';
     return Response.redirect(url.toString(), 308);
@@ -278,12 +294,22 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') return context.next();
 
   const baseUrl = getBaseUrl(request, context.env);
+  if (pathname === '/robots.txt') {
+    const body = buildRobotsTxt(baseUrl);
+    return new Response(request.method === 'HEAD' ? null : body, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'public, max-age=300',
+        ...securityHeaders,
+      },
+    });
+  }
   const sitemapShard = pathname.match(/^\/sitemap-([1-9]\d*)\.xml$/);
-  if (['/robots.txt', '/sitemap.xml', '/news-sitemap.xml', '/llms.txt', '/llms-full.txt'].includes(pathname) || sitemapShard) {
+  if (['/sitemap.xml', '/news-sitemap.xml', '/llms.txt', '/llms-full.txt'].includes(pathname) || sitemapShard) {
     try {
       const snapshot = await getPublicSeoSnapshot();
       const bodies: Record<string, string> = {
-        '/robots.txt': buildRobotsTxt(baseUrl),
         '/sitemap.xml': buildSitemapXml(baseUrl, snapshot),
         '/news-sitemap.xml': buildNewsSitemapXml(baseUrl, snapshot),
         '/llms.txt': buildLlmsTxt(baseUrl, snapshot),
