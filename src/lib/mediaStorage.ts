@@ -3,7 +3,6 @@ import {
   deleteObject,
   getDownloadURL,
   ref,
-  refFromURL,
   uploadBytesResumable,
 } from 'firebase/storage';
 import { isAuthorizedAdminUser, storage } from './firebase.ts';
@@ -63,7 +62,7 @@ export async function uploadAdminImageFile(
 
 export async function deleteUploadedAdminImage(url: string): Promise<void> {
   if (!url.startsWith('https://firebasestorage.googleapis.com/')) return;
-  const imageRef = refFromURL(storage, url);
+  const imageRef = ref(storage, url);
   try {
     await deleteObject(imageRef);
   } catch (error) {
