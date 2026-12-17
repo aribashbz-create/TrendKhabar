@@ -125,7 +125,7 @@ export function AdminDashboardPage({
     envConfigured: false,
     needsSetup: false,
   });
-  const [username, setUsername] = useState('Shahbaz580');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [setupMode, setSetupMode] = useState(false);
   const [credentialSigningIn, setCredentialSigningIn] = useState(false);
@@ -609,7 +609,7 @@ export function AdminDashboardPage({
                 required
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="Shahbaz580"
+                placeholder="Enter username"
                 className="w-full min-h-[44px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
               />
             </div>
@@ -1504,7 +1504,7 @@ export function AdminDashboardPage({
                         Signed in via{' '}
                         {activeSession?.provider === 'google'
                           ? `Google (${activeSession.email})`
-                          : `Admin Username (@${activeSession?.username || 'Shahbaz580'})`}
+                          : `Admin Username${activeSession?.username ? ` (@${activeSession.username})` : ''}` }
                       </p>
                     </div>
                   </div>
