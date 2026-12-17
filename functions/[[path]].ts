@@ -87,8 +87,6 @@ async function createFirebaseAdminCustomToken(
 
   const nowSeconds = Math.floor(Date.now() / 1000);
   const claims = {
-    email: 'admin@trendkhabar.com',
-    email_verified: true,
     cloudflare_admin: true,
     cloudflare_admin_exp: nowSeconds + SESSION_TTL_SECONDS,
     cloudflare_admin_username: username.slice(0, 64),
@@ -102,7 +100,7 @@ async function createFirebaseAdminCustomToken(
     iat: nowSeconds,
     exp: nowSeconds + 60 * 60,
     uid,
-    ...claims,
+    claims,
   });
   const pem = serviceAccount.private_key.replace(/\\n/g, '\n');
   const der = Uint8Array.from(atob(pem.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g, '')), (char) => char.charCodeAt(0));
