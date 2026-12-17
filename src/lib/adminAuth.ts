@@ -1,5 +1,5 @@
 import { signInWithCustomToken, signOut, type User } from 'firebase/auth';
-import { auth, isAuthorizedAdminUser } from './firebase.ts';
+import { auth } from './firebase.ts';
 
 export interface SecretAuthUser {
   uid: string;
@@ -87,7 +87,15 @@ export async function loginWithSecretCredentials(
   }
   try {
     const credential = await signInWithCustomToken(auth, data.firebaseCustomToken);
-    if (!isAuthorizedAdminUser(credential.user)) throw new Error('Admin authorization was not granted.');
+    const tokenResult = await credential.user.getIdTokenResult(true);
+    const expiresAt = Number(tokenResult.claims.cloudflare_admin_exp) * 1000;
+    if (
+      tokenResult.claims.cloudflare_admin !== true ||
+      !Number.isFinite(expiresAt) ||
+      expiresAt <= Date.now()
+    ) {
+      throw new Error('Firebase did not grant a valid Cloudflare administrator claim.');
+    }
     return { ...data.user, uid: credential.user.uid };
   } catch (error) {
     await signOut(auth).catch(() => undefined);
