@@ -89,8 +89,13 @@ export function AnalyticsView({
   onConnectGoogle,
 }: AnalyticsViewProps) {
   const [liveSessionsRaw, setLiveSessionsRaw] = useState<ActiveSessionRecord[]>([]);
+  const [liveSessionsLoaded, setLiveSessionsLoaded] = useState(false);
+  const [liveSessionsError, setLiveSessionsError] = useState('');
   const [pageVisits, setPageVisits] = useState<PageVisitRecord[]>([]);
+  const [visitsLoaded, setVisitsLoaded] = useState(false);
+  const [visitsError, setVisitsError] = useState('');
   const [loadingVisits, setLoadingVisits] = useState(true);
+  const [showAllTopArticles, setShowAllTopArticles] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [siteSettings, setSiteSettings] = useState<SiteSettings | null>(null);
@@ -116,18 +121,30 @@ export function AnalyticsView({
   const loadAnalyticsSnapshot = useCallback(async () => {
     setLoadingVisits(true);
     setAnalyticsError('');
+    setVisitsError('');
     try {
+      const visitsPromise = hasGoogleAdmin
+        ? getAnalyticsPageVisits()
+        : Promise.resolve<PageVisitRecord[] | null>(null);
+
       const [visitsResult, settingsResult] = await Promise.allSettled([
-        getAnalyticsPageVisits(500),
+        visitsPromise,
         getAdminSettings({ fromServer: true }).catch(() => getAdminSettings()),
       ]);
 
       if (visitsResult.status === 'fulfilled') {
-        setPageVisits(visitsResult.value);
+        if (visitsResult.value === null) {
+          setPageVisits([]);
+          setVisitsLoaded(false);
+        } else {
+          setPageVisits(visitsResult.value);
+          setVisitsLoaded(true);
+        }
       } else {
-        setAnalyticsError(
-          formatFirestoreAdminError(visitsResult.reason).message,
-        );
+        const msg = formatFirestoreAdminError(visitsResult.reason).message;
+        setVisitsError(msg);
+        setAnalyticsError(msg);
+        setVisitsLoaded(false);
       }
 
       if (settingsResult.status === 'fulfilled') {
@@ -148,12 +165,15 @@ export function AnalyticsView({
         setSeoError(formatFirestoreAdminError(settingsResult.reason).message);
       }
     } catch (err) {
-      setAnalyticsError(formatFirestoreAdminError(err).message);
+      const msg = formatFirestoreAdminError(err).message;
+      setVisitsError(msg);
+      setAnalyticsError(msg);
+      setVisitsLoaded(false);
     } finally {
       setLoadingVisits(false);
       setLoadingGsc(false);
     }
-  }, []);
+  }, [hasGoogleAdmin]);
 
   useEffect(() => {
     void loadAnalyticsSnapshot();
@@ -167,16 +187,27 @@ export function AnalyticsView({
   }, [hasGoogleAdmin]);
 
   useEffect(() => {
+    if (!hasGoogleAdmin) {
+      setLiveSessionsRaw([]);
+      setLiveSessionsLoaded(false);
+      setLiveSessionsError('');
+      return;
+    }
+    setLiveSessionsError('');
     const unsub = subscribeLiveSessions(
       (sessions) => {
         setLiveSessionsRaw(sessions);
+        setLiveSessionsLoaded(true);
+        setLiveSessionsError('');
       },
       (err) => {
+        setLiveSessionsError(err.message);
+        setLiveSessionsLoaded(false);
         setAnalyticsError(err.message);
       },
     );
     return () => unsub();
-  }, []);
+  }, [hasGoogleAdmin]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -184,6 +215,9 @@ export function AnalyticsView({
     }, 15_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const liveUnavailable = !hasGoogleAdmin || Boolean(liveSessionsError);
+  const visitsUnavailable = !hasGoogleAdmin || Boolean(visitsError);
 
   const activeSessions = useMemo(
     () =>
@@ -319,13 +353,29 @@ export function AnalyticsView({
     return { liveReadersBySlug, dwellBySlug, topSourceBySlug };
   }, [activeSessions, pageVisits]);
 
-  const topArticles = useMemo(
+  const publishedArticlesSorted = useMemo(
     () =>
       [...articles]
         .filter((a) => a.status === 'published')
-        .sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0))
-        .slice(0, 10),
+        .sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0)),
     [articles],
+  );
+
+  const totalPublishedArticleViews = useMemo(
+    () =>
+      publishedArticlesSorted.reduce(
+        (sum, art) => sum + (art.hasViewData ? art.viewsCount : 0),
+        0,
+      ),
+    [publishedArticlesSorted],
+  );
+
+  const topArticles = useMemo(
+    () =>
+      showAllTopArticles
+        ? publishedArticlesSorted
+        : publishedArticlesSorted.slice(0, 10),
+    [publishedArticlesSorted, showAllTopArticles],
   );
 
   const toggleGeoSort = (col: 'visits' | 'share' | 'name') => {
@@ -447,7 +497,13 @@ export function AnalyticsView({
                   Live Visitors Right Now
                 </div>
                 <div className="text-[32px] font-bold font-tabular text-[#1D1D1F] leading-tight">
-                  {activeSessions.length}
+                  {liveUnavailable ? (
+                    <span className="text-xl text-[#6E6E73]">Data unavailable</span>
+                  ) : !liveSessionsLoaded ? (
+                    <span className="text-xl text-[#6E6E73]">Loading...</span>
+                  ) : (
+                    activeSessions.length.toLocaleString()
+                  )}
                 </div>
               </div>
             </div>
@@ -456,14 +512,21 @@ export function AnalyticsView({
               <div>
                 <span className="block text-sm text-[#6E6E73]">Reading Articles</span>
                 <span className="text-xl font-semibold text-[#1D1D1F]">
-                  {activeSessions.filter((s) => Boolean(s.articleSlug)).length}
+                  {liveUnavailable
+                    ? 'Data unavailable'
+                    : !liveSessionsLoaded
+                      ? '—'
+                      : activeSessions.filter((s) => Boolean(s.articleSlug)).length.toLocaleString()}
                 </span>
               </div>
               <div>
                 <span className="block text-sm text-[#6E6E73]">Mobile / Desktop</span>
                 <span className="text-xl font-semibold text-[#1D1D1F]">
-                  {activeSessions.filter((s) => s.deviceType === 'Mobile').length} /{' '}
-                  {activeSessions.filter((s) => s.deviceType === 'Desktop').length}
+                  {liveUnavailable
+                    ? 'Data unavailable'
+                    : !liveSessionsLoaded
+                      ? '—'
+                      : `${activeSessions.filter((s) => s.deviceType === 'Mobile').length.toLocaleString()} / ${activeSessions.filter((s) => s.deviceType === 'Desktop').length.toLocaleString()}`}
                 </span>
               </div>
               <button
@@ -478,7 +541,17 @@ export function AnalyticsView({
             </div>
           </div>
 
-          {activeSessions.length === 0 ? (
+          {liveUnavailable ? (
+            <div className="p-8 text-center text-[15px] text-[#6E6E73]">
+              {!hasGoogleAdmin
+                ? 'Live visitor telemetry is unavailable until an authorized Google publisher account is connected.'
+                : `Data unavailable: ${liveSessionsError}`}
+            </div>
+          ) : !liveSessionsLoaded ? (
+            <div className="p-8 text-center text-[15px] text-[#6E6E73]">
+              Loading live reader telemetry from Firestore...
+            </div>
+          ) : activeSessions.length === 0 ? (
             <div className="p-8 text-center text-[15px] text-[#6E6E73]">
               No active visitors right now. Live reader activity appears here automatically.
             </div>
@@ -544,6 +617,7 @@ export function AnalyticsView({
             <DottedWorldMap
               countries={countryBreakdown}
               totalVisits={totalLoggedVisits}
+              dataUnavailable={visitsUnavailable}
             />
           </div>
 
@@ -579,7 +653,15 @@ export function AnalyticsView({
             </div>
 
             <div className="flex-1 overflow-x-auto max-h-[340px] overflow-y-auto">
-              {sortedGeoRows.length === 0 ? (
+              {visitsUnavailable ? (
+                <div className="p-8 text-center text-[15px] text-[#6E6E73]">
+                  Data unavailable. {!hasGoogleAdmin ? 'Connect an authorized Google publisher account to read location visits.' : visitsError}
+                </div>
+              ) : loadingVisits && !visitsLoaded ? (
+                <div className="p-8 text-center text-[15px] text-[#6E6E73]">
+                  Loading visitor locations...
+                </div>
+              ) : sortedGeoRows.length === 0 ? (
                 <div className="p-8 text-center text-[15px] text-[#6E6E73]">
                   No location visits recorded yet.
                 </div>
@@ -653,7 +735,13 @@ export function AnalyticsView({
               <h3 className="text-xl font-semibold text-[#1D1D1F]">Traffic Sources</h3>
               <span className="text-sm text-[#6E6E73]">Where readers come from</span>
             </div>
-            {trafficSources.length === 0 ? (
+            {visitsUnavailable ? (
+              <p className="text-[15px] text-[#6E6E73] py-2">
+                Data unavailable.
+              </p>
+            ) : loadingVisits && !visitsLoaded ? (
+              <p className="text-[15px] text-[#6E6E73] py-2">Loading traffic sources...</p>
+            ) : trafficSources.length === 0 ? (
               <p className="text-[15px] text-[#6E6E73] py-2">No visits recorded yet.</p>
             ) : (
               <div className="space-y-3.5">
@@ -682,7 +770,13 @@ export function AnalyticsView({
               <h3 className="text-xl font-semibold text-[#1D1D1F]">Devices</h3>
               <span className="text-sm text-[#6E6E73]">Mobile vs Desktop</span>
             </div>
-            {totalLoggedVisits === 0 ? (
+            {visitsUnavailable ? (
+              <p className="text-[15px] text-[#6E6E73] py-2">
+                Data unavailable.
+              </p>
+            ) : loadingVisits && !visitsLoaded ? (
+              <p className="text-[15px] text-[#6E6E73] py-2">Loading device data...</p>
+            ) : totalLoggedVisits === 0 ? (
               <p className="text-[15px] text-[#6E6E73] py-2">No visits recorded yet.</p>
             ) : (
               <div className="space-y-4 pt-1">
@@ -734,8 +828,27 @@ export function AnalyticsView({
       {/* TOP PERFORMING ARTICLES */}
       <section className="bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] overflow-hidden">
         <div className="px-6 py-4 border-b border-[#E5E5EA] flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xl font-semibold text-[#1D1D1F]">Top Performing Articles</h3>
-          <span className="text-sm text-[#6E6E73]">Ranked by total reads</span>
+          <div>
+            <h3 className="text-xl font-semibold text-[#1D1D1F]">Top Performing Articles</h3>
+            <p className="text-sm text-[#6E6E73] mt-0.5 font-tabular">
+              {publishedArticlesSorted.length.toLocaleString()} published articles ·{' '}
+              {totalPublishedArticleViews.toLocaleString()} total article views
+              {visitsLoaded && !visitsUnavailable
+                ? ` · ${totalLoggedVisits.toLocaleString()} logged page visits`
+                : ''}
+            </p>
+          </div>
+          {publishedArticlesSorted.length > 10 && (
+            <button
+              type="button"
+              onClick={() => setShowAllTopArticles((prev) => !prev)}
+              className="min-h-[36px] px-3.5 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer"
+            >
+              {showAllTopArticles
+                ? 'Show top 10'
+                : `Show all (${publishedArticlesSorted.length.toLocaleString()})`}
+            </button>
+          )}
         </div>
 
         <div className="overflow-x-auto">
@@ -743,7 +856,7 @@ export function AnalyticsView({
             <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73]">
               <tr>
                 <th className="py-3.5 px-5">Article</th>
-                <th className="py-3.5 px-4 text-right">Total Reads</th>
+                <th className="py-3.5 px-4 text-right">Article Views</th>
                 <th className="py-3.5 px-4 text-right">Live Now</th>
                 <th className="py-3.5 px-4 text-right">Avg Time</th>
                 <th className="py-3.5 px-4">Top Source</th>
@@ -766,8 +879,9 @@ export function AnalyticsView({
                     dwellStat && dwellStat.count > 0
                       ? dwellStat.sum / dwellStat.count
                       : null;
-                  const topSource =
-                    articleMetricsMap.topSourceBySlug.get(art.slug) || '—';
+                  const topSource = visitsUnavailable
+                    ? 'Data unavailable'
+                    : articleMetricsMap.topSourceBySlug.get(art.slug) || '—';
 
                   return (
                     <tr key={art.id} className="hover:bg-[#F5F5F7]/60">
@@ -783,13 +897,21 @@ export function AnalyticsView({
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-right font-tabular font-semibold text-[#1D1D1F] whitespace-nowrap">
-                        {(art.viewsCount || 0).toLocaleString()}
+                        {art.hasViewData ? (
+                          art.viewsCount.toLocaleString()
+                        ) : (
+                          <span className="text-[13px] font-normal text-[#86868B]">
+                            No view data recorded
+                          </span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 text-right font-tabular whitespace-nowrap">
-                        {liveReaders > 0 ? (
+                        {liveUnavailable ? (
+                          <span className="text-[13px] text-[#86868B]">Data unavailable</span>
+                        ) : liveReaders > 0 ? (
                           <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D]">
                             <span className="w-2 h-2 rounded-full bg-[#16A34A]" />
-                            {liveReaders}
+                            {liveReaders.toLocaleString()}
                           </span>
                         ) : (
                           <span className="text-[#86868B]">0</span>
@@ -798,7 +920,7 @@ export function AnalyticsView({
                       <td className="py-3.5 px-4 text-right font-tabular text-[#6E6E73] whitespace-nowrap">
                         <span className="inline-flex items-center gap-1.5 justify-end">
                           <Clock className="w-3.5 h-3.5" />
-                          {formatDwellSeconds(avgDwell)}
+                          {visitsUnavailable ? 'Data unavailable' : formatDwellSeconds(avgDwell)}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-[#1D1D1F] whitespace-nowrap">

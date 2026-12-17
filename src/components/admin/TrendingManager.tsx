@@ -13,6 +13,7 @@ export function TrendingManager({ articles, onRefresh }: TrendingManagerProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [showAllEligible, setShowAllEligible] = useState(false);
 
   const now = Date.now();
   const activeTrending = articles.filter((a) => a.isTrendingActive);
@@ -25,6 +26,9 @@ export function TrendingManager({ articles, onRefresh }: TrendingManagerProps) {
   const eligiblePublished = articles.filter(
     (a) => a.status === 'published' && !a.isTrendingActive,
   );
+  const visibleEligible = showAllEligible
+    ? eligiblePublished
+    : eligiblePublished.slice(0, 25);
 
   const runAction = async (
     article: Article,
@@ -124,7 +128,9 @@ export function TrendingManager({ articles, onRefresh }: TrendingManagerProps) {
                     <td className="py-3 px-4 font-medium text-[#141210] max-w-xs">
                       <div className="truncate font-semibold">{item.title}</div>
                       <div className="font-tabular text-[11px] text-[#57534E]">
-                        {item.viewsCount.toLocaleString()} views
+                        {item.hasViewData
+                          ? `${item.viewsCount.toLocaleString()} views`
+                          : 'No view data recorded'}
                       </div>
                     </td>
                     <td className="py-3 px-4 text-[#44403C]">
@@ -232,10 +238,21 @@ export function TrendingManager({ articles, onRefresh }: TrendingManagerProps) {
       </section>
 
       <section className="bg-white border border-[#E5DFD5]">
-        <div className="px-5 py-4 bg-[#FFFFFF] border-b border-[#E5DFD5]">
+        <div className="px-5 py-4 bg-[#FFFFFF] border-b border-[#E5DFD5] flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold uppercase tracking-wider text-[#141210]">
             Published Articles Eligible for Trending ({eligiblePublished.length})
           </h3>
+          {eligiblePublished.length > 25 && (
+            <button
+              type="button"
+              onClick={() => setShowAllEligible((prev) => !prev)}
+              className="px-3 py-1 text-xs font-semibold border border-[#E5DFD5] bg-white hover:border-[#6a24d2] hover:text-[#6a24d2] cursor-pointer"
+            >
+              {showAllEligible
+                ? 'Show top 25'
+                : `Show all (${eligiblePublished.length.toLocaleString()})`}
+            </button>
+          )}
         </div>
         {eligiblePublished.length === 0 ? (
           <div className="p-6 text-xs text-[#57534E]">
@@ -243,7 +260,7 @@ export function TrendingManager({ articles, onRefresh }: TrendingManagerProps) {
           </div>
         ) : (
           <div className="divide-y divide-[#E5DFD5]">
-            {eligiblePublished.slice(0, 12).map((item) => (
+            {visibleEligible.map((item) => (
               <div
                 key={item.id}
                 className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#FFFFFF]/60"
@@ -253,7 +270,11 @@ export function TrendingManager({ articles, onRefresh }: TrendingManagerProps) {
                   <p className="text-xs text-[#57534E]">
                     {item.category?.name || 'News'} · Published{' '}
                     {formatEditorialDate(item.publishedAt)} ·{' '}
-                    <span className="font-tabular">{item.viewsCount.toLocaleString()} views</span>
+                    <span className="font-tabular">
+                      {item.hasViewData
+                        ? `${item.viewsCount.toLocaleString()} views`
+                        : 'No view data recorded'}
+                    </span>
                   </p>
                 </div>
                 <button

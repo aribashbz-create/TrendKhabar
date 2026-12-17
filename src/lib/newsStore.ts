@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getCountFromServer,
   getDoc,
   getDocFromServer,
@@ -10,12 +11,16 @@ import {
   increment,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
-  writeBatch,
+  type DocumentData,
+  type QueryConstraint,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import heroSummitImg from '../assets/images/hero_summit_diplomacy_1797251527904.jpg';
 import techSemiconductorImg from '../assets/images/tech_semiconductor_fab_1797251526307.jpg';
@@ -64,15 +69,6 @@ const BUNDLED_ASSET_MAP: Record<string, string> = {
   '/src/assets/images/world_climate_glacier_1797251527784.jpg': worldClimateImg,
   '/src/assets/images/sports_stadium_night_1797251526665.jpg': sportsStadiumImg,
 };
-
-export const EDITORIAL_SHOWCASE_IMAGES = {
-  summit: heroSummitImg,
-  semiconductor: techSemiconductorImg,
-  lahore: pakistanLahoreImg,
-  finance: businessFinanceImg,
-  climate: worldClimateImg,
-  stadium: sportsStadiumImg,
-} as const;
 
 export function normalizeAssetUrl(raw?: string | null): string {
   if (!raw) return '';
@@ -134,8 +130,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   newsletterHeading: 'The Morning Dispatch',
   newsletterSubheading:
     'Essential global reporting and trending investigations delivered every weekday morning.',
-  tickerText:
-    'Geneva Accord Sets New Sovereign AI & Clean Grid Standards · Asia-Pacific Semiconductor Foundries Reach Record Capacity · Arctic Monitoring Network Publishes 2026 Cryosphere Report',
+  tickerText: '',
   footerAbout:
     'An independent international newsroom dedicated to verifiable reporting, investigative depth, and clear daily coverage of global affairs.',
   socialLinksJson: JSON.stringify({
@@ -282,11 +277,55 @@ interface RawPostDoc {
   seoTitle: string;
   seoDescription: string;
   readingTimeMinutes: number;
-  viewsCount: number;
+  viewsCount?: number | null;
   scheduledForMs: number;
   publishedAtMs: number;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export const FIRESTORE_BATCH_PAGE_SIZE = 200;
+
+export async function collectPaginatedDocs<TDoc>(
+  fetchPage: (cursor: TDoc | null, pageSize: number) => Promise<TDoc[]>,
+  pageSize = FIRESTORE_BATCH_PAGE_SIZE,
+): Promise<TDoc[]> {
+  const safePageSize = Math.max(1, Math.floor(pageSize));
+  const all: TDoc[] = [];
+  let cursor: TDoc | null = null;
+  while (true) {
+    const batch = await fetchPage(cursor, safePageSize);
+    if (batch.length === 0) break;
+    all.push(...batch);
+    if (batch.length < safePageSize) break;
+    cursor = batch[batch.length - 1];
+  }
+  return all;
+}
+
+async function fetchAllDocs(
+  path: string,
+  constraints: QueryConstraint[] = [],
+  pageSize = FIRESTORE_BATCH_PAGE_SIZE,
+): Promise<QueryDocumentSnapshot<DocumentData>[]> {
+  return collectPaginatedDocs(async (cursor, size) => {
+    const q = cursor
+      ? query(
+          collection(db, path),
+          ...constraints,
+          orderBy(documentId()),
+          startAfter(cursor),
+          limit(size),
+        )
+      : query(
+          collection(db, path),
+          ...constraints,
+          orderBy(documentId()),
+          limit(size),
+        );
+    const snap = await getDocs(q);
+    return snap.docs;
+  }, pageSize);
 }
 
 function hydrateArticle(
@@ -323,6 +362,11 @@ function hydrateArticle(
   const createdAtMs = toTimestampMs(raw.createdAt);
   const updatedAtMs = toTimestampMs(raw.updatedAt);
 
+  const hasViewData =
+    typeof raw.viewsCount === 'number' &&
+    Number.isFinite(raw.viewsCount) &&
+    raw.viewsCount >= 0;
+
   return {
     id,
     title: raw.title,
@@ -352,7 +396,8 @@ function hydrateArticle(
     seoTitle: raw.seoTitle,
     seoDescription: raw.seoDescription,
     readingTimeMinutes: raw.readingTimeMinutes || 3,
-    viewsCount: raw.viewsCount || 0,
+    viewsCount: hasViewData ? Math.floor(raw.viewsCount as number) : 0,
+    hasViewData,
     scheduledFor: raw.scheduledForMs > 0 ? new Date(raw.scheduledForMs).toISOString() : null,
     scheduledForMs: raw.scheduledForMs || 0,
     publishedAt: raw.publishedAtMs > 0 ? new Date(raw.publishedAtMs).toISOString() : null,
@@ -373,8 +418,8 @@ async function fetchCategoriesMap(): Promise<{
   map: Map<string, Category>;
 }> {
   try {
-    const snap = await getDocs(query(collection(db, 'categories'), limit(50)));
-    const list: Category[] = snap.docs
+    const docs = await fetchAllDocs('categories');
+    const list: Category[] = docs
       .map((d) => {
         const data = d.data() as {
           name: string;
@@ -404,10 +449,8 @@ async function fetchCategoriesMap(): Promise<{
 async function fetchPublishedPosts(catMap?: Map<string, Category>): Promise<Article[]> {
   const resolvedMap = catMap || (await fetchCategoriesMap()).map;
   try {
-    const snap = await getDocs(
-      query(collection(db, 'posts'), where('status', '==', 'published'), limit(100)),
-    );
-    return snap.docs
+    const docs = await fetchAllDocs('posts', [where('status', '==', 'published')]);
+    return docs
       .map((d) => hydrateArticle(d.id, d.data() as RawPostDoc, resolvedMap))
       .sort(sortByPublishedDesc);
   } catch (error) {
@@ -423,7 +466,7 @@ export async function getPublicBootstrap(options?: {
   const [settingsResult, categoriesResult, navResult] = await Promise.allSettled([
     options?.fromServer ? getDocFromServer(settingsRef) : getDoc(settingsRef),
     fetchCategoriesMap(),
-    getDocs(query(collection(db, 'navigation'), limit(50))),
+    fetchAllDocs('navigation'),
   ]);
 
   let settings: SiteSettings | null = null;
@@ -451,7 +494,7 @@ export async function getPublicBootstrap(options?: {
 
   let navList: NavItem[] = [];
   if (navResult.status === 'fulfilled') {
-    navList = navResult.value.docs
+    navList = navResult.value
       .map((d) => {
         const data = d.data() as Omit<NavItem, 'id'>;
         return { id: d.id, ...data };
@@ -668,23 +711,76 @@ export async function getArticleBySlug(slug: string): Promise<{
   };
 }
 
-export async function incrementArticleView(postId: string): Promise<boolean> {
+const inFlightOrViewedPostIds = new Set<string>();
+
+export async function incrementArticleView(
+  postId: string,
+  options?: {
+    hasViewed?: (key: string) => boolean;
+    markViewed?: (key: string) => void;
+    unmarkViewed?: (key: string) => void;
+    incrementRemote?: (id: string) => Promise<void>;
+  },
+): Promise<boolean> {
   const cleanId = postId.trim().toLowerCase();
   if (!cleanId || !BLUEPRINT_LIMITS.slugPattern.test(cleanId)) return false;
 
   const sessionKey = `tk_viewed_${cleanId}`;
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage?.getItem(sessionKey)) {
+  const hasSessionViewed = () => {
+    if (inFlightOrViewedPostIds.has(cleanId)) return true;
+    if (options?.hasViewed) return options.hasViewed(sessionKey);
+    try {
+      return typeof window !== 'undefined' && Boolean(window.sessionStorage?.getItem(sessionKey));
+    } catch {
       return false;
     }
-    await updateDoc(doc(db, 'posts', cleanId), {
-      viewsCount: increment(1),
-    });
-    if (typeof window !== 'undefined') {
-      window.sessionStorage?.setItem(sessionKey, '1');
+  };
+  const markSessionViewed = () => {
+    inFlightOrViewedPostIds.add(cleanId);
+    if (options?.markViewed) {
+      options.markViewed(sessionKey);
+      return;
+    }
+    try {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage?.setItem(sessionKey, '1');
+      }
+    } catch {
+      // Storage disabled; in-memory Set still protects current session
+    }
+  };
+  const rollbackSessionViewed = () => {
+    inFlightOrViewedPostIds.delete(cleanId);
+    if (options?.unmarkViewed) {
+      options.unmarkViewed(sessionKey);
+      return;
+    }
+    try {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage?.removeItem(sessionKey);
+      }
+    } catch {
+      // Ignore storage rollback failures
+    }
+  };
+
+  if (hasSessionViewed()) {
+    return false;
+  }
+
+  // Mark synchronously before awaiting network write to prevent StrictMode or double-mount double-counting
+  markSessionViewed();
+  try {
+    if (options?.incrementRemote) {
+      await options.incrementRemote(cleanId);
+    } else {
+      await updateDoc(doc(db, 'posts', cleanId), {
+        viewsCount: increment(1),
+      });
     }
     return true;
   } catch {
+    rollbackSessionViewed();
     return false;
   }
 }
@@ -724,8 +820,8 @@ export async function searchPublicArticles(opts: {
 
 export async function getPublicTags(): Promise<Tag[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'tags'), limit(100)));
-    return snap.docs
+    const docs = await fetchAllDocs('tags');
+    return docs
       .map((d) => {
         const data = d.data() as { name: string; slug: string };
         return { id: d.id, name: data.name, slug: data.slug };
@@ -951,374 +1047,6 @@ export async function updateAdminProfileRecord(
   }
 }
 
-export async function seedInitialNewsroomIfNeeded(user: User, forcePostsOnly = false): Promise<boolean> {
-  if (!isFirebaseAdminActive() || auth.currentUser?.uid !== user.uid) {
-    return false;
-  }
-  const settingsRef = doc(db, 'settings', 'site');
-  const settingsSnap = await getDoc(settingsRef);
-  if (settingsSnap.exists() && !forcePostsOnly) {
-    return false;
-  }
-
-  const batch = writeBatch(db);
-
-  if (!settingsSnap.exists()) {
-    batch.set(settingsRef, {
-      siteName: DEFAULT_SITE_SETTINGS.siteName,
-      tagline: DEFAULT_SITE_SETTINGS.tagline,
-      logoText: DEFAULT_SITE_SETTINGS.logoText,
-      contactEmail: PUBLIC_EDITORIAL_EMAIL,
-      defaultSeoTitle: DEFAULT_SITE_SETTINGS.defaultSeoTitle,
-      defaultSeoDescription: DEFAULT_SITE_SETTINGS.defaultSeoDescription,
-      twitterHandle: DEFAULT_SITE_SETTINGS.twitterHandle,
-      commentsEnabled: false,
-      newsletterHeading: DEFAULT_SITE_SETTINGS.newsletterHeading,
-      newsletterSubheading: DEFAULT_SITE_SETTINGS.newsletterSubheading,
-      tickerText: DEFAULT_SITE_SETTINGS.tickerText,
-      footerAbout: DEFAULT_SITE_SETTINGS.footerAbout,
-      socialLinksJson: DEFAULT_SITE_SETTINGS.socialLinksJson,
-      ga4MeasurementId: '',
-      gscVerificationTag: '',
-      gscSiteUrl: DEFAULT_SITE_SETTINGS.gscSiteUrl,
-      updatedAt: serverTimestamp(),
-    });
-  }
-
-  if (!forcePostsOnly || !(await getDoc(doc(db, 'categories', DEFAULT_CATEGORIES_SEED[0].slug))).exists()) {
-    for (const cat of DEFAULT_CATEGORIES_SEED) {
-      const catRef = doc(db, 'categories', cat.slug);
-      if (!forcePostsOnly || !(await getDoc(catRef)).exists()) {
-        batch.set(catRef, {
-          name: cat.name,
-          slug: cat.slug,
-          description: cat.description,
-          displayOrder: cat.displayOrder,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    }
-  }
-
-  const tagSeed = [
-    { name: 'Diplomacy', slug: 'diplomacy' },
-    { name: 'AI Infrastructure', slug: 'ai-infrastructure' },
-    { name: 'Global Markets', slug: 'global-markets' },
-    { name: 'Clean Energy', slug: 'clean-energy' },
-    { name: 'Semiconductors', slug: 'semiconductors' },
-    { name: 'South Asia', slug: 'south-asia' },
-    { name: 'Climate', slug: 'climate' },
-    { name: 'Urban Transit', slug: 'urban-transit' },
-    { name: 'Athletics', slug: 'athletics' },
-    { name: 'Public Health', slug: 'public-health' },
-  ];
-  for (const t of tagSeed) {
-    const tagRef = doc(db, 'tags', t.slug);
-    if (!forcePostsOnly || !(await getDoc(tagRef)).exists()) {
-      batch.set(tagRef, {
-        name: t.name,
-        slug: t.slug,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  }
-
-  for (const nav of DEFAULT_NAVIGATION_SEED) {
-    const navRef = doc(db, 'navigation', nav.id);
-    if (!forcePostsOnly || !(await getDoc(navRef)).exists()) {
-      batch.set(navRef, {
-        label: nav.label,
-        href: nav.href,
-        location: nav.location,
-        displayOrder: nav.displayOrder,
-        isActive: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  }
-
-  const now = Date.now();
-  const tMs = (daysAgo: number) => now - daysAgo * DAY_MS;
-
-  const samplePosts: Omit<RawPostDoc, 'authorUid' | 'authorEmail' | 'createdAt' | 'updatedAt'>[] = [
-    {
-      title:
-        'Geneva Accord Establishes Binding Cross-Border Standards for Sovereign Compute and Clean Grids',
-      slug: 'geneva-accord-sovereign-compute-clean-grids',
-      excerpt:
-        'Forty-two nations signed a landmark multilateral compact linking cross-border AI data center expansion directly to verifiable renewable grid additions.',
-      content: `<p>GENEVA — After nine months of technical negotiations behind closed doors, trade and energy ministers from forty-two countries formally adopted the Geneva Compute and Grid Accord on Monday morning, tying next-generation artificial intelligence infrastructure directly to measurable clean power expansion.</p>
-<p>Under the binding framework, sovereign cloud operators seeking cross-border data reciprocity must certify that at least eighty percent of incremental baseload capacity is sourced from zero-carbon generation commissioned within the same regional grid.</p>
-<h2>Why Grid Alignment Became Diplomatic Priority</h2>
-<p>Rapid expansion of frontier training clusters has strained municipal substations across Europe, East Asia, and North America. Negotiators noted that without coordinated transmission planning, industrial electricity tariffs risked destabilizing household energy prices.</p>
-<blockquote>"Compute capacity is no longer solely a software question; it is a physical infrastructure treaty involving water, copper, transmission corridors, and regional grid resilience."</blockquote>
-<p>Independent auditors appointed under the Geneva secretariat will publish quarterly load-verification reports beginning in the second quarter of next year, allowing participating states to track compliance transparently.</p>`,
-      featuredImage: heroSummitImg,
-      featuredImageAlt: 'Delegates gathered at curved walnut tables during the Geneva summit',
-      categorySlug: 'world',
-      categoryName: 'World',
-      tagSlugs: ['diplomacy', 'ai-infrastructure', 'clean-energy'],
-      tagNames: ['Diplomacy', 'AI Infrastructure', 'Clean Energy'],
-      authorName: 'Clara Lindqvist',
-      status: 'published',
-      isTrending: true,
-      trendingStartedAtMs: tMs(1),
-      trendingExpiresAtMs: tMs(1) + TEN_DAYS_MS,
-      isBreaking: true,
-      isFeatured: true,
-      editorsChoice: true,
-      seoTitle: 'Geneva Accord Ties AI Compute Expansion to Clean Grid Standards',
-      seoDescription:
-        'Forty-two countries adopt binding multilateral standards linking AI data centers to renewable power infrastructure.',
-      readingTimeMinutes: 5,
-      viewsCount: 18420,
-      scheduledForMs: 0,
-      publishedAtMs: tMs(1),
-    },
-    {
-      title:
-        'Sub-2nm Lithography Race Accelerates as Asian Foundries Lock In Multi-Year Equipment Orders',
-      slug: 'sub-2nm-lithography-race-asian-foundries',
-      excerpt:
-        'High-numerical-aperture optical systems are moving from pilot cleanrooms into high-volume production lines ahead of earlier industry forecasts.',
-      content: `<p>HSINCHU — Semiconductor manufacturing consortia across East Asia have accelerated capital allocations for high-numerical-aperture extreme ultraviolet lithography tools, signaling faster-than-expected readiness for sub-2-nanometer logic nodes.</p>
-<p>Plant engineers interviewed inside newly commissioned cleanrooms report wafer yield stability improving ahead of baseline schedules, driven by updated metrology sensors that detect sub-atomic mask defects in real time.</p>
-<h2>Supply Chain Rebalancing</h2>
-<p>Precision optics suppliers in Europe and specialty chemical manufacturers in Japan have expanded dual-shift production to avoid bottlenecks in photoresists and pellicles.</p>`,
-      featuredImage: techSemiconductorImg,
-      featuredImageAlt:
-        'Engineer inspecting a silicon wafer inside a semiconductor fabrication cleanroom',
-      categorySlug: 'technology',
-      categoryName: 'Technology',
-      tagSlugs: ['semiconductors', 'ai-infrastructure'],
-      tagNames: ['Semiconductors', 'AI Infrastructure'],
-      authorName: 'Kenji Takahashi',
-      status: 'published',
-      isTrending: true,
-      trendingStartedAtMs: tMs(2),
-      trendingExpiresAtMs: tMs(2) + TEN_DAYS_MS,
-      isBreaking: false,
-      isFeatured: true,
-      editorsChoice: true,
-      seoTitle: 'Sub-2nm Semiconductor Lithography Moves Into High-Volume Production',
-      seoDescription:
-        'Leading semiconductor foundries accelerate high-NA EUV lithography deployment and backside power delivery.',
-      readingTimeMinutes: 4,
-      viewsCount: 14930,
-      scheduledForMs: 0,
-      publishedAtMs: tMs(2),
-    },
-    {
-      title:
-        'Lahore Launches Heritage-Integrated Electric Tram Corridor Connecting Historic Core to Tech District',
-      slug: 'lahore-electric-tram-corridor-tech-district',
-      excerpt:
-        'A 28-kilometer dedicated light-rail spine pairs low-vibration heritage preservation with rapid transit linking university campuses and export parks.',
-      content: `<p>LAHORE — Urban planners and conservation architects in Punjab unveiled the first operational segment of Lahore's electric light-rail corridor this week, designed to move 220,000 daily commuters without encroaching on centuries-old sandstone monuments.</p>
-<p>Rather than constructing elevated concrete viaducts through the walled city perimeter, engineers utilized elastomeric rail dampers and subterranean utility ducts to keep ground vibrations below conservation thresholds.</p>
-<h2>Linking Education and Software Corridors</h2>
-<p>The line connects major public universities directly with expanding technology parks in the southern commercial belt, cutting peak-hour travel times from seventy-five minutes to twenty-four minutes.</p>`,
-      featuredImage: pakistanLahoreImg,
-      featuredImageAlt: 'Red sandstone Mughal arch framing Lahore urban skyline at golden hour',
-      categorySlug: 'pakistan',
-      categoryName: 'Pakistan',
-      tagSlugs: ['south-asia', 'urban-transit', 'clean-energy'],
-      tagNames: ['South Asia', 'Urban Transit', 'Clean Energy'],
-      authorName: 'Zainab Qureshi',
-      status: 'published',
-      isTrending: true,
-      trendingStartedAtMs: tMs(3),
-      trendingExpiresAtMs: tMs(3) + TEN_DAYS_MS,
-      isBreaking: true,
-      isFeatured: true,
-      editorsChoice: true,
-      seoTitle: 'Lahore Unveils Heritage-Safe Electric Tram Corridor',
-      seoDescription:
-        'Lahore connects historic districts and modern technology parks with a low-vibration electric light-rail network.',
-      readingTimeMinutes: 4,
-      viewsCount: 16210,
-      scheduledForMs: 0,
-      publishedAtMs: tMs(3),
-    },
-    {
-      title:
-        'Central Banks Signal Measured Rate Path as Industrial Capex Outpaces Consumer Credit',
-      slug: 'central-banks-rate-path-industrial-capex',
-      excerpt:
-        'Fixed-income strategists are recalibrating yield-curve forecasts as sovereign bond issuance meets resilient manufacturing investment.',
-      content: `<p>LONDON — Institutional bond desks across London, Frankfurt, and New York spent the week digesting coordinated commentary from senior monetary policymakers pointing toward a slower, data-anchored easing cycle through the middle of next year.</p>
-<p>While headline consumer goods inflation has stabilized near target ranges, capital investment in grid modernization, logistics automation, and industrial manufacturing continues to absorb long-duration credit.</p>`,
-      featuredImage: businessFinanceImg,
-      featuredImageAlt: 'Global financial district skyscrapers illuminated by early morning sunlight',
-      categorySlug: 'business',
-      categoryName: 'Business',
-      tagSlugs: ['global-markets'],
-      tagNames: ['Global Markets'],
-      authorName: 'Marcus Vance',
-      status: 'published',
-      isTrending: true,
-      trendingStartedAtMs: tMs(5),
-      trendingExpiresAtMs: tMs(5) + TEN_DAYS_MS,
-      isBreaking: false,
-      isFeatured: false,
-      editorsChoice: false,
-      seoTitle: 'Central Banks Signal Measured Rate Path Amid Industrial Capex Boom',
-      seoDescription:
-        'Global bond markets adjust as manufacturing and energy infrastructure investment reshapes monetary policy expectations.',
-      readingTimeMinutes: 4,
-      viewsCount: 11340,
-      scheduledForMs: 0,
-      publishedAtMs: tMs(5),
-    },
-    {
-      title:
-        'Arctic Buoy Telemetry Reveals Deep-Water Warming Shifts Along North Atlantic Shelf',
-      slug: 'arctic-buoy-telemetry-north-atlantic-shelf',
-      excerpt:
-        'Autonomous under-ice drifters deployed by the Svalbard marine consortium recorded unprecedented mid-depth thermal currents this autumn.',
-      content: `<p>TROMSØ — Data recovered from sixty autonomous ocean-profiling drifters operating beneath winter sea ice reveals a measurable northward migration of warm Atlantic intermediate currents along the continental shelf.</p>
-<p>Oceanographers aboard the research vessel Oceanus spent six weeks calibrating acoustic transponders across remote fjords, confirming that deep-layer salinity shifts are altering seasonal ice formation timelines.</p>`,
-      featuredImage: worldClimateImg,
-      featuredImageAlt: 'Arctic research ship and coastal station beside glacial fjords',
-      categorySlug: 'environment',
-      categoryName: 'Environment',
-      tagSlugs: ['climate'],
-      tagNames: ['Climate'],
-      authorName: 'Soren Halvorsen',
-      status: 'published',
-      isTrending: true,
-      trendingStartedAtMs: tMs(7),
-      trendingExpiresAtMs: tMs(7) + TEN_DAYS_MS,
-      isBreaking: false,
-      isFeatured: false,
-      editorsChoice: true,
-      seoTitle: 'Arctic Telemetry Reveals Deep-Water Warming Along Atlantic Shelf',
-      seoDescription:
-        'Autonomous under-ice ocean profilers document shifting Atlantic thermal currents with broad meteorological implications.',
-      readingTimeMinutes: 5,
-      viewsCount: 9850,
-      scheduledForMs: 0,
-      publishedAtMs: tMs(7),
-    },
-    {
-      title:
-        'Championship Distance Finals Shatter Meet Records Under Rain-Slicked Stadium Lights',
-      slug: 'championship-distance-finals-shatter-records',
-      excerpt:
-        'Tactical pacing in the men’s 5,000 meters produced three national marks and a dramatic sprint finish in wet conditions.',
-      content: `<p>GLASGOW — Despite steady evening drizzle sweeping across the oval, an aggressive middle-kilometer surge transformed the championship 5,000-meter final into the fastest tactical race of the outdoor season.</p>
-<p>Three contenders traded the lead through 3,600 meters before closing the final lap in fifty-three seconds flat, drawing a standing ovation from forty-eight thousand spectators.</p>`,
-      featuredImage: sportsStadiumImg,
-      featuredImageAlt: 'Distance runners competing under stadium floodlights in wet evening conditions',
-      categorySlug: 'sports',
-      categoryName: 'Sports',
-      tagSlugs: ['athletics'],
-      tagNames: ['Athletics'],
-      authorName: 'Devon Brooks',
-      status: 'published',
-      isTrending: true,
-      trendingStartedAtMs: tMs(8),
-      trendingExpiresAtMs: tMs(8) + TEN_DAYS_MS,
-      isBreaking: false,
-      isFeatured: false,
-      editorsChoice: false,
-      seoTitle: 'Championship Distance Finals Break Records Under Floodlights',
-      seoDescription:
-        'Tactical pacing and modern track surfacing deliver historic times in the championship 5,000-meter final.',
-      readingTimeMinutes: 3,
-      viewsCount: 8790,
-      scheduledForMs: 0,
-      publishedAtMs: tMs(8),
-    },
-    {
-      title:
-        'Parliamentary Budget Committee Advances Multi-Year Digital Public Infrastructure Bill',
-      slug: 'parliamentary-budget-digital-public-infrastructure',
-      excerpt:
-        'Bipartisan lawmakers backed interoperable municipal tax portals and open procurement registries aimed at cutting administrative delays.',
-      content: `<p>ISLAMABAD — Lawmakers on the joint parliamentary finance committee approved draft legislation on Thursday creating a unified technical architecture for municipal licensing, land registry verification, and public procurement auditing.</p>
-<p>Under the measure, provincial departments retain full administrative authority while adopting open-standard APIs so citizens and small enterprises avoid duplicate paper filings across jurisdictions.</p>`,
-      featuredImage: pakistanLahoreImg,
-      featuredImageAlt: 'Civic skyline view through historic archway',
-      categorySlug: 'politics',
-      categoryName: 'Politics',
-      tagSlugs: ['south-asia'],
-      tagNames: ['South Asia'],
-      authorName: 'Tariq Mahmood',
-      status: 'published',
-      isTrending: false,
-      trendingStartedAtMs: tMs(15),
-      trendingExpiresAtMs: tMs(15) + TEN_DAYS_MS,
-      isBreaking: false,
-      isFeatured: false,
-      editorsChoice: false,
-      seoTitle: 'Digital Public Infrastructure Bill Advances in Parliament',
-      seoDescription:
-        'Lawmakers back unified procurement registries and interoperable municipal portals.',
-      readingTimeMinutes: 4,
-      viewsCount: 6420,
-      scheduledForMs: 0,
-      publishedAtMs: tMs(15),
-    },
-    {
-      title:
-        'Community Clinics Cut Diagnostic Turnaround Using Offline-Capable Portable Ultrasound',
-      slug: 'community-clinics-portable-ultrasound-turnaround',
-      excerpt:
-        'Regional health networks deploying battery-powered imaging units report earlier maternal risk detection across rural districts.',
-      content: `<p>MULTAN — Rural primary health clinics equipped with handheld ultrasound transducers and solar charging packs reduced specialist referral delays by sixty-two percent during an eighteen-month clinical evaluation.</p>
-<p>Because image triage models operate locally on ruggedized tablets without continuous cellular bandwidth, midwives and general physicians can review standardized anatomical views during a single patient visit.</p>`,
-      featuredImage: worldClimateImg,
-      featuredImageAlt: 'Remote field station supporting regional health and climate logistics',
-      categorySlug: 'health',
-      categoryName: 'Health',
-      tagSlugs: ['public-health', 'south-asia'],
-      tagNames: ['Public Health', 'South Asia'],
-      authorName: 'Dr. Ayesha Siddiqui',
-      status: 'published',
-      isTrending: false,
-      trendingStartedAtMs: 0,
-      trendingExpiresAtMs: 0,
-      isBreaking: false,
-      isFeatured: false,
-      editorsChoice: false,
-      seoTitle: 'Portable Ultrasound Units Transform Rural Clinical Triage',
-      seoDescription:
-        'Offline-capable imaging tools help community clinics cut maternal and diagnostic delays.',
-      readingTimeMinutes: 4,
-      viewsCount: 5230,
-      scheduledForMs: 0,
-      publishedAtMs: tMs(6),
-    },
-  ];
-
-  const authorEmail = PUBLIC_EDITORIAL_EMAIL;
-  for (const post of samplePosts) {
-    // Never publish fictional sample stories during first-run setup.
-    // The sample edition is loaded only after an administrator explicitly requests it.
-    const postRef = doc(db, 'posts', post.slug);
-    if (forcePostsOnly && !(await getDoc(postRef)).exists()) {
-      batch.set(postRef, {
-        ...post,
-        authorUid: user.uid,
-        authorEmail,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  }
-
-  try {
-    await batch.commit();
-    return true;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'batch-seed');
-  }
-}
-
 export async function getAdminArticles(): Promise<Article[]> {
   if (!hasActiveAdminSession()) {
     return [];
@@ -1328,8 +1056,8 @@ export async function getAdminArticles(): Promise<Article[]> {
   }
   try {
     const { map: catMap } = await fetchCategoriesMap();
-    const snap = await getDocs(query(collection(db, 'posts'), limit(100)));
-    return snap.docs
+    const docs = await fetchAllDocs('posts');
+    return docs
       .map((d) => hydrateArticle(d.id, d.data() as RawPostDoc, catMap))
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
   } catch (error) {
@@ -1337,67 +1065,114 @@ export async function getAdminArticles(): Promise<Article[]> {
   }
 }
 
-export async function getAdminOverview(): Promise<AdminOverviewData> {
-  if (!hasActiveAdminSession()) {
-    return {
-      stats: {
-        publishedCount: 0,
-        draftCount: 0,
-        scheduledCount: 0,
-        activeTrendingCount: 0,
-        expiredTrendingCount: 0,
-        totalViews: 0,
-        subscriberCount: 0,
-        inquiryCount: 0,
-      },
-      mostViewed: [],
-      recentActivity: [],
-    };
-  }
-  const articles = await getAdminArticles();
-
-  let subscriberCount = 0;
-  let inquiryCount = 0;
-  if (isFirebaseAdminActive()) {
-    try {
-      const countSnap = await getCountFromServer(collection(db, 'subscribers'));
-      subscriberCount = countSnap.data().count;
-    } catch {
-      subscriberCount = 0;
-    }
-
-    try {
-      const inqSnap = await getCountFromServer(collection(db, 'contactInquiries'));
-      inquiryCount = inqSnap.data().count;
-    } catch {
-      inquiryCount = 0;
-    }
-  }
-
-  const now = Date.now();
-  const publishedCount = articles.filter((a) => a.status === 'published').length;
-  const draftCount = articles.filter((a) => a.status === 'draft').length;
-  const scheduledCount = articles.filter((a) => a.status === 'scheduled').length;
+export function buildAdminOverviewFromArticles(
+  articles: Article[],
+  options: {
+    privatePostsAvailable: boolean;
+    subscriberCount: number | null;
+    inquiryCount: number | null;
+    nowMs?: number;
+  },
+): AdminOverviewData {
+  const now = options.nowMs ?? Date.now();
+  const publishedArticles = articles.filter((a) => a.status === 'published');
+  const publishedCount = publishedArticles.length;
+  const draftCount = options.privatePostsAvailable
+    ? articles.filter((a) => a.status === 'draft').length
+    : null;
+  const scheduledCount = options.privatePostsAvailable
+    ? articles.filter((a) => a.status === 'scheduled').length
+    : null;
   const activeTrendingCount = articles.filter((a) => a.isTrendingActive).length;
   const expiredTrendingCount = articles.filter(
     (a) => !a.isTrendingActive && a.trendingExpiresAtMs > 0 && a.trendingExpiresAtMs <= now,
   ).length;
-  const totalViews = articles.reduce((acc, a) => acc + (a.viewsCount || 0), 0);
+  const articlesWithViewDataCount = articles.filter((a) => a.hasViewData).length;
+  const articlesWithoutViewDataCount = articles.length - articlesWithViewDataCount;
+  const totalViews = articles.reduce(
+    (acc, a) => acc + (a.hasViewData ? a.viewsCount : 0),
+    0,
+  );
 
   return {
     stats: {
+      totalArticlesCount: articles.length,
       publishedCount,
       draftCount,
       scheduledCount,
       activeTrendingCount,
       expiredTrendingCount,
       totalViews,
-      subscriberCount,
-      inquiryCount,
+      articlesWithViewDataCount,
+      articlesWithoutViewDataCount,
+      subscriberCount: options.subscriberCount,
+      inquiryCount: options.inquiryCount,
     },
-    mostViewed: [...articles].sort((a, b) => b.viewsCount - a.viewsCount).slice(0, 5),
+    availability: {
+      articlesLoaded: true,
+      privatePostsAvailable: options.privatePostsAvailable,
+      subscribersAvailable: options.subscriberCount !== null,
+      inquiriesAvailable: options.inquiryCount !== null,
+    },
+    mostViewed: [...publishedArticles]
+      .sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0))
+      .slice(0, 5),
     recentActivity: articles.slice(0, 5),
   };
+}
+
+export async function getAdminOverview(preloadedArticles?: Article[]): Promise<AdminOverviewData> {
+  if (!hasActiveAdminSession()) {
+    return {
+      stats: {
+        totalArticlesCount: 0,
+        publishedCount: 0,
+        draftCount: null,
+        scheduledCount: null,
+        activeTrendingCount: 0,
+        expiredTrendingCount: 0,
+        totalViews: 0,
+        articlesWithViewDataCount: 0,
+        articlesWithoutViewDataCount: 0,
+        subscriberCount: null,
+        inquiryCount: null,
+      },
+      availability: {
+        articlesLoaded: false,
+        privatePostsAvailable: false,
+        subscribersAvailable: false,
+        inquiriesAvailable: false,
+      },
+      mostViewed: [],
+      recentActivity: [],
+    };
+  }
+  const articles = preloadedArticles ?? (await getAdminArticles());
+  const privatePostsAvailable = isFirebaseAdminActive();
+
+  let subscriberCount: number | null = null;
+  let inquiryCount: number | null = null;
+  if (privatePostsAvailable) {
+    try {
+      const countSnap = await getCountFromServer(collection(db, 'subscribers'));
+      subscriberCount = countSnap.data().count;
+    } catch {
+      subscriberCount = null;
+    }
+
+    try {
+      const inqSnap = await getCountFromServer(collection(db, 'contactInquiries'));
+      inquiryCount = inqSnap.data().count;
+    } catch {
+      inquiryCount = null;
+    }
+  }
+
+  return buildAdminOverviewFromArticles(articles, {
+    privatePostsAvailable,
+    subscriberCount,
+    inquiryCount,
+  });
 }
 
 export interface PostSavePayload {
@@ -1496,6 +1271,22 @@ export async function saveAdminPost(
     publishedAtMs = now;
   }
 
+  let preservedViewsCount = Math.max(0, Math.floor(existingArticle?.viewsCount || 0));
+  if (existingArticle) {
+    try {
+      const currentRef = doc(db, 'posts', existingArticle.id);
+      const currentSnap = await getDocFromServer(currentRef).catch(() => getDoc(currentRef));
+      if (currentSnap.exists()) {
+        const latestViews = Number((currentSnap.data() as { viewsCount?: unknown }).viewsCount || 0);
+        if (Number.isFinite(latestViews) && latestViews > preservedViewsCount) {
+          preservedViewsCount = Math.floor(latestViews);
+        }
+      }
+    } catch {
+      // Fall back to existingArticle.viewsCount if live read fails
+    }
+  }
+
   const normalizedFields = {
     title: cleanTitle,
     slug: cleanSlug,
@@ -1521,7 +1312,7 @@ export async function saveAdminPost(
     seoTitle: payload.seoTitle.trim().slice(0, BLUEPRINT_LIMITS.seoTitleMaxLength),
     seoDescription: payload.seoDescription.trim().slice(0, BLUEPRINT_LIMITS.seoDescMaxLength),
     readingTimeMinutes: estimateReadingTimeMinutes(cleanContent),
-    viewsCount: Math.max(0, Math.floor(existingArticle?.viewsCount || 0)),
+    viewsCount: preservedViewsCount,
     scheduledForMs: Math.max(0, Math.floor(scheduledForMs)),
     publishedAtMs: Math.max(0, Math.floor(publishedAtMs)),
   };
@@ -1702,8 +1493,8 @@ export async function deleteTagRecord(tagId: string): Promise<void> {
 
 export async function getAdminNavigation(): Promise<NavItem[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'navigation'), limit(50)));
-    return snap.docs
+    const docs = await fetchAllDocs('navigation');
+    return docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<NavItem, 'id'>) }))
       .sort((a, b) => a.location.localeCompare(b.location) || a.displayOrder - b.displayOrder);
   } catch (error) {
@@ -1832,8 +1623,8 @@ export async function getAdminMedia(): Promise<MediaItem[]> {
     return [];
   }
   try {
-    const snap = await getDocs(query(collection(db, 'media'), limit(100)));
-    return snap.docs
+    const docs = await fetchAllDocs('media');
+    return docs
       .map((d) => {
         const data = d.data() as Omit<MediaItem, 'id' | 'createdAt'> & { createdAt?: unknown };
         return {
@@ -1907,8 +1698,8 @@ export async function getAdminContactInquiries(): Promise<ContactInquiry[]> {
     return [];
   }
   try {
-    const snap = await getDocs(query(collection(db, 'contactInquiries'), limit(50)));
-    return snap.docs
+    const docs = await fetchAllDocs('contactInquiries');
+    return docs
       .map((d) => {
         const data = d.data() as Omit<ContactInquiry, 'id' | 'createdAt'> & {
           createdAt?: unknown;
@@ -1948,7 +1739,7 @@ export function subscribeLiveSessions(
     return () => {};
   }
   const path = 'activeSessions';
-  const q = query(collection(db, path), limit(150));
+  const q = query(collection(db, path), orderBy('lastSeenMs', 'desc'), limit(200));
   return onSnapshot(
     q,
     (snap) => {
@@ -1982,14 +1773,14 @@ export function subscribeLiveSessions(
   );
 }
 
-export async function getAnalyticsPageVisits(maxLimit = 500): Promise<PageVisitRecord[]> {
+export async function getAnalyticsPageVisits(): Promise<PageVisitRecord[]> {
   if (!isFirebaseAdminActive()) {
     return [];
   }
   const path = 'pageVisits';
   try {
-    const snap = await getDocs(query(collection(db, path), limit(maxLimit)));
-    return snap.docs
+    const docs = await fetchAllDocs(path, [], 500);
+    return docs
       .map((d) => {
         const data = d.data() as Omit<PageVisitRecord, 'id'>;
         return {

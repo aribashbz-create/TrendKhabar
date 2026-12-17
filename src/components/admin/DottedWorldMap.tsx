@@ -95,9 +95,11 @@ const HEAT_LEVELS = ['#E5E5EA', '#BAE6FD', '#60A5FA', '#0071E3', '#004C99'] as c
 export function DottedWorldMap({
   countries,
   totalVisits,
+  dataUnavailable = false,
 }: {
   countries: CountryVisitDatum[];
   totalVisits: number;
+  dataUnavailable?: boolean;
 }) {
   const [hovered, setHovered] = useState<{
     code: string;
@@ -164,9 +166,11 @@ export function DottedWorldMap({
             Reader Locations
           </h4>
           <p className="text-sm text-[#6E6E73] mt-0.5 font-tabular">
-            {totalVisits > 0
-              ? `${countries.length} ${countries.length === 1 ? 'country' : 'countries'} · ${totalVisits.toLocaleString()} visits`
-              : 'Waiting for visitor data'}
+            {dataUnavailable
+              ? 'Data unavailable'
+              : totalVisits > 0
+                ? `${countries.length} ${countries.length === 1 ? 'country' : 'countries'} · ${totalVisits.toLocaleString()} visits`
+                : 'No location visits recorded yet'}
           </p>
         </div>
 

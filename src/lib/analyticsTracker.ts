@@ -1,4 +1,4 @@
-import { doc, increment, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { BLUEPRINT_LIMITS, db } from './firebase.ts';
 
 export interface VisitorGeo {
@@ -404,84 +404,4 @@ export function trackPublicPageView(input: {
     window.removeEventListener('pagehide', onPageHide);
     void commitDwell();
   };
-}
-
-export async function recordTestAnalyticsVisit(input: {
-  path: string;
-  articleSlug?: string;
-  articleTitle?: string;
-  country: string;
-  countryCode: string;
-  city: string;
-  source: string;
-  deviceType: 'Mobile' | 'Desktop';
-  dwellSeconds?: number;
-  incrementArticleViews?: boolean;
-}): Promise<{ sessionId: string; visitId: string }> {
-  const nowMs = Date.now();
-  const sessionId = sanitizeAsciiId(
-    `sim_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-  );
-  const visitId = sanitizeAsciiId(
-    `pv_sim_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-  );
-  const path = (input.path || '/').trim().slice(0, BLUEPRINT_LIMITS.pathMaxLength) || '/';
-  const articleSlug = (input.articleSlug || '').trim().toLowerCase().slice(0, BLUEPRINT_LIMITS.postSlugMaxLength);
-  const articleTitle = (input.articleTitle || '').trim().slice(0, BLUEPRINT_LIMITS.titleMaxLength);
-  const country = (input.country || 'United States').trim().slice(0, BLUEPRINT_LIMITS.geoLabelMaxLength);
-  const countryCode = (input.countryCode || 'US').trim().toUpperCase().slice(0, BLUEPRINT_LIMITS.countryCodeMaxLength);
-  const city = (input.city || 'New York').trim().slice(0, BLUEPRINT_LIMITS.geoLabelMaxLength);
-  const source = (input.source || 'Google Search').trim().slice(0, BLUEPRINT_LIMITS.geoLabelMaxLength);
-  const deviceType: 'Mobile' | 'Desktop' = input.deviceType === 'Mobile' ? 'Mobile' : 'Desktop';
-
-  await setDoc(doc(db, 'activeSessions', sessionId), {
-    sessionId,
-    path,
-    articleSlug,
-    articleTitle,
-    country,
-    countryCode,
-    city,
-    source,
-    deviceType,
-    lastSeenMs: nowMs,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  await setDoc(doc(db, 'pageVisits', visitId), {
-    sessionId,
-    path,
-    articleSlug,
-    articleTitle,
-    country,
-    countryCode,
-    city,
-    source,
-    deviceType,
-    dwellSeconds: 0,
-    visitedAtMs: nowMs,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  const targetDwell = Math.min(7200, Math.max(0, Math.round(input.dwellSeconds ?? 145)));
-  if (targetDwell > 0) {
-    await updateDoc(doc(db, 'pageVisits', visitId), {
-      dwellSeconds: targetDwell,
-      updatedAt: serverTimestamp(),
-    });
-  }
-
-  if (input.incrementArticleViews && articleSlug && BLUEPRINT_LIMITS.slugPattern.test(articleSlug)) {
-    try {
-      await updateDoc(doc(db, 'posts', articleSlug), {
-        viewsCount: increment(1),
-      });
-    } catch {
-      // Article may not be published or slug missing
-    }
-  }
-
-  return { sessionId, visitId };
 }

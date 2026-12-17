@@ -43,7 +43,6 @@ import {
   type UnifiedAdminSession,
 } from '../lib/adminAuth.ts';
 import {
-  auth,
   googleFirebaseSignIn,
   initWorkspaceAuth,
   isAuthorizedAdminUser,
@@ -61,7 +60,6 @@ import {
   getOrCreateAdminProfile,
   getPublicTags,
   saveAdminPost,
-  seedInitialNewsroomIfNeeded,
   setSecretAdminSessionActive,
   subscribeLiveSessions,
 } from '../lib/newsStore.ts';
@@ -145,6 +143,8 @@ export function AdminDashboardPage({
   const [tags, setTags] = useState<Tag[]>([]);
   const [inquiries, setInquiries] = useState<ContactInquiry[]>([]);
   const [liveSessionsRaw, setLiveSessionsRaw] = useState<ActiveSessionRecord[]>([]);
+  const [liveSessionsLoaded, setLiveSessionsLoaded] = useState(false);
+  const [liveSessionsError, setLiveSessionsError] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [loadingData, setLoadingData] = useState(false);
   const [adminError, setAdminError] = useState('');
@@ -155,6 +155,7 @@ export function AdminDashboardPage({
 
   const [articleFilterStatus, setArticleFilterStatus] = useState('all');
   const [articleSearch, setArticleSearch] = useState('');
+  const [articlePage, setArticlePage] = useState(1);
 
   const authReady = firebaseReady && secretReady;
   const hasGoogleAdmin = Boolean(firebaseUser && isAuthorizedAdminUser(firebaseUser));
@@ -230,9 +231,24 @@ export function AdminDashboardPage({
 
   useEffect(() => {
     if (!isAdminAuthenticated) return;
-    const unsub = subscribeLiveSessions((sessions) => {
-      setLiveSessionsRaw(sessions);
-    });
+    if (!hasGoogleAdmin) {
+      setLiveSessionsRaw([]);
+      setLiveSessionsLoaded(false);
+      setLiveSessionsError('');
+      return;
+    }
+    setLiveSessionsError('');
+    const unsub = subscribeLiveSessions(
+      (sessions) => {
+        setLiveSessionsRaw(sessions);
+        setLiveSessionsLoaded(true);
+        setLiveSessionsError('');
+      },
+      (err) => {
+        setLiveSessionsLoaded(false);
+        setLiveSessionsError(err.message);
+      },
+    );
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 15_000);
@@ -240,7 +256,7 @@ export function AdminDashboardPage({
       unsub();
       window.clearInterval(timer);
     };
-  }, [isAdminAuthenticated]);
+  }, [isAdminAuthenticated, hasGoogleAdmin]);
 
   const liveVisitorCount = useMemo(
     () =>
@@ -257,9 +273,9 @@ export function AdminDashboardPage({
     setLoadingData(true);
     setAdminError('');
     try {
-      const [ov, arts, cats, tgs, inqs] = await Promise.all([
-        getAdminOverview(),
-        getAdminArticles(),
+      const arts = await getAdminArticles();
+      const [ov, cats, tgs, inqs] = await Promise.all([
+        getAdminOverview(arts),
         getAdminCategories(),
         getPublicTags(),
         getAdminContactInquiries(),
@@ -270,6 +286,7 @@ export function AdminDashboardPage({
       setTags(tgs);
       setInquiries(inqs);
     } catch (err) {
+      setOverview(null);
       setAdminError(
         err instanceof Error
           ? err.message
@@ -292,14 +309,6 @@ export function AdminDashboardPage({
         const adminProfile = await getOrCreateAdminProfile(activeSession);
         if (!active) return;
         setProfile(adminProfile);
-        if (hasGoogleAdmin && firebaseUser && auth.currentUser) {
-          const seeded = await seedInitialNewsroomIfNeeded(firebaseUser);
-          if (!active) return;
-          if (seeded) {
-            await onRefreshBootstrap();
-            if (!active) return;
-          }
-        }
         await loadAllAdminData();
       } catch (err) {
         if (active) {
@@ -392,25 +401,6 @@ export function AdminDashboardPage({
     await Promise.allSettled([logoutSecretSession(), workspaceLogOut()]);
     const nextStatus = await fetchAdminAuthStatus().catch(() => authStatus);
     setAuthStatus(nextStatus);
-  };
-
-  const handleSeedSampleEdition = async () => {
-    if (!firebaseUser || !isAuthorizedAdminUser(firebaseUser)) return;
-    setLoadingData(true);
-    setAdminError('');
-    setAdminNotice('');
-    try {
-      await seedInitialNewsroomIfNeeded(firebaseUser, true);
-      await loadAllAdminData();
-      await onRefreshBootstrap();
-      setAdminNotice('Sample articles published.');
-    } catch (err) {
-      setAdminError(
-        err instanceof Error ? err.message : 'Unable to load sample articles.',
-      );
-    } finally {
-      setLoadingData(false);
-    }
   };
 
   const handleDeleteArticle = async (id: string) => {
@@ -718,17 +708,43 @@ export function AdminDashboardPage({
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
-  const filteredArticles = articles.filter((a) => {
-    const matchesStatus =
-      articleFilterStatus === 'all' || a.status === articleFilterStatus;
-    const q = articleSearch.trim().toLowerCase();
-    const matchesSearch =
-      !q ||
-      a.title.toLowerCase().includes(q) ||
-      (a.category?.name || '').toLowerCase().includes(q) ||
-      a.authorName.toLowerCase().includes(q);
-    return matchesStatus && matchesSearch;
-  });
+  const ADMIN_POSTS_PAGE_SIZE = 25;
+
+  const statusCounts = useMemo(
+    () => ({
+      all: articles.length,
+      published: articles.filter((a) => a.status === 'published').length,
+      draft: articles.filter((a) => a.status === 'draft').length,
+      scheduled: articles.filter((a) => a.status === 'scheduled').length,
+    }),
+    [articles],
+  );
+
+  const filteredArticles = useMemo(
+    () =>
+      articles.filter((a) => {
+        const matchesStatus =
+          articleFilterStatus === 'all' || a.status === articleFilterStatus;
+        const q = articleSearch.trim().toLowerCase();
+        const matchesSearch =
+          !q ||
+          a.title.toLowerCase().includes(q) ||
+          (a.category?.name || '').toLowerCase().includes(q) ||
+          a.authorName.toLowerCase().includes(q);
+        return matchesStatus && matchesSearch;
+      }),
+    [articles, articleFilterStatus, articleSearch],
+  );
+
+  const totalArticlePages = Math.max(
+    1,
+    Math.ceil(filteredArticles.length / ADMIN_POSTS_PAGE_SIZE),
+  );
+  const safeArticlePage = Math.min(articlePage, totalArticlePages);
+  const paginatedArticles = useMemo(() => {
+    const startIdx = (safeArticlePage - 1) * ADMIN_POSTS_PAGE_SIZE;
+    return filteredArticles.slice(startIdx, startIdx + ADMIN_POSTS_PAGE_SIZE);
+  }, [filteredArticles, safeArticlePage]);
 
   const selectTab = (id: AdminTab) => {
     setTab(id);
@@ -875,16 +891,6 @@ export function AdminDashboardPage({
               <span>Refresh</span>
             </button>
 
-            {articles.length === 0 && !loadingData && hasGoogleAdmin && (
-              <button
-                type="button"
-                onClick={() => void handleSeedSampleEdition()}
-                className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer"
-              >
-                Load Sample Articles
-              </button>
-            )}
-
             <button
               type="button"
               onClick={openNewArticleEditor}
@@ -954,34 +960,103 @@ export function AdminDashboardPage({
                 <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
                   <div className="flex items-center justify-between text-sm font-medium text-[#6E6E73]">
                     <span>Live Visitors</span>
-                    <span className="inline-flex h-2.5 w-2.5 rounded-full bg-[#16A34A]" />
+                    <span
+                      className={`inline-flex h-2.5 w-2.5 rounded-full ${
+                        hasGoogleAdmin && !liveSessionsError
+                          ? 'bg-[#16A34A]'
+                          : 'bg-[#D2D2D7]'
+                      }`}
+                    />
                   </div>
-                  <div className="font-tabular text-[30px] font-bold text-[#1D1D1F] mt-2 leading-tight">
-                    {liveVisitorCount.toLocaleString()}
+                  <div
+                    className={`font-tabular font-bold text-[#1D1D1F] mt-2 leading-tight ${
+                      !hasGoogleAdmin || liveSessionsError || !liveSessionsLoaded
+                        ? 'text-lg'
+                        : 'text-[30px]'
+                    }`}
+                  >
+                    {!hasGoogleAdmin || liveSessionsError
+                      ? 'Data unavailable'
+                      : !liveSessionsLoaded
+                        ? 'Loading...'
+                        : liveVisitorCount.toLocaleString()}
                   </div>
-                  <div className="text-[13px] text-[#6E6E73] mt-1">Reading right now</div>
+                  <div className="text-[13px] text-[#6E6E73] mt-1">
+                    {!hasGoogleAdmin
+                      ? 'Connect Google for live sessions'
+                      : liveSessionsError
+                        ? 'Session query failed'
+                        : 'Reading right now'}
+                  </div>
                 </div>
 
                 {[
                   {
                     label: 'Published Posts',
-                    value: (overview?.stats.publishedCount ?? 0).toLocaleString(),
+                    value:
+                      loadingData && !overview
+                        ? 'Loading...'
+                        : !overview || !overview.availability.articlesLoaded
+                          ? 'Data unavailable'
+                          : overview.stats.publishedCount.toLocaleString(),
+                    isLargeNumeric: Boolean(overview && overview.availability.articlesLoaded),
                     hint: 'Live on site',
                   },
                   {
                     label: 'Drafts',
-                    value: (overview?.stats.draftCount ?? 0).toLocaleString(),
-                    hint: 'Unpublished',
+                    value:
+                      loadingData && !overview
+                        ? 'Loading...'
+                        : !overview || !overview.availability.privatePostsAvailable || overview.stats.draftCount === null
+                          ? 'Data unavailable'
+                          : overview.stats.draftCount.toLocaleString(),
+                    isLargeNumeric: Boolean(
+                      overview &&
+                        overview.availability.privatePostsAvailable &&
+                        overview.stats.draftCount !== null,
+                    ),
+                    hint:
+                      overview?.availability.privatePostsAvailable &&
+                      overview.stats.scheduledCount !== null
+                        ? `${overview.stats.scheduledCount.toLocaleString()} scheduled`
+                        : 'Connect Google to view drafts',
                   },
                   {
                     label: 'Trending Now',
-                    value: (overview?.stats.activeTrendingCount ?? 0).toLocaleString(),
-                    hint: 'Featured stories',
+                    value:
+                      loadingData && !overview
+                        ? 'Loading...'
+                        : !overview || !overview.availability.articlesLoaded
+                          ? 'Data unavailable'
+                          : overview.stats.activeTrendingCount.toLocaleString(),
+                    isLargeNumeric: Boolean(overview && overview.availability.articlesLoaded),
+                    hint: 'Active featured stories',
                   },
                   {
-                    label: 'Total Reads',
-                    value: (overview?.stats.totalViews ?? 0).toLocaleString(),
-                    hint: 'All-time article views',
+                    label: 'Total Article Views',
+                    value:
+                      loadingData && !overview
+                        ? 'Loading...'
+                        : !overview || !overview.availability.articlesLoaded
+                          ? 'Data unavailable'
+                          : overview.stats.totalArticlesCount > 0 &&
+                              overview.stats.articlesWithViewDataCount === 0
+                            ? 'No view data recorded'
+                            : overview.stats.totalViews.toLocaleString(),
+                    isLargeNumeric: Boolean(
+                      overview &&
+                        overview.availability.articlesLoaded &&
+                        !(
+                          overview.stats.totalArticlesCount > 0 &&
+                          overview.stats.articlesWithViewDataCount === 0
+                        ),
+                    ),
+                    hint:
+                      overview?.availability.articlesLoaded
+                        ? overview.availability.privatePostsAvailable
+                          ? `Across ${overview.stats.totalArticlesCount.toLocaleString()} total articles`
+                          : `Published articles only (${overview.stats.publishedCount.toLocaleString()})`
+                        : 'Firestore viewsCount sum',
                   },
                 ].map((stat) => (
                   <div
@@ -989,12 +1064,82 @@ export function AdminDashboardPage({
                     className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
                   >
                     <div className="text-sm font-medium text-[#6E6E73]">{stat.label}</div>
-                    <div className="font-tabular text-[30px] font-bold text-[#1D1D1F] mt-2 leading-tight">
+                    <div
+                      className={`font-tabular font-bold text-[#1D1D1F] mt-2 leading-tight ${
+                        stat.isLargeNumeric ? 'text-[30px]' : 'text-lg'
+                      }`}
+                    >
                       {stat.value}
                     </div>
                     <div className="text-[13px] text-[#6E6E73] mt-1">{stat.hint}</div>
                   </div>
                 ))}
+              </div>
+
+              <div className="bg-white border border-[#E5E5EA] rounded-2xl px-5 py-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex flex-wrap items-center justify-between gap-4 text-sm text-[#6E6E73]">
+                <div className="flex flex-wrap items-center gap-x-6 gap-y-2 font-tabular">
+                  <span>
+                    Total Articles:{' '}
+                    <strong className="text-[#1D1D1F]">
+                      {overview?.availability.articlesLoaded
+                        ? overview.stats.totalArticlesCount.toLocaleString()
+                        : loadingData
+                          ? 'Loading...'
+                          : 'Data unavailable'}
+                    </strong>
+                  </span>
+                  <span>
+                    Scheduled:{' '}
+                    <strong className="text-[#1D1D1F]">
+                      {overview?.availability.privatePostsAvailable &&
+                      overview.stats.scheduledCount !== null
+                        ? overview.stats.scheduledCount.toLocaleString()
+                        : loadingData && !overview
+                          ? 'Loading...'
+                          : 'Data unavailable'}
+                    </strong>
+                  </span>
+                  <span>
+                    Categories:{' '}
+                    <strong className="text-[#1D1D1F]">
+                      {loadingData && articles.length === 0 && categories.length === 0
+                        ? 'Loading...'
+                        : adminError && categories.length === 0
+                          ? 'Data unavailable'
+                          : categories.length.toLocaleString()}
+                    </strong>
+                  </span>
+                  <span>
+                    Subscribers:{' '}
+                    <strong className="text-[#1D1D1F]">
+                      {overview?.availability.subscribersAvailable &&
+                      overview.stats.subscriberCount !== null
+                        ? overview.stats.subscriberCount.toLocaleString()
+                        : loadingData && !overview
+                          ? 'Loading...'
+                          : 'Data unavailable'}
+                    </strong>
+                  </span>
+                  <span>
+                    Reader Messages:{' '}
+                    <strong className="text-[#1D1D1F]">
+                      {overview?.availability.inquiriesAvailable &&
+                      overview.stats.inquiryCount !== null
+                        ? overview.stats.inquiryCount.toLocaleString()
+                        : loadingData && !overview
+                          ? 'Loading...'
+                          : 'Data unavailable'}
+                    </strong>
+                  </span>
+                </div>
+                {overview &&
+                  overview.availability.articlesLoaded &&
+                  overview.stats.articlesWithoutViewDataCount > 0 && (
+                    <span className="text-[13px] text-[#B45309]">
+                      {overview.stats.articlesWithoutViewDataCount.toLocaleString()} article
+                      {overview.stats.articlesWithoutViewDataCount === 1 ? '' : 's'} with missing view field
+                    </span>
+                  )}
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1012,7 +1157,15 @@ export function AdminDashboardPage({
                     </button>
                   </div>
                   <div className="divide-y divide-[#E5E5EA]">
-                    {(overview?.mostViewed ?? []).length === 0 ? (
+                    {loadingData && !overview ? (
+                      <div className="px-6 py-10 text-center text-[15px] text-[#6E6E73]">
+                        Loading published articles...
+                      </div>
+                    ) : !overview || !overview.availability.articlesLoaded ? (
+                      <div className="px-6 py-10 text-center text-[15px] text-[#6E6E73]">
+                        Data unavailable. Refresh or check your connection.
+                      </div>
+                    ) : overview.mostViewed.length === 0 ? (
                       <div className="px-6 py-10 text-center space-y-3">
                         <p className="text-[15px] text-[#6E6E73]">
                           No published articles yet. Write your first story to see live performance here.
@@ -1027,7 +1180,7 @@ export function AdminDashboardPage({
                         </button>
                       </div>
                     ) : (
-                      (overview?.mostViewed ?? []).map((item) => (
+                      overview.mostViewed.map((item) => (
                         <div
                           key={item.id}
                           className="px-6 py-4 flex items-center justify-between gap-4 hover:bg-[#F5F5F7]/60 transition-colors"
@@ -1037,11 +1190,14 @@ export function AdminDashboardPage({
                               {item.title}
                             </div>
                             <div className="text-[13px] text-[#6E6E73] mt-0.5">
-                              {item.categoryName} · {formatEditorialDate(item.publishedAt)}
+                              {item.categoryName || 'Uncategorized'} ·{' '}
+                              {formatEditorialDate(item.publishedAt)}
                             </div>
                           </div>
                           <div className="text-[15px] font-semibold font-tabular text-[#0071E3] shrink-0">
-                            {(item.viewsCount || 0).toLocaleString()} reads
+                            {item.hasViewData
+                              ? `${item.viewsCount.toLocaleString()} views`
+                              : 'No view data recorded'}
                           </div>
                         </div>
                       ))
@@ -1138,16 +1294,31 @@ export function AdminDashboardPage({
                   <div className="inline-flex flex-wrap items-center gap-1 bg-[#F5F5F7] p-1 rounded-xl">
                     {(
                       [
-                        { id: 'all', label: 'All' },
-                        { id: 'published', label: 'Published' },
-                        { id: 'draft', label: 'Drafts' },
-                        { id: 'scheduled', label: 'Scheduled' },
+                        {
+                          id: 'all',
+                          label: `All (${statusCounts.all.toLocaleString()})`,
+                        },
+                        {
+                          id: 'published',
+                          label: `Published (${statusCounts.published.toLocaleString()})`,
+                        },
+                        {
+                          id: 'draft',
+                          label: `Drafts (${hasGoogleAdmin ? statusCounts.draft.toLocaleString() : '—'})`,
+                        },
+                        {
+                          id: 'scheduled',
+                          label: `Scheduled (${hasGoogleAdmin ? statusCounts.scheduled.toLocaleString() : '—'})`,
+                        },
                       ] as const
                     ).map((st) => (
                       <button
                         key={st.id}
                         type="button"
-                        onClick={() => setArticleFilterStatus(st.id)}
+                        onClick={() => {
+                          setArticleFilterStatus(st.id);
+                          setArticlePage(1);
+                        }}
                         className={`min-h-[38px] px-4 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                           articleFilterStatus === st.id
                             ? 'bg-white text-[#1D1D1F] shadow-xs'
@@ -1162,20 +1333,38 @@ export function AdminDashboardPage({
                   <input
                     type="search"
                     value={articleSearch}
-                    onChange={(e) => setArticleSearch(e.target.value)}
+                    onChange={(e) => {
+                      setArticleSearch(e.target.value);
+                      setArticlePage(1);
+                    }}
                     placeholder="Search articles by title, category, or author..."
                     className="min-h-[42px] rounded-xl border border-[#D2D2D7] bg-white px-4 py-2 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] w-full md:w-80 focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
                   />
                 </div>
 
                 <div className="bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] overflow-x-auto">
+                  <div className="px-5 py-3 border-b border-[#E5E5EA] flex flex-wrap items-center justify-between gap-2 text-[13px] text-[#6E6E73] font-tabular">
+                    <span>
+                      {filteredArticles.length === 0
+                        ? `Showing 0 of ${articles.length.toLocaleString()} loaded articles`
+                        : `Showing ${((safeArticlePage - 1) * ADMIN_POSTS_PAGE_SIZE + 1).toLocaleString()}–${Math.min(
+                            safeArticlePage * ADMIN_POSTS_PAGE_SIZE,
+                            filteredArticles.length,
+                          ).toLocaleString()} of ${filteredArticles.length.toLocaleString()} matching articles (${articles.length.toLocaleString()} total in database)`}
+                    </span>
+                    {!hasGoogleAdmin && (
+                      <span className="text-[#9A3412]">
+                        Showing published posts only (Connect Google for drafts &amp; scheduled)
+                      </span>
+                    )}
+                  </div>
                   <table className="w-full text-left">
                     <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73]">
                       <tr>
                         <th className="py-3.5 px-5">Article</th>
                         <th className="py-3.5 px-4">Category</th>
                         <th className="py-3.5 px-4">Status</th>
-                        <th className="py-3.5 px-4 text-right">Reads</th>
+                        <th className="py-3.5 px-4 text-right">Article Views</th>
                         <th className="py-3.5 px-5 text-right">Actions</th>
                       </tr>
                     </thead>
@@ -1186,11 +1375,21 @@ export function AdminDashboardPage({
                             Loading articles...
                           </td>
                         </tr>
+                      ) : !overview && adminError ? (
+                        <tr>
+                          <td colSpan={5} className="py-10 text-center text-[#6E6E73]">
+                            Data unavailable. Unable to load articles from Firestore.
+                          </td>
+                        </tr>
                       ) : filteredArticles.length === 0 ? (
                         <tr>
                           <td colSpan={5} className="py-10 text-center space-y-3">
                             <div className="text-[15px] text-[#6E6E73]">
-                              No matching articles found.
+                              {!hasGoogleAdmin &&
+                              (articleFilterStatus === 'draft' ||
+                                articleFilterStatus === 'scheduled')
+                                ? 'Data unavailable — Draft and scheduled articles require connecting an authorized Google publisher account.'
+                                : 'No matching articles found.'}
                             </div>
                             <button
                               type="button"
@@ -1203,7 +1402,7 @@ export function AdminDashboardPage({
                           </td>
                         </tr>
                       ) : (
-                        filteredArticles.map((art) => (
+                        paginatedArticles.map((art) => (
                           <tr
                             key={art.id}
                             className="hover:bg-[#F5F5F7]/60 transition-colors"
@@ -1219,7 +1418,7 @@ export function AdminDashboardPage({
                               </div>
                             </td>
                             <td className="py-4 px-4 text-[#1D1D1F] whitespace-nowrap">
-                              {art.category?.name || 'General'}
+                              {art.category?.name || 'Uncategorized'}
                             </td>
                             <td className="py-4 px-4 whitespace-nowrap">
                               <span
@@ -1244,7 +1443,13 @@ export function AdminDashboardPage({
                               </span>
                             </td>
                             <td className="py-4 px-4 text-right font-tabular text-[#1D1D1F] whitespace-nowrap">
-                              {art.viewsCount.toLocaleString()}
+                              {art.hasViewData ? (
+                                art.viewsCount.toLocaleString()
+                              ) : (
+                                <span className="text-sm text-[#6E6E73]">
+                                  No view data recorded
+                                </span>
+                              )}
                             </td>
                             <td className="py-4 px-5 text-right whitespace-nowrap">
                               {confirmDeleteArticleId === art.id ? (
@@ -1312,6 +1517,33 @@ export function AdminDashboardPage({
                       )}
                     </tbody>
                   </table>
+                  {filteredArticles.length > ADMIN_POSTS_PAGE_SIZE && (
+                    <div className="px-5 py-3.5 border-t border-[#E5E5EA] flex items-center justify-between gap-4">
+                      <span className="text-sm text-[#6E6E73] font-tabular">
+                        Page {safeArticlePage} of {totalArticlePages}
+                      </span>
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={safeArticlePage <= 1}
+                          onClick={() => setArticlePage((p) => Math.max(1, p - 1))}
+                          className="min-h-[36px] px-3.5 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-40"
+                        >
+                          Previous
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeArticlePage >= totalArticlePages}
+                          onClick={() =>
+                            setArticlePage((p) => Math.min(totalArticlePages, p + 1))
+                          }
+                          className="min-h-[36px] px-3.5 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-40"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             ))}

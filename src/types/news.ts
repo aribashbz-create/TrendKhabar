@@ -43,6 +43,7 @@ export interface Article {
   seoDescription: string;
   readingTimeMinutes: number;
   viewsCount: number;
+  hasViewData: boolean;
   scheduledFor: string | null;
   scheduledForMs: number;
   publishedAt: string | null;
@@ -137,14 +138,23 @@ export interface HomeData {
 
 export interface AdminOverviewData {
   stats: {
+    totalArticlesCount: number;
     publishedCount: number;
-    draftCount: number;
-    scheduledCount: number;
+    draftCount: number | null;
+    scheduledCount: number | null;
     activeTrendingCount: number;
     expiredTrendingCount: number;
     totalViews: number;
-    subscriberCount: number;
-    inquiryCount: number;
+    articlesWithViewDataCount: number;
+    articlesWithoutViewDataCount: number;
+    subscriberCount: number | null;
+    inquiryCount: number | null;
+  };
+  availability: {
+    articlesLoaded: boolean;
+    privatePostsAvailable: boolean;
+    subscribersAvailable: boolean;
+    inquiriesAvailable: boolean;
   };
   mostViewed: Article[];
   recentActivity: Article[];

@@ -42,11 +42,16 @@ export function MediaLibraryView({
   const [needsDriveAuth, setNeedsDriveAuth] = useState(false);
   const [pendingPublicShare, setPendingPublicShare] = useState<PickedDriveImage | null>(null);
 
+  const [authBlocked, setAuthBlocked] = useState(false);
+
   const loadMedia = async () => {
     if (!auth.currentUser || !isAuthorizedAdminUser(auth.currentUser)) {
+      setAuthBlocked(true);
+      setItems([]);
       setLoading(false);
       return;
     }
+    setAuthBlocked(false);
     setLoading(true);
     setError('');
     try {
@@ -60,7 +65,10 @@ export function MediaLibraryView({
   };
 
   useEffect(() => {
-    void loadMedia();
+    const unsub = auth.onAuthStateChanged(() => {
+      void loadMedia();
+    });
+    return () => unsub();
   }, []);
 
   const launchDrivePicker = async (tokenOverride?: string) => {
@@ -301,6 +309,14 @@ export function MediaLibraryView({
           <div className="aspect-[4/3] rounded-xl bg-[#F5F5F7] animate-pulse" />
           <div className="aspect-[4/3] rounded-xl bg-[#F5F5F7] animate-pulse" />
           <div className="aspect-[4/3] rounded-xl bg-[#F5F5F7] animate-pulse" />
+        </div>
+      ) : authBlocked && items.length === 0 ? (
+        <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center text-[15px] text-[#6E6E73]">
+          Saved photos unavailable — Connect an authorized Google publisher account to view and manage media library assets.
+        </div>
+      ) : error && items.length === 0 ? (
+        <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center text-[15px] text-[#6E6E73]">
+          Data unavailable — Unable to load saved photos from Firestore.
         </div>
       ) : filteredItems.length === 0 ? (
         <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center text-[15px] text-[#6E6E73]">
