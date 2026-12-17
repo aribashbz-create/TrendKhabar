@@ -549,6 +549,18 @@ export function AdminDashboardPage({
             </div>
           )}
 
+          {secretReady && !authStatus.envConfigured && !authStatus.needsSetup && !setupMode && (
+            <div className="bg-[#FFF7ED] border border-[#FED7AA] rounded-xl px-4 py-3 text-sm text-[#9A3412]">
+              <p className="font-semibold mb-1">Production login is not configured.</p>
+              <p>
+                Add <code>ADMIN_USERNAME</code>, <code>ADMIN_PASSWORD</code>, and{' '}
+                <code>SESSION_SECRET</code> under Cloudflare Pages → Trend Khabar → Settings →
+                Variables and Secrets → Production. Google AI Studio Secrets do not automatically
+                transfer to Cloudflare Pages. Save the variables and create a new Production deployment.
+              </p>
+            </div>
+          )}
+
           <form onSubmit={handleCredentialSubmit} className="space-y-4">
             {setupMode && (
               <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl px-4 py-3 text-sm text-[#6E6E73]">
