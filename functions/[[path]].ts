@@ -93,17 +93,57 @@ async function verifySession(token: string | undefined, secret: string): Promise
 function cookieValue(request: Request, key: string): string | undefined {
   const pair = request.headers.get('Cookie')?.split(';').map((part) => part.trim())
     .find((part) => part.startsWith(`${key}=`));
-  return pair?.slice(key.length + 1);
+  if (!pair) return undefined;
+  const raw = pair.slice(key.length + 1);
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+async function constantTimeEqual(a: string, b: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(a)),
+    crypto.subtle.digest('SHA-256', encoder.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(digestA);
+  const bytesB = new Uint8Array(digestB);
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i += 1) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
+function getConfiguredEnv(env: Record<string, string | undefined>): {
+  adminUsername: string;
+  adminPassword: string;
+  sessionSecret: string;
+} | null {
+  const adminUsername = (env.ADMIN_USERNAME || '').trim();
+  const adminPassword = env.ADMIN_PASSWORD || '';
+  const sessionSecret = (env.SESSION_SECRET || '').trim();
+  if (!adminUsername || !adminPassword || !sessionSecret) {
+    return null;
+  }
+  return { adminUsername, adminPassword, sessionSecret };
 }
 
 function isTrustedRequest(request: Request): boolean {
   const origin = request.headers.get('Origin');
-  if (request.headers.get('X-Requested-With') === 'XMLHttpRequest') return true;
-  try {
-    return Boolean(origin && new URL(origin).host === new URL(request.url).host);
-  } catch {
-    return false;
+  if (origin) {
+    try {
+      const host = (request.headers.get('X-Forwarded-Host') || new URL(request.url).host)
+        .split(',')[0]
+        .trim();
+      return new URL(origin).host === host;
+    } catch {
+      return false;
+    }
   }
+  return request.headers.get('X-Requested-With') === 'XMLHttpRequest';
 }
 
 function cookieHeader(token: string, request: Request): string {
@@ -112,8 +152,13 @@ function cookieHeader(token: string, request: Request): string {
 }
 
 async function requireAdmin(request: Request, env: Record<string, string | undefined>): Promise<boolean> {
-  const session = await verifySession(cookieValue(request, SESSION_COOKIE), env.SESSION_SECRET || '');
-  if (session && session.username.toLowerCase() === (env.ADMIN_USERNAME || '').trim().toLowerCase()) return true;
+  const configured = getConfiguredEnv(env);
+  if (configured) {
+    const session = await verifySession(cookieValue(request, SESSION_COOKIE), configured.sessionSecret);
+    if (session && (await constantTimeEqual(session.username, configured.adminUsername))) {
+      return true;
+    }
+  }
   return Boolean(await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined));
 }
 
@@ -123,13 +168,16 @@ async function handleApi(context: PagesContext): Promise<Response> {
   const { pathname } = url;
 
   if (pathname === '/api/auth/status' && request.method === 'GET') {
-    const configured = Boolean(env.ADMIN_USERNAME && env.ADMIN_PASSWORD && env.SESSION_SECRET);
+    const configured = Boolean(getConfiguredEnv(env));
     return json({ envConfigured: configured, needsSetup: false });
   }
   if (pathname === '/api/auth/session' && request.method === 'GET') {
-    const payload = await verifySession(cookieValue(request, SESSION_COOKIE), env.SESSION_SECRET || '');
-    const username = (env.ADMIN_USERNAME || '').trim();
-    if (!payload || payload.username.toLowerCase() !== username.toLowerCase()) {
+    const configured = getConfiguredEnv(env);
+    if (!configured) {
+      return json({ authenticated: false, user: null });
+    }
+    const payload = await verifySession(cookieValue(request, SESSION_COOKIE), configured.sessionSecret);
+    if (!payload || !(await constantTimeEqual(payload.username, configured.adminUsername))) {
       return json({ authenticated: false, user: null });
     }
     return json({ authenticated: true, user: {
@@ -139,18 +187,26 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
   if (pathname === '/api/auth/login' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const configured = getConfiguredEnv(env);
+    if (!configured) {
+      return json({ error: 'Admin login is not configured. Set ADMIN_USERNAME, ADMIN_PASSWORD, and SESSION_SECRET in Cloudflare Pages settings.' }, 503);
+    }
     const body = await request.json().catch(() => ({})) as { username?: unknown; password?: unknown };
     const username = typeof body.username === 'string' ? body.username.trim() : '';
     const password = typeof body.password === 'string' ? body.password : '';
-    if (!env.ADMIN_USERNAME || !env.ADMIN_PASSWORD || !env.SESSION_SECRET) {
-      return json({ error: 'Configure ADMIN_USERNAME, ADMIN_PASSWORD, and SESSION_SECRET in Cloudflare Pages settings.' }, 503);
+    if (!username || !password) {
+      return json({ error: 'Please enter both username and password.' }, 400);
     }
-    if (username !== env.ADMIN_USERNAME.trim() || password !== env.ADMIN_PASSWORD) {
+    const [userOk, passOk] = await Promise.all([
+      constantTimeEqual(username, configured.adminUsername),
+      constantTimeEqual(password, configured.adminPassword),
+    ]);
+    if (!userOk || !passOk) {
       return json({ error: 'Invalid username or password.' }, 401);
     }
-    const token = await signSession({ username, exp: Date.now() + SESSION_TTL_SECONDS * 1000 }, env.SESSION_SECRET);
+    const token = await signSession({ username: configured.adminUsername, exp: Date.now() + SESSION_TTL_SECONDS * 1000 }, configured.sessionSecret);
     return json({ authenticated: true, user: {
-      uid: 'secret-admin', username, displayName: username,
+      uid: 'secret-admin', username: configured.adminUsername, displayName: configured.adminUsername,
       email: 'Admin@trendkhabar.com', photoURL: null, provider: 'secret-env',
     } }, 200, { 'Set-Cookie': cookieHeader(token, request) });
   }

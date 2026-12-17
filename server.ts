@@ -287,29 +287,8 @@ app.post('/api/auth/login', (req, res) => {
 
   const envCreds = getEnvAdminCredentials();
   if (envCreds) {
-    const cleanEnvUser = envCreds.username.replace(/^["']|["']$/g, '').trim();
-    const cleanEnvPass = envCreds.password.replace(/^["']|["']$/g, '').trim();
-
-    const normalizedUser = username.toLowerCase();
-    const normalizedEnv = cleanEnvUser.toLowerCase();
-    const transposedEnv = normalizedEnv
-      .replace(/shahabz/g, 'shahbaz')
-      .replace(/shahbaz/g, 'shahabz');
-    const transposedInput = normalizedUser
-      .replace(/shahabz/g, 'shahbaz')
-      .replace(/shahbaz/g, 'shahabz');
-
-    const userOk =
-      constantTimeStringEqual(normalizedUser, normalizedEnv) ||
-      constantTimeStringEqual(normalizedUser, envCreds.username.toLowerCase()) ||
-      constantTimeStringEqual(normalizedUser, transposedEnv) ||
-      constantTimeStringEqual(transposedInput, normalizedEnv);
-
-    const passOk =
-      constantTimeStringEqual(password, envCreds.password) ||
-      constantTimeStringEqual(password.trim(), envCreds.password.trim()) ||
-      constantTimeStringEqual(password, cleanEnvPass) ||
-      constantTimeStringEqual(password.trim(), cleanEnvPass);
+    const userOk = constantTimeStringEqual(username, envCreds.username);
+    const passOk = constantTimeStringEqual(password, envCreds.password);
 
     if (!userOk || !passOk) {
       res.status(401).json({ error: 'Invalid username or password.' });
