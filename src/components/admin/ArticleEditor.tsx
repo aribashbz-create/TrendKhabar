@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Clock,
@@ -8,11 +8,13 @@ import {
   Image as ImageIcon,
   Plus,
   Save,
+  Upload,
   X,
 } from 'lucide-react';
 import {
   auth,
   clearWorkspaceAccessToken,
+  isAuthorizedAdminUser,
   getWorkspaceAccessToken,
   googleWorkspaceSignIn,
 } from '../../lib/firebase.ts';
@@ -22,6 +24,11 @@ import {
   type PickedDriveImage,
 } from '../../lib/googlePicker.ts';
 import { invalidateSeoCache } from '../../lib/indexingClient.ts';
+import {
+  deleteUploadedAdminImage,
+  getAdminImageUploadErrorMessage,
+  uploadAdminImageFile,
+} from '../../lib/mediaStorage.ts';
 import {
   addAdminMediaAsset,
   estimateReadingTimeMinutes,
@@ -112,6 +119,8 @@ export function ArticleEditor({
 
   const [saving, setSaving] = useState(false);
   const [driveBusy, setDriveBusy] = useState(false);
+  const [coverUploadProgress, setCoverUploadProgress] = useState<number | null>(null);
+  const coverFileInputRef = useRef<HTMLInputElement | null>(null);
   const [needsDriveAuth, setNeedsDriveAuth] = useState(false);
   const [pendingPublicShare, setPendingPublicShare] = useState<PickedDriveImage | null>(null);
   const [error, setError] = useState('');
@@ -156,7 +165,7 @@ export function ArticleEditor({
   const handleChooseFromDrive = async (tokenOverride?: string) => {
     const user = auth.currentUser;
     const token = tokenOverride || getWorkspaceAccessToken();
-    if (!user || !token) {
+    if (!user || !isAuthorizedAdminUser(user) || !token) {
       setNeedsDriveAuth(true);
       return;
     }
@@ -165,20 +174,7 @@ export function ArticleEditor({
     setError('');
     try {
       const picked = await openGoogleDriveImagePicker(token);
-      if (!picked) return;
-
-      setFeaturedImage(picked.url);
-      if (!featuredImageAlt.trim()) {
-        setFeaturedImageAlt(picked.name.replace(/\.[^.]+$/, ''));
-      }
-      await addAdminMediaAsset(user, {
-        filename: picked.name,
-        mimeType: picked.mimeType,
-        url: picked.url,
-        driveFileId: picked.fileId,
-        altText: featuredImageAlt.trim() || picked.name.replace(/\.[^.]+$/, ''),
-      });
-      setPendingPublicShare(picked);
+      if (picked) setPendingPublicShare(picked);
     } catch (err) {
       if (err instanceof Error && err.message.includes('UNAUTHORIZED')) {
         clearWorkspaceAccessToken();
@@ -211,13 +207,30 @@ export function ArticleEditor({
     if (!pendingPublicShare) return;
     const token = getWorkspaceAccessToken();
     if (!token) {
-      setPendingPublicShare(null);
       setNeedsDriveAuth(true);
       return;
     }
+    const user = auth.currentUser;
+    if (!user || !isAuthorizedAdminUser(user)) {
+      setNeedsDriveAuth(true);
+      return;
+    }
+
     setDriveBusy(true);
+    setError('');
     try {
       await makeDriveFilePublicReader(token, pendingPublicShare.fileId);
+      const altText =
+        featuredImageAlt.trim() || pendingPublicShare.name.replace(/\.[^.]+$/, '');
+      await addAdminMediaAsset(user, {
+        filename: pendingPublicShare.name,
+        mimeType: pendingPublicShare.mimeType,
+        url: pendingPublicShare.url,
+        driveFileId: pendingPublicShare.fileId,
+        altText,
+      });
+      setFeaturedImage(pendingPublicShare.url);
+      if (!featuredImageAlt.trim()) setFeaturedImageAlt(altText);
       setPendingPublicShare(null);
     } catch (err) {
       if (err instanceof Error && err.message === 'UNAUTHORIZED_DRIVE') {
@@ -229,9 +242,47 @@ export function ArticleEditor({
           ? err.message
           : 'Could not update Google Drive file sharing permissions.',
       );
-      setPendingPublicShare(null);
     } finally {
       setDriveBusy(false);
+    }
+  };
+
+  const handleCoverFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+
+    const user = auth.currentUser;
+    if (!user || !isAuthorizedAdminUser(user)) {
+      setError('Connect an authorized Google publisher account before uploading an image.');
+      setNeedsDriveAuth(true);
+      input.value = '';
+      return;
+    }
+
+    setDriveBusy(true);
+    setError('');
+    let uploadedUrl = '';
+    try {
+      uploadedUrl = await uploadAdminImageFile(user, file, setCoverUploadProgress);
+      const altText = featuredImageAlt.trim() || file.name.replace(/\.[^.]+$/, '');
+      await addAdminMediaAsset(user, {
+        filename: file.name,
+        mimeType: file.type,
+        url: uploadedUrl,
+        altText,
+      });
+      setFeaturedImage(uploadedUrl);
+      if (!featuredImageAlt.trim()) setFeaturedImageAlt(altText);
+    } catch (err) {
+      if (uploadedUrl) {
+        await deleteUploadedAdminImage(uploadedUrl).catch(() => undefined);
+      }
+      setError(getAdminImageUploadErrorMessage(err));
+    } finally {
+      setDriveBusy(false);
+      setCoverUploadProgress(null);
+      input.value = '';
     }
   };
 
@@ -670,17 +721,44 @@ export function ArticleEditor({
               </div>
             )}
 
-            <button
-              type="button"
-              disabled={driveBusy}
-              onClick={() => void handleChooseFromDrive()}
-              className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <FolderOpen className="w-4 h-4" />
-              <span>
-                {driveBusy ? 'Opening Drive...' : 'Pick from Google Drive'}
-              </span>
-            </button>
+            <input
+              ref={coverFileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              className="hidden"
+              onChange={(event) => void handleCoverFileUpload(event)}
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={driveBusy}
+                onClick={() => void handleChooseFromDrive()}
+                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-3 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <FolderOpen className="w-4 h-4" />
+                <span>Google Drive</span>
+              </button>
+              <button
+                type="button"
+                disabled={driveBusy}
+                onClick={() => coverFileInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-3 rounded-xl text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-50"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Upload from device</span>
+              </button>
+            </div>
+            {coverUploadProgress !== null && (
+              <div className="space-y-1">
+                <div className="h-1.5 rounded-full bg-[#E5E5EA] overflow-hidden">
+                  <div
+                    className="h-full bg-[#0071E3] transition-[width]"
+                    style={{ width: `${coverUploadProgress}%` }}
+                  />
+                </div>
+                <p className="text-xs text-[#6E6E73]">Uploading image… {coverUploadProgress}%</p>
+              </div>
+            )}
 
             <div className="flex gap-2">
               <button
@@ -730,16 +808,17 @@ export function ArticleEditor({
                     type="button"
                     disabled={driveBusy}
                     onClick={() => void handleMakeDriveImagePublic()}
-                    className="min-h-[36px] px-3 rounded-lg text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer"
+                    className="min-h-[36px] px-3 rounded-lg text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
                   >
-                    Make Public
+                    Make Public &amp; Use Image
                   </button>
                   <button
                     type="button"
+                    disabled={driveBusy}
                     onClick={() => setPendingPublicShare(null)}
-                    className="min-h-[36px] px-3 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] cursor-pointer"
+                    className="min-h-[36px] px-3 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] cursor-pointer disabled:opacity-50"
                   >
-                    Skip
+                    Cancel
                   </button>
                 </div>
               </div>
