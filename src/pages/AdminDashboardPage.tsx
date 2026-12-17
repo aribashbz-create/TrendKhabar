@@ -503,6 +503,45 @@ export function AdminDashboardPage({
     setAdminNotice('');
   };
 
+  const ADMIN_POSTS_PAGE_SIZE = 25;
+
+  const statusCounts = useMemo(
+    () => ({
+      all: articles.length,
+      published: articles.filter((a) => a.status === 'published').length,
+      draft: articles.filter((a) => a.status === 'draft').length,
+      scheduled: articles.filter((a) => a.status === 'scheduled').length,
+    }),
+    [articles],
+  );
+
+  const filteredArticles = useMemo(
+    () =>
+      articles.filter((a) => {
+        const matchesStatus =
+          articleFilterStatus === 'all' || a.status === articleFilterStatus;
+        const q = articleSearch.trim().toLowerCase();
+        const matchesSearch =
+          !q ||
+          a.title.toLowerCase().includes(q) ||
+          (a.category?.name || '').toLowerCase().includes(q) ||
+          a.authorName.toLowerCase().includes(q);
+        return matchesStatus && matchesSearch;
+      }),
+    [articles, articleFilterStatus, articleSearch],
+  );
+
+  const totalArticlePages = Math.max(
+    1,
+    Math.ceil(filteredArticles.length / ADMIN_POSTS_PAGE_SIZE),
+  );
+  const safeArticlePage = Math.min(articlePage, totalArticlePages);
+  const paginatedArticles = useMemo(() => {
+    const startIdx = (safeArticlePage - 1) * ADMIN_POSTS_PAGE_SIZE;
+    return filteredArticles.slice(startIdx, startIdx + ADMIN_POSTS_PAGE_SIZE);
+  }, [filteredArticles, safeArticlePage]);
+
+
   if (!authReady) {
     return (
       <div className="apple-admin-theme min-h-screen flex items-center justify-center px-4">
@@ -707,44 +746,6 @@ export function AdminDashboardPage({
     { id: 'analytics', label: 'Analytics & SEO', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
-
-  const ADMIN_POSTS_PAGE_SIZE = 25;
-
-  const statusCounts = useMemo(
-    () => ({
-      all: articles.length,
-      published: articles.filter((a) => a.status === 'published').length,
-      draft: articles.filter((a) => a.status === 'draft').length,
-      scheduled: articles.filter((a) => a.status === 'scheduled').length,
-    }),
-    [articles],
-  );
-
-  const filteredArticles = useMemo(
-    () =>
-      articles.filter((a) => {
-        const matchesStatus =
-          articleFilterStatus === 'all' || a.status === articleFilterStatus;
-        const q = articleSearch.trim().toLowerCase();
-        const matchesSearch =
-          !q ||
-          a.title.toLowerCase().includes(q) ||
-          (a.category?.name || '').toLowerCase().includes(q) ||
-          a.authorName.toLowerCase().includes(q);
-        return matchesStatus && matchesSearch;
-      }),
-    [articles, articleFilterStatus, articleSearch],
-  );
-
-  const totalArticlePages = Math.max(
-    1,
-    Math.ceil(filteredArticles.length / ADMIN_POSTS_PAGE_SIZE),
-  );
-  const safeArticlePage = Math.min(articlePage, totalArticlePages);
-  const paginatedArticles = useMemo(() => {
-    const startIdx = (safeArticlePage - 1) * ADMIN_POSTS_PAGE_SIZE;
-    return filteredArticles.slice(startIdx, startIdx + ADMIN_POSTS_PAGE_SIZE);
-  }, [filteredArticles, safeArticlePage]);
 
   const selectTab = (id: AdminTab) => {
     setTab(id);
