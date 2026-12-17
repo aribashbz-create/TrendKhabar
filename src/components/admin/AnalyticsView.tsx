@@ -55,7 +55,6 @@ interface AnalyticsViewProps {
   onEditArticle?: (article: Article) => void;
   onRefreshBootstrap: () => Promise<void>;
   hasGoogleAdmin?: boolean;
-  connectedGoogleEmail?: string | null;
   connectingGoogle?: boolean;
   onConnectGoogle?: () => Promise<void>;
 }
@@ -86,7 +85,6 @@ export function AnalyticsView({
   onEditArticle,
   onRefreshBootstrap,
   hasGoogleAdmin = false,
-  connectedGoogleEmail = null,
   connectingGoogle = false,
   onConnectGoogle,
 }: AnalyticsViewProps) {
@@ -976,7 +974,7 @@ export function AnalyticsView({
             {hasGoogleAdmin && (
               <span
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#ECFDF5] border border-[#A7F3D0] text-[#15803D] shrink-0"
-                title={connectedGoogleEmail || 'Authorized Google account connected'}
+                title="Authorized Google account connected"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Google Connected</span>
@@ -987,8 +985,7 @@ export function AnalyticsView({
           {!hasGoogleAdmin && !seoError && (
             <div className="bg-[#FFF7ED] border border-[#FED7AA] rounded-xl px-4 py-3 text-sm text-[#9A3412] flex flex-wrap items-center justify-between gap-3">
               <span>
-                Connect an authorized Google admin account once (<code>aribashbz@gmail.com</code> or{' '}
-                <code>admin@trendkhabar.com</code>) to save SEO settings to Cloud Firestore.
+                Connect an authorized Google admin account once to save SEO settings to Cloud Firestore.
               </span>
               <button
                 type="button"
