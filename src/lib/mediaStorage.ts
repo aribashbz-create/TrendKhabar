@@ -74,19 +74,66 @@ export async function deleteUploadedAdminImage(url: string): Promise<void> {
   }
 }
 
+function extractStorageServerResponse(error: unknown): string {
+  if (!error || typeof error !== 'object') return '';
+  const record = error as {
+    customData?: { serverResponse?: unknown };
+    serverResponse?: unknown;
+  };
+  const candidate = record.customData?.serverResponse ?? record.serverResponse;
+  return typeof candidate === 'string' ? candidate : '';
+}
+
+function extractServerErrorDetail(serverResponse: string): {
+  code?: number;
+  message?: string;
+} {
+  if (!serverResponse) return {};
+  try {
+    const parsed = JSON.parse(serverResponse) as {
+      error?: { code?: unknown; message?: unknown };
+    };
+    return {
+      code: typeof parsed.error?.code === 'number' ? parsed.error.code : undefined,
+      message: typeof parsed.error?.message === 'string' ? parsed.error.message : undefined,
+    };
+  } catch {
+    return { message: serverResponse.slice(0, 200) };
+  }
+}
+
 export function getAdminImageUploadErrorMessage(error: unknown): string {
   const code =
     error && typeof error === 'object' && 'code' in error
       ? String((error as { code?: unknown }).code || '')
       : '';
+  const configuredBucket = storage.app.options.storageBucket || 'the configured bucket';
+
   if (code === 'storage/unauthorized') {
     return 'Image upload denied. Deploy the Firebase Storage rules and confirm that the Storage bucket is enabled.';
   }
   if (code === 'storage/bucket-not-found' || code === 'storage/no-default-bucket') {
-    return 'Firebase Storage bucket is not available yet. Enable Cloud Storage for this Firebase project, then retry.';
+    return `Firebase Storage bucket (${configuredBucket}) is not available yet. Enable Cloud Storage in Firebase Console and deploy storage.rules, or use Google Drive / Image URL instead.`;
   }
   if (code === 'storage/quota-exceeded') {
     return 'Firebase Storage quota has been reached. Check the project storage quota and billing status.';
+  }
+  if (code === 'storage/unknown') {
+    const serverResponse = extractStorageServerResponse(error);
+    const { code: httpCode, message: serverMessage } = extractServerErrorDetail(serverResponse);
+    if (
+      httpCode === 404 ||
+      /not found|bucket does not exist/i.test(serverResponse)
+    ) {
+      return `Firebase Storage bucket (${configuredBucket}) is not enabled yet (HTTP 404). Open Firebase Console → Storage → Get started to enable it and deploy storage.rules, or use Google Drive / Image URL instead.`;
+    }
+    if (httpCode === 403 || httpCode === 412) {
+      return `Firebase Storage rejected the upload (HTTP ${httpCode}). Confirm Cloud Storage is enabled and storage.rules are deployed, or use Google Drive / Image URL instead.`;
+    }
+    if (serverMessage) {
+      return `Image upload failed (${httpCode ? `HTTP ${httpCode}: ` : ''}${serverMessage}).`;
+    }
+    return `Firebase Storage upload failed (storage/unknown). Confirm the bucket (${configuredBucket}) is enabled in Firebase Console and storage.rules are deployed, or use Google Drive / Image URL instead.`;
   }
   return error instanceof Error ? error.message : 'Unable to upload this image.';
 }
