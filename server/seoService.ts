@@ -645,33 +645,57 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
 }
 
 export function buildNewsSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot): string {
-  const cutoffMs = Date.now() - 48 * 60 * 60 * 1000;
   const nowMs = Date.now();
-  const recentPosts = snap.posts.filter(
-    (p) => p.publishedAtMs >= cutoffMs && p.publishedAtMs <= nowMs,
-  ).slice(0, 1_000);
-  const pubName = snap.settings.siteName || 'Trend Khabar';
+  const cutoffMs = nowMs - 48 * 60 * 60 * 1000;
+  const pubName = (snap.settings.siteName || 'Trend Khabar').trim() || 'Trend Khabar';
+
+  // Google News requires a complete publication block, original publication
+  // date, title, and a valid article URL for every news entry. Exclude malformed
+  // Firestore records rather than emitting empty XML elements.
+  const recentPosts = snap.posts
+    .filter((post) => {
+      const slug = typeof post.slug === 'string' ? post.slug.trim() : '';
+      const title = typeof post.title === 'string' ? post.title.trim() : '';
+      const publicationDate = post.publishedAtIso || post.createdAtIso;
+      const publicationMs = Date.parse(publicationDate);
+
+      return (
+        Boolean(slug) &&
+        Boolean(title) &&
+        Number.isFinite(publicationMs) &&
+        publicationMs >= cutoffMs &&
+        publicationMs <= nowMs
+      );
+    })
+    .sort(
+      (a, b) =>
+        Date.parse(b.publishedAtIso || b.createdAtIso) -
+        Date.parse(a.publishedAtIso || a.createdAtIso),
+    )
+    .slice(0, 1_000);
 
   const xmlRows = recentPosts
     .map((post) => {
-      const pubDate = post.publishedAtIso || post.createdAtIso;
-      const keywords = [post.categoryName, ...post.tagNames].filter(Boolean).slice(0, 8).join(', ');
+      const publicationMs = Date.parse(post.publishedAtIso || post.createdAtIso);
+      const publicationDate = new Date(publicationMs).toISOString();
+      const slug = post.slug.trim();
+      const title = post.title.trim();
+
       return [
         '  <url>',
-        `    <loc>${escapeXml(`${baseUrl}/post/${encodeURIComponent(post.slug)}`)}</loc>`,
+        `    <loc>${escapeXml(`${baseUrl}/post/${encodeURIComponent(slug)}`)}</loc>`,
         '    <news:news>',
         '      <news:publication>',
         `        <news:name>${escapeXml(pubName)}</news:name>`,
         '        <news:language>en</news:language>',
         '      </news:publication>',
-        `      <news:publication_date>${escapeXml(pubDate)}</news:publication_date>`,
-        `      <news:title>${escapeXml(post.title)}</news:title>`,
-        ...(keywords ? [`      <news:keywords>${escapeXml(keywords)}</news:keywords>`] : []),
+        `      <news:publication_date>${escapeXml(publicationDate)}</news:publication_date>`,
+        `      <news:title>${escapeXml(title)}</news:title>`,
         '    </news:news>',
         '  </url>',
-      ].join('\n');
+      ].join('\\n');
     })
-    .join('\n');
+    .join('\\n');
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -679,7 +703,7 @@ export function buildNewsSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot
     ...(xmlRows ? [xmlRows] : []),
     '</urlset>',
     '',
-  ].join('\n');
+  ].join('\\n');
 }
 
 export function buildLlmsTxt(baseUrl: string, snap: PublicCatalogSnapshot): string {
