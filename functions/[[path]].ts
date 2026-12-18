@@ -317,9 +317,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           'Content-Type': 'application/xml; charset=utf-8',
           'Cache-Control': stats.isEmpty ? 'no-cache, max-age=0' : 'public, max-age=300',
           'X-News-Sitemap-Status': stats.isEmpty ? 'empty' : 'ok',
-          'X-News-Sitemap-Count': String(stats.recentNewsCount + stats.archiveOnlyCount),
+          'X-News-Sitemap-Count': String(stats.recentNewsCount),
           'X-News-Sitemap-Recent': String(stats.recentNewsCount),
-          'X-News-Sitemap-Archive': String(stats.archiveOnlyCount),
+          'X-News-Sitemap-Older': String(stats.olderPublishedCount),
           ...securityHeaders,
         };
         if (stats.isEmpty || stats.excludedCount > 0) {

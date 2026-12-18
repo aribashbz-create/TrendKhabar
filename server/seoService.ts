@@ -475,15 +475,12 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
       const updatedAtIso = readIso(f, 'updatedAt', docObj?.updateTime || createdAtIso);
       const rawPublishedMs = readTimestampMs(f, 'publishedAtMs');
       const rawPublishedFieldMs = readTimestampMs(f, 'publishedAt');
-      const createdParsedMs = Date.parse(createdAtIso);
       const publishedAtMs =
         rawPublishedMs !== null && rawPublishedMs > 0
           ? Math.floor(rawPublishedMs)
           : rawPublishedFieldMs !== null && rawPublishedFieldMs > 0
             ? Math.floor(rawPublishedFieldMs)
-            : Number.isFinite(createdParsedMs) && createdParsedMs > 0
-              ? Math.floor(createdParsedMs)
-              : 0;
+            : 0;
       const publishedAtIso = publishedAtMs > 0 ? new Date(publishedAtMs).toISOString() : '';
       posts.push({
         id: slug,
@@ -700,7 +697,7 @@ export interface NewsSitemapStats {
   totalPosts: number;
   publishedEligibleCount: number;
   recentNewsCount: number;
-  archiveOnlyCount: number;
+  olderPublishedCount: number;
   excludedCount: number;
   isEmpty: boolean;
   diagnostic: string;
@@ -718,9 +715,8 @@ function resolvePostPublicationMs(post: FirestorePost): number {
   if (typeof post.publishedAtMs === 'number' && Number.isFinite(post.publishedAtMs) && post.publishedAtMs > 0) {
     return post.publishedAtMs;
   }
-  const isoCandidate = post.publishedAtIso || post.createdAtIso;
-  if (isoCandidate) {
-    const parsed = Date.parse(isoCandidate);
+  if (post.publishedAtIso) {
+    const parsed = Date.parse(post.publishedAtIso);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
   return 0;
@@ -740,7 +736,6 @@ export function buildNewsSitemapResult(
     slug: string;
     title: string;
     publicationMs: number;
-    lastmodIso: string;
   }> = [];
 
   for (const post of snap.posts) {
@@ -756,12 +751,7 @@ export function buildNewsSitemapResult(
     const publicationMs = resolvePostPublicationMs(post);
     if (!Number.isFinite(publicationMs) || publicationMs <= 0 || publicationMs > nowMs) continue;
 
-    const updatedMs = post.updatedAtIso ? Date.parse(post.updatedAtIso) : NaN;
-    const lastmodIso = Number.isFinite(updatedMs) && updatedMs > 0
-      ? new Date(updatedMs).toISOString()
-      : new Date(publicationMs).toISOString();
-
-    eligiblePosts.push({ post, slug, title, publicationMs, lastmodIso });
+    eligiblePosts.push({ post, slug, title, publicationMs });
   }
 
   eligiblePosts.sort((a, b) => b.publicationMs - a.publicationMs);
@@ -770,51 +760,37 @@ export function buildNewsSitemapResult(
     .filter((item) => item.publicationMs >= cutoffMs)
     .slice(0, MAX_NEWS_SITEMAP_URLS);
 
-  const archivePosts = recentNewsPosts.length === 0
-    ? eligiblePosts.filter((item) => item.publicationMs < cutoffMs).slice(0, MAX_NEWS_SITEMAP_URLS)
-    : [];
+  const olderPublishedCount = eligiblePosts.filter((item) => item.publicationMs < cutoffMs).length;
 
-  const xmlRows = recentNewsPosts.length > 0
-    ? recentNewsPosts
-        .map((item) => {
-          const publicationDate = new Date(item.publicationMs).toISOString();
-          return [
-            '  <url>',
-            `    <loc>${escapeXml(`${normalizedBaseUrl}/post/${encodeURIComponent(item.slug)}`)}</loc>`,
-            '    <news:news>',
-            '      <news:publication>',
-            `        <news:name>${escapeXml(pubName)}</news:name>`,
-            '        <news:language>en</news:language>',
-            '      </news:publication>',
-            `      <news:publication_date>${escapeXml(publicationDate)}</news:publication_date>`,
-            `      <news:title>${escapeXml(item.title)}</news:title>`,
-            '    </news:news>',
-            '  </url>',
-          ].join('\n');
-        })
-        .join('\n')
-    : archivePosts
-        .map((item) =>
-          [
-            '  <url>',
-            `    <loc>${escapeXml(`${normalizedBaseUrl}/post/${encodeURIComponent(item.slug)}`)}</loc>`,
-            `    <lastmod>${escapeXml(item.lastmodIso)}</lastmod>`,
-            '  </url>',
-          ].join('\n'),
-        )
-        .join('\n');
+  const xmlRows = recentNewsPosts
+    .map((item) => {
+      const publicationDate = new Date(item.publicationMs).toISOString();
+      return [
+        '  <url>',
+        `    <loc>${escapeXml(`${normalizedBaseUrl}/post/${encodeURIComponent(item.slug)}`)}</loc>`,
+        '    <news:news>',
+        '      <news:publication>',
+        `        <news:name>${escapeXml(pubName)}</news:name>`,
+        '        <news:language>en</news:language>',
+        '      </news:publication>',
+        `      <news:publication_date>${escapeXml(publicationDate)}</news:publication_date>`,
+        `      <news:title>${escapeXml(item.title)}</news:title>`,
+        '    </news:news>',
+        '  </url>',
+      ].join('\n');
+    })
+    .join('\n');
 
   const publishedEligibleCount = eligiblePosts.length;
   const recentNewsCount = recentNewsPosts.length;
-  const archiveOnlyCount = archivePosts.length;
   const excludedCount = Math.max(0, snap.posts.length - publishedEligibleCount);
-  const isEmpty = publishedEligibleCount === 0;
+  const isEmpty = recentNewsCount === 0;
 
-  const diagnostic = isEmpty
-    ? 'No published articles found in Firestore posts collection. Publish at least one article to populate url entries for Google Search Console.'
-    : recentNewsCount > 0
-      ? `OK: ${recentNewsCount} article(s) published within the last 48 hours.`
-      : `OK: No articles published in the last 48 hours; emitted ${archiveOnlyCount} older published article URL(s) without news metadata.`;
+  const diagnostic = publishedEligibleCount === 0
+    ? 'No published articles found in Firestore posts collection. Intentionally empty Google News sitemap.'
+    : isEmpty
+      ? `No articles published within the last 48 hours. ${olderPublishedCount} older published article(s) remain in /sitemap.xml.`
+      : `OK: ${recentNewsCount} article(s) published within the last 48 hours.`;
 
   const xml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -832,7 +808,7 @@ export function buildNewsSitemapResult(
       totalPosts: snap.posts.length,
       publishedEligibleCount,
       recentNewsCount,
-      archiveOnlyCount,
+      olderPublishedCount,
       excludedCount,
       isEmpty,
       diagnostic,
