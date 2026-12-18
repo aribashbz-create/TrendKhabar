@@ -34,4 +34,3 @@ Disallow: /admin
 Disallow: /api/
 
 Sitemap: https://www.trendkhabar.com/sitemap.xml
-Sitemap: https://www.trendkhabar.com/news-sitemap.xml
