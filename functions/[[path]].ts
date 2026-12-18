@@ -4,6 +4,7 @@ import {
   buildNewsSitemapResult,
   buildRobotsTxt,
   buildSitemapXml,
+  fetchUploadedImageDoc,
   getPublicSeoSnapshot,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
@@ -227,6 +228,37 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
   if (pathname.startsWith('/api/admin/indexing')) {
     return json({ error: 'Google Indexing API does not support ordinary news articles. Use XML sitemaps and Search Console crawling.' }, 410);
+  }
+  const mediaMatch = pathname.match(/^\/api\/media\/([a-z0-9-]+)$/);
+  if (mediaMatch && (request.method === 'GET' || request.method === 'HEAD')) {
+    const imageId = mediaMatch[1];
+    if (imageId.length > 128) return json({ error: 'Invalid media ID.' }, 400);
+    const etag = `"${imageId}"`;
+    if (request.headers.get('If-None-Match') === etag) {
+      return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'public, max-age=31536000, immutable' } });
+    }
+    try {
+      const docData = await fetchUploadedImageDoc(imageId);
+      if (!docData) {
+        return new Response('Image not found.', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      }
+      const binary = atob(docData.dataBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      return new Response(request.method === 'HEAD' ? null : bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': docData.mimeType,
+          'Content-Length': String(bytes.byteLength),
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Cross-Origin-Resource-Policy': 'cross-origin',
+          ETag: etag,
+          ...securityHeaders,
+        },
+      });
+    } catch {
+      return new Response('Unable to load image.', { status: 502, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    }
   }
   return json({ error: 'API route not found.' }, 404);
 }

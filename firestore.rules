@@ -189,6 +189,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: UploadedImage
+    function isValidUploadedImage(data, imageId) {
+      return isValidSlug(imageId, 128)
+        && data.keys().hasAll([
+          'filename', 'mimeType', 'sizeBytes', 'dataBase64',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'filename', 'mimeType', 'sizeBytes', 'dataBase64',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 240
+        && data.mimeType is string && data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+        && data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 675000
+        && data.dataBase64 is string && data.dataBase64.size() >= 16 && data.dataBase64.size() <= 910000
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Validation Blueprint: ContactInquiry
     function isValidContactInquiry(data) {
       return data.keys().hasAll(['ownerId', 'senderName', 'senderEmail', 'subject', 'message', 'sentViaGmail', 'createdAt'])
@@ -436,6 +456,28 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
 
       allow delete: if isAdmin() && isValidId(mediaId);
+    }
+
+    // Admin-Uploaded Compressed Blog Images (served publicly via /api/media/:id)
+    match /uploaded_images/{imageId} {
+      allow get: if isValidSlug(imageId, 128);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidSlug(imageId, 128)
+        && isValidUploadedImage(incoming(), imageId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidSlug(imageId, 128)
+        && isValidUploadedImage(incoming(), imageId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidSlug(imageId, 128);
     }
 
     // Reader Contact Inquiries (Delivered via Gmail API)

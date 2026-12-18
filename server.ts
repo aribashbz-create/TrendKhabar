@@ -11,6 +11,7 @@ import {
   buildNewsSitemapResult,
   buildRobotsTxt,
   buildSitemapXml,
+  fetchUploadedImageDoc,
   getPublicSeoSnapshot,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
@@ -385,6 +386,40 @@ app.post('/api/seo/invalidate-cache', async (req, res) => {
   }
   invalidateSeoSnapshotCache();
   res.json({ ok: true });
+});
+
+app.get('/api/media/:id', async (req, res) => {
+  const imageId = String(req.params['id'] || '').trim().toLowerCase();
+  if (!/^[a-z0-9-]+$/.test(imageId) || imageId.length > 128) {
+    res.status(400).json({ error: 'Invalid media ID.' });
+    return;
+  }
+  const etag = `"${imageId}"`;
+  if (req.headers['if-none-match'] === etag) {
+    res.status(304).end();
+    return;
+  }
+  try {
+    const docData = await fetchUploadedImageDoc(imageId);
+    if (!docData) {
+      res.status(404).type('text/plain').send('Image not found.');
+      return;
+    }
+    const bytes = Buffer.from(docData.dataBase64, 'base64');
+    res
+      .status(200)
+      .set({
+        'Content-Type': docData.mimeType,
+        'Content-Length': String(bytes.byteLength),
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+        ETag: etag,
+      })
+      .send(bytes);
+  } catch {
+    res.status(502).type('text/plain').send('Unable to load image.');
+  }
 });
 
 app.all('/api/*', (_req, res) => {

@@ -90,6 +90,45 @@ export function getFirebaseConfig() {
   return cachedFirebaseConfig;
 }
 
+const ALLOWED_UPLOADED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+const VALID_MEDIA_ID_RE = /^[a-z0-9-]+$/;
+
+export async function fetchUploadedImageDoc(
+  imageId: string,
+): Promise<{ mimeType: string; dataBase64: string } | null> {
+  const normalizedId = imageId.trim().toLowerCase();
+  if (!normalizedId || normalizedId.length > 128 || !VALID_MEDIA_ID_RE.test(normalizedId)) {
+    return null;
+  }
+  const { projectId, apiKey, firestoreDatabaseId } = getFirebaseConfig();
+  const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents/uploaded_images/${encodeURIComponent(normalizedId)}${keyParam}`;
+  const res = await fetchWithTimeout(url, {
+    headers: { Referer: PUBLIC_SITE_REFERER },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(`Unable to fetch image (${res.status}).`);
+  }
+  const docJson = (await res.json()) as {
+    fields?: {
+      mimeType?: { stringValue?: string };
+      dataBase64?: { stringValue?: string };
+    };
+  };
+  const mimeType = (docJson.fields?.mimeType?.stringValue || '').trim().toLowerCase();
+  const dataBase64 = docJson.fields?.dataBase64?.stringValue || '';
+  if (!ALLOWED_UPLOADED_IMAGE_MIME_TYPES.has(mimeType) || !dataBase64) {
+    return null;
+  }
+  return { mimeType, dataBase64 };
+}
+
 // ============================================================================
 // FIREBASE ID TOKEN VERIFICATION (ZERO-IAM X.509 CERT VERIFICATION)
 // ============================================================================

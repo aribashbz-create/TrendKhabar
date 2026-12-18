@@ -174,6 +174,21 @@
       },
       "required": ["filename", "mimeType", "url", "altText", "caption", "ownerUid", "createdAt", "updatedAt"]
     },
+    "UploadedImage": {
+      "title": "UploadedImage",
+      "description": "Optimized admin-uploaded image blob served publicly via /api/media/:id without requiring Firebase Storage",
+      "type": "object",
+      "properties": {
+        "filename": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp", "image/gif"] },
+        "sizeBytes": { "type": "integer", "minimum": 1, "maximum": 675000 },
+        "dataBase64": { "type": "string", "minLength": 16, "maxLength": 910000 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["filename", "mimeType", "sizeBytes", "dataBase64", "ownerUid", "createdAt", "updatedAt"]
+    },
     "ContactInquiry": {
       "title": "ContactInquiry",
       "description": "Reader contact inquiry delivered via Gmail API",
@@ -334,6 +349,10 @@
     "/media/{mediaId}": {
       "schema": { "$ref": "#/entities/MediaAsset" },
       "description": "Admin-managed editorial media library URLs and Google Drive Picker image references"
+    },
+    "/uploaded_images/{imageId}": {
+      "schema": { "$ref": "#/entities/UploadedImage" },
+      "description": "Optimized admin-uploaded image blobs publicly readable by document ID for /api/media/:id and writable strictly by admin"
     },
     "/contactInquiries/{inquiryId}": {
       "schema": { "$ref": "#/entities/ContactInquiry" },

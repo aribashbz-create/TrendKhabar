@@ -1,19 +1,180 @@
 import type { User } from 'firebase/auth';
 import {
+  deleteDoc,
+  doc,
+  serverTimestamp,
+  setDoc,
+} from 'firebase/firestore';
+import {
   deleteObject,
-  getDownloadURL,
   ref,
-  uploadBytesResumable,
 } from 'firebase/storage';
-import { isAuthorizedAdminUser, storage } from './firebase.ts';
+import { db, isAuthorizedAdminUser, storage } from './firebase.ts';
 
 export const MAX_ADMIN_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_STORED_IMAGE_BYTES = 650 * 1024; // Fits safely below Firestore's 1 MiB document limit after base64 encoding.
+const MAX_BASE64_LENGTH = 900_000;
+
 const ALLOWED_IMAGE_TYPES = new Set([
   'image/jpeg',
   'image/png',
   'image/webp',
   'image/gif',
 ]);
+
+const EXTENSION_MIME_MAP: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+};
+
+const UPLOADED_MEDIA_PATH_RE = /\/api\/media\/([a-z0-9-]+)$/;
+
+function resolveImageMimeType(file: File): string {
+  const reported = (file.type || '').trim().toLowerCase();
+  if (ALLOWED_IMAGE_TYPES.has(reported)) return reported;
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  return EXTENSION_MIME_MAP[ext] || '';
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function loadHtmlImage(file: File): Promise<{
+  width: number;
+  height: number;
+  draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
+  cleanup: () => void;
+}> {
+  if (typeof createImageBitmap === 'function') {
+    return createImageBitmap(file).then((bitmap) => ({
+      width: bitmap.width,
+      height: bitmap.height,
+      draw: (ctx, w, h) => ctx.drawImage(bitmap, 0, 0, w, h),
+      cleanup: () => bitmap.close(),
+    }));
+  }
+
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      resolve({
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+        draw: (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h),
+        cleanup: () => URL.revokeObjectURL(objectUrl),
+      });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Could not decode this image file. Try a different JPG, PNG, WebP, or GIF.'));
+    };
+    img.src = objectUrl;
+  });
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  quality: number,
+): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+  });
+}
+
+async function optimizeImageForStorage(
+  file: File,
+  mimeType: string,
+): Promise<{ blob: Blob; mimeType: string }> {
+  if (file.size <= MAX_STORED_IMAGE_BYTES) {
+    return { blob: file, mimeType };
+  }
+
+  if (mimeType === 'image/gif') {
+    throw new Error(
+      'Animated GIFs must be 650 KB or smaller. For larger images, upload a JPG, PNG, or WebP (auto-optimized).',
+    );
+  }
+
+  const decoded = await loadHtmlImage(file);
+  try {
+    const maxDimensions = [1600, 1280, 1024, 800, 640];
+    const targetMimes = ['image/webp', 'image/jpeg'];
+    const qualities = [0.82, 0.72, 0.62, 0.52, 0.42];
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Browser canvas is unavailable for image optimization.');
+    }
+
+    for (const maxEdge of maxDimensions) {
+      const longest = Math.max(decoded.width, decoded.height, 1);
+      const scale = longest > maxEdge ? maxEdge / longest : 1;
+      const targetWidth = Math.max(1, Math.round(decoded.width * scale));
+      const targetHeight = Math.max(1, Math.round(decoded.height * scale));
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+
+      for (const targetMime of targetMimes) {
+        for (const quality of qualities) {
+          ctx.clearRect(0, 0, targetWidth, targetHeight);
+          if (targetMime === 'image/jpeg') {
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, targetWidth, targetHeight);
+          }
+          decoded.draw(ctx, targetWidth, targetHeight);
+          const candidate = await canvasToBlob(canvas, targetMime, quality);
+          if (
+            candidate &&
+            candidate.type === targetMime &&
+            candidate.size > 0 &&
+            candidate.size <= MAX_STORED_IMAGE_BYTES
+          ) {
+            return { blob: candidate, mimeType: targetMime };
+          }
+        }
+      }
+    }
+  } finally {
+    decoded.cleanup();
+  }
+
+  throw new Error('This image could not be compressed below 650 KB. Please choose a smaller image.');
+}
+
+function buildSafeFilename(rawName: string): string {
+  return (
+    rawName
+      .normalize('NFKD')
+      .replace(/[^a-zA-Z0-9._-]/g, '-')
+      .replace(/-+/g, '-')
+      .slice(-180) || 'image'
+  );
+}
+
+function extractUploadedMediaId(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  const directMatch = trimmed.match(UPLOADED_MEDIA_PATH_RE);
+  if (directMatch?.[1]) return directMatch[1];
+  try {
+    const parsed = new URL(trimmed);
+    const match = parsed.pathname.match(UPLOADED_MEDIA_PATH_RE);
+    return match?.[1] || null;
+  } catch {
+    return null;
+  }
+}
 
 export async function uploadAdminImageFile(
   user: User,
@@ -23,44 +184,50 @@ export async function uploadAdminImageFile(
   if (!isAuthorizedAdminUser(user)) {
     throw new Error('An authorized admin Google account is required to upload images.');
   }
-  if (!ALLOWED_IMAGE_TYPES.has(file.type.toLowerCase())) {
+  const detectedMimeType = resolveImageMimeType(file);
+  if (!detectedMimeType || !ALLOWED_IMAGE_TYPES.has(detectedMimeType)) {
     throw new Error('Choose a JPG, PNG, WebP, or GIF image.');
   }
   if (file.size <= 0 || file.size > MAX_ADMIN_IMAGE_BYTES) {
     throw new Error('Image size must be greater than 0 and no larger than 8 MB.');
   }
 
-  const safeName =
-    file.name
-      .normalize('NFKD')
-      .replace(/[^a-zA-Z0-9._-]/g, '-')
-      .replace(/-+/g, '-')
-      .slice(-90) || 'image';
-  const suffix = Math.random().toString(36).slice(2, 10);
-  const storagePath = `article-images/${user.uid}/${Date.now()}-${suffix}-${safeName}`;
-  const imageRef = ref(storage, storagePath);
-  const uploadTask = uploadBytesResumable(imageRef, file, {
-    contentType: file.type,
-    cacheControl: 'public,max-age=31536000,immutable',
+  onProgress?.(10);
+  const { blob, mimeType } = await optimizeImageForStorage(file, detectedMimeType);
+
+  onProgress?.(40);
+  const buffer = await blob.arrayBuffer();
+  const dataBase64 = arrayBufferToBase64(buffer);
+  if (dataBase64.length < 16 || dataBase64.length > MAX_BASE64_LENGTH) {
+    throw new Error('Optimized image exceeds the maximum supported upload size.');
+  }
+
+  const suffix = Math.random().toString(36).slice(2, 10).replace(/[^a-z0-9]/g, '0');
+  const imageId = `img-${Date.now()}-${suffix}`;
+  const filename = buildSafeFilename(file.name);
+
+  onProgress?.(70);
+  await setDoc(doc(db, 'uploaded_images', imageId), {
+    filename,
+    mimeType,
+    sizeBytes: buffer.byteLength,
+    dataBase64,
+    ownerUid: user.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   });
 
-  return new Promise((resolve, reject) => {
-    uploadTask.on(
-      'state_changed',
-      (snapshot) => {
-        if (snapshot.totalBytes > 0) {
-          onProgress?.(Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
-        }
-      },
-      reject,
-      () => {
-        void getDownloadURL(uploadTask.snapshot.ref).then(resolve, reject);
-      },
-    );
-  });
+  onProgress?.(100);
+  return `/api/media/${imageId}`;
 }
 
 export async function deleteUploadedAdminImage(url: string): Promise<void> {
+  const mediaId = extractUploadedMediaId(url);
+  if (mediaId) {
+    await deleteDoc(doc(db, 'uploaded_images', mediaId));
+    return;
+  }
+
   if (!url.startsWith('https://firebasestorage.googleapis.com/')) return;
   const imageRef = ref(storage, url);
   try {
@@ -74,66 +241,19 @@ export async function deleteUploadedAdminImage(url: string): Promise<void> {
   }
 }
 
-function extractStorageServerResponse(error: unknown): string {
-  if (!error || typeof error !== 'object') return '';
-  const record = error as {
-    customData?: { serverResponse?: unknown };
-    serverResponse?: unknown;
-  };
-  const candidate = record.customData?.serverResponse ?? record.serverResponse;
-  return typeof candidate === 'string' ? candidate : '';
-}
-
-function extractServerErrorDetail(serverResponse: string): {
-  code?: number;
-  message?: string;
-} {
-  if (!serverResponse) return {};
-  try {
-    const parsed = JSON.parse(serverResponse) as {
-      error?: { code?: unknown; message?: unknown };
-    };
-    return {
-      code: typeof parsed.error?.code === 'number' ? parsed.error.code : undefined,
-      message: typeof parsed.error?.message === 'string' ? parsed.error.message : undefined,
-    };
-  } catch {
-    return { message: serverResponse.slice(0, 200) };
-  }
-}
-
 export function getAdminImageUploadErrorMessage(error: unknown): string {
   const code =
     error && typeof error === 'object' && 'code' in error
       ? String((error as { code?: unknown }).code || '')
       : '';
-  const configuredBucket = storage.app.options.storageBucket || 'the configured bucket';
-
-  if (code === 'storage/unauthorized') {
-    return 'Image upload denied. Deploy the Firebase Storage rules and confirm that the Storage bucket is enabled.';
+  if (code === 'permission-denied') {
+    return 'Upload denied. Confirm you are connected with an authorized admin Google account and latest Firestore rules are deployed.';
   }
-  if (code === 'storage/bucket-not-found' || code === 'storage/no-default-bucket') {
-    return `Firebase Storage bucket (${configuredBucket}) is not available yet. Enable Cloud Storage in Firebase Console and deploy storage.rules, or use Google Drive / Image URL instead.`;
+  if (code === 'resource-exhausted') {
+    return 'Upload limit reached for today. Please try again later or use Google Drive / Image URL.';
   }
-  if (code === 'storage/quota-exceeded') {
-    return 'Firebase Storage quota has been reached. Check the project storage quota and billing status.';
-  }
-  if (code === 'storage/unknown') {
-    const serverResponse = extractStorageServerResponse(error);
-    const { code: httpCode, message: serverMessage } = extractServerErrorDetail(serverResponse);
-    if (
-      httpCode === 404 ||
-      /not found|bucket does not exist/i.test(serverResponse)
-    ) {
-      return `Firebase Storage bucket (${configuredBucket}) is not enabled yet (HTTP 404). Open Firebase Console → Storage → Get started to enable it and deploy storage.rules, or use Google Drive / Image URL instead.`;
-    }
-    if (httpCode === 403 || httpCode === 412) {
-      return `Firebase Storage rejected the upload (HTTP ${httpCode}). Confirm Cloud Storage is enabled and storage.rules are deployed, or use Google Drive / Image URL instead.`;
-    }
-    if (serverMessage) {
-      return `Image upload failed (${httpCode ? `HTTP ${httpCode}: ` : ''}${serverMessage}).`;
-    }
-    return `Firebase Storage upload failed (storage/unknown). Confirm the bucket (${configuredBucket}) is enabled in Firebase Console and storage.rules are deployed, or use Google Drive / Image URL instead.`;
+  if (code === 'invalid-argument') {
+    return 'Image file could not be stored. Try a smaller JPG, PNG, or WebP image.';
   }
   return error instanceof Error ? error.message : 'Unable to upload this image.';
 }
