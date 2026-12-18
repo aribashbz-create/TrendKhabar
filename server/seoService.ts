@@ -50,6 +50,8 @@ const AUTHORIZED_ADMIN_EMAILS = ['aribashbz@gmail.com', 'admin@trendkhabar.com']
 const FIREBASE_SECURETOKEN_X509_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
+const PUBLIC_SITE_REFERER = 'https://www.trendkhabar.com/';
+
 const DEFAULT_SETTINGS: FirestoreSiteSettings = {
   siteName: 'Trend Khabar',
   tagline: 'Independent Global Journalism & Trending Investigations',
@@ -309,10 +311,18 @@ async function fetchPublishedPostPages(
 
     const response = await fetchWithTimeout(`${documentsUrl}:runQuery${keyParam}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Referer: PUBLIC_SITE_REFERER,
+      },
       body: JSON.stringify({ structuredQuery }),
     });
-    if (!response.ok) throw new Error(`Firestore sitemap query failed (${response.status}).`);
+    if (!response.ok) {
+      const responseBody = await response.text().catch(() => '');
+      throw new Error(
+        `Firestore sitemap query failed (${response.status})${responseBody ? `: ${responseBody.slice(0, 300)}` : ''}.`,
+      );
+    }
     const pageRows = (await response.json()) as Array<{
       document?: { name?: string; createTime?: string; updateTime?: string; fields?: Record<string, FirestoreFieldVal> };
     }>;
@@ -339,10 +349,15 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
   const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
 
   const [settingsRes, categoriesRes, postRowsResult] = await Promise.allSettled([
-    fetchWithTimeout(`${base}/settings/site${keyParam}`),
+    fetchWithTimeout(`${base}/settings/site${keyParam}`, {
+      headers: { Referer: PUBLIC_SITE_REFERER },
+    }),
     fetchWithTimeout(`${base}:runQuery${keyParam}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Referer: PUBLIC_SITE_REFERER,
+      },
       body: JSON.stringify({
         structuredQuery: {
           from: [{ collectionId: 'categories' }],
@@ -360,6 +375,7 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
     ) {
       return cachedSnapshot;
     }
+    console.error('[TrendKhabar SEO] Firestore published-post sitemap query failed.', postRowsResult.reason);
     throw postRowsResult.reason;
   }
 
