@@ -693,15 +693,15 @@ export function buildNewsSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot
             `      <news:title>${escapeXml(title)}</news:title>`,
             '    </news:news>',
             '  </url>',
-          ].join('\\n');
+          ].join('\n');
         })
-        .join('\\n')
+        .join('\n')
     : validPublishedPosts[0]
       ? [
           '  <url>',
           `    <loc>${escapeXml(`${baseUrl}/post/${encodeURIComponent(validPublishedPosts[0].slug.trim())}`)}</loc>`,
           '  </url>',
-        ].join('\\n')
+        ].join('\n')
       : '';
 
   return [
@@ -710,7 +710,7 @@ export function buildNewsSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot
     ...(xmlRows ? [xmlRows] : []),
     '</urlset>',
     '',
-  ].join('\\n');
+  ].join('\n');
 }
 
 export function buildLlmsTxt(baseUrl: string, snap: PublicCatalogSnapshot): string {
