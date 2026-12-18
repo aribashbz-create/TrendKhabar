@@ -1,7 +1,7 @@
 import {
   buildLlmsFullTxt,
   buildLlmsTxt,
-  buildNewsSitemapXml,
+  buildNewsSitemapResult,
   buildRobotsTxt,
   buildSitemapXml,
   getPublicSeoSnapshot,
@@ -311,9 +311,27 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   if (['/sitemap.xml', '/news-sitemap.xml', '/llms.txt', '/llms-full.txt'].includes(pathname) || sitemapShard) {
     try {
       const snapshot = await getPublicSeoSnapshot();
+      if (pathname === '/news-sitemap.xml') {
+        const { xml, stats } = buildNewsSitemapResult(baseUrl, snapshot);
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Cache-Control': stats.isEmpty ? 'no-cache, max-age=0' : 'public, max-age=300',
+          'X-News-Sitemap-Status': stats.isEmpty ? 'empty' : 'ok',
+          'X-News-Sitemap-Count': String(stats.recentNewsCount + stats.archiveOnlyCount),
+          'X-News-Sitemap-Recent': String(stats.recentNewsCount),
+          'X-News-Sitemap-Archive': String(stats.archiveOnlyCount),
+          ...securityHeaders,
+        };
+        if (stats.isEmpty || stats.excludedCount > 0) {
+          headers['X-News-Sitemap-Diagnostic'] = stats.diagnostic;
+        }
+        return new Response(request.method === 'HEAD' ? null : xml, {
+          status: 200,
+          headers,
+        });
+      }
       const bodies: Record<string, string> = {
         '/sitemap.xml': buildSitemapXml(baseUrl, snapshot),
-        '/news-sitemap.xml': buildNewsSitemapXml(baseUrl, snapshot),
         '/llms.txt': buildLlmsTxt(baseUrl, snapshot),
         '/llms-full.txt': buildLlmsFullTxt(baseUrl, snapshot),
       };

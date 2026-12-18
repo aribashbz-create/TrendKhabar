@@ -44,6 +44,7 @@ export interface FirestorePost {
   publishedAtIso: string;
   isBreaking: boolean;
   isTrending: boolean;
+  status?: string;
 }
 
 const AUTHORIZED_ADMIN_EMAILS = ['aribashbz@gmail.com', 'admin@trendkhabar.com'];
@@ -209,6 +210,36 @@ function readStrArray(fields: Record<string, FirestoreFieldVal> | undefined, key
 function readIso(fields: Record<string, FirestoreFieldVal> | undefined, key: string, fallbackIso: string): string {
   const ts = fields?.[key]?.timestampValue;
   return typeof ts === 'string' && ts ? ts : fallbackIso;
+}
+
+function readTimestampMs(fields: Record<string, FirestoreFieldVal> | undefined, key: string): number | null {
+  const v = fields?.[key];
+  if (!v) return null;
+  if (typeof v.integerValue === 'string' && v.integerValue.trim() !== '') {
+    const parsed = Number(v.integerValue);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof v.doubleValue === 'number' && Number.isFinite(v.doubleValue)) {
+    return v.doubleValue;
+  }
+  if (typeof v.timestampValue === 'string' && v.timestampValue.trim() !== '') {
+    const parsed = Date.parse(v.timestampValue);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof v.stringValue === 'string' && v.stringValue.trim() !== '') {
+    const parsed = Date.parse(v.stringValue);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+const VALID_POST_SLUG_RE = /^[a-z0-9-]+$/;
+
+function normalizeNewsText(value: string): string {
+  return value
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function authorToSlug(name: string): string {
@@ -436,14 +467,27 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
       const docObj = row.document;
       const f = docObj?.fields;
       if (!f) continue;
-      const slug = readStr(f, 'slug') || (docObj?.name?.split('/').pop() || '');
-      if (!slug) continue;
+      const rawStatus = readStr(f, 'status', '').trim().toLowerCase();
+      if (rawStatus && rawStatus !== 'published') continue;
+      const slug = (readStr(f, 'slug') || (docObj?.name?.split('/').pop() || '')).trim().toLowerCase();
+      if (!slug || !VALID_POST_SLUG_RE.test(slug)) continue;
       const createdAtIso = readIso(f, 'createdAt', docObj?.createTime || nowIso);
       const updatedAtIso = readIso(f, 'updatedAt', docObj?.updateTime || createdAtIso);
-      const publishedAtMs = readNum(f, 'publishedAtMs', Date.parse(createdAtIso) || Date.now());
+      const rawPublishedMs = readTimestampMs(f, 'publishedAtMs');
+      const rawPublishedFieldMs = readTimestampMs(f, 'publishedAt');
+      const createdParsedMs = Date.parse(createdAtIso);
+      const publishedAtMs =
+        rawPublishedMs !== null && rawPublishedMs > 0
+          ? Math.floor(rawPublishedMs)
+          : rawPublishedFieldMs !== null && rawPublishedFieldMs > 0
+            ? Math.floor(rawPublishedFieldMs)
+            : Number.isFinite(createdParsedMs) && createdParsedMs > 0
+              ? Math.floor(createdParsedMs)
+              : 0;
+      const publishedAtIso = publishedAtMs > 0 ? new Date(publishedAtMs).toISOString() : '';
       posts.push({
         id: slug,
-        title: readStr(f, 'title', slug),
+        title: readStr(f, 'title', '').trim(),
         slug,
         excerpt: readStr(f, 'excerpt', ''),
         content: readStr(f, 'content', ''),
@@ -458,9 +502,10 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
         publishedAtMs,
         createdAtIso,
         updatedAtIso,
-        publishedAtIso: publishedAtMs > 0 ? new Date(publishedAtMs).toISOString() : createdAtIso,
+        publishedAtIso,
         isBreaking: readBool(f, 'isBreaking', false),
         isTrending: readBool(f, 'isTrending', false),
+        status: 'published',
       });
     }
     posts.sort((a, b) => b.publishedAtMs - a.publishedAtMs);
@@ -475,11 +520,19 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
 // ============================================================================
 function escapeXml(value: string): string {
   return value
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+}
+
+function sanitizeXmlComment(value: string): string {
+  return value
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+    .replace(/--/g, '- -')
+    .trim();
 }
 
 function escapeHtmlAttr(value: string): string {
@@ -643,74 +696,156 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
   ].join('\n');
 }
 
-export function buildNewsSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot): string {
-  const nowMs = Date.now();
-  const cutoffMs = nowMs - 48 * 60 * 60 * 1000;
-  const pubName = (snap.settings.siteName || 'Trend Khabar').trim() || 'Trend Khabar';
+export interface NewsSitemapStats {
+  totalPosts: number;
+  publishedEligibleCount: number;
+  recentNewsCount: number;
+  archiveOnlyCount: number;
+  excludedCount: number;
+  isEmpty: boolean;
+  diagnostic: string;
+}
 
-  // Every sitemap needs at least one <url> entry to be useful to Search
-  // Console. Google News metadata, however, must only be attached to articles
-  // from the last 48 hours. Older published articles may remain as plain
-  // <url><loc> entries without a <news:news> block.
-  const validPublishedPosts = snap.posts
-    .filter((post) => {
-      const slug = typeof post.slug === 'string' ? post.slug.trim() : '';
-      const publicationDate = post.publishedAtIso || post.createdAtIso;
-      const publicationMs = Date.parse(publicationDate);
-      return Boolean(slug) && Number.isFinite(publicationMs) && publicationMs <= nowMs;
-    })
-    .sort(
-      (a, b) =>
-        Date.parse(b.publishedAtIso || b.createdAtIso) -
-        Date.parse(a.publishedAtIso || a.createdAtIso),
-    );
+export interface NewsSitemapResult {
+  xml: string;
+  stats: NewsSitemapStats;
+}
 
-  const recentNewsPosts = validPublishedPosts
-    .filter((post) => {
-      const title = typeof post.title === 'string' ? post.title.trim() : '';
-      const publicationMs = Date.parse(post.publishedAtIso || post.createdAtIso);
-      return Boolean(title) && publicationMs >= cutoffMs;
-    })
-    .slice(0, 1_000);
+const NEWS_WINDOW_MS = 48 * 60 * 60 * 1000;
+const MAX_NEWS_SITEMAP_URLS = 1_000;
+
+function resolvePostPublicationMs(post: FirestorePost): number {
+  if (typeof post.publishedAtMs === 'number' && Number.isFinite(post.publishedAtMs) && post.publishedAtMs > 0) {
+    return post.publishedAtMs;
+  }
+  const isoCandidate = post.publishedAtIso || post.createdAtIso;
+  if (isoCandidate) {
+    const parsed = Date.parse(isoCandidate);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+export function buildNewsSitemapResult(
+  baseUrl: string,
+  snap: PublicCatalogSnapshot,
+  nowMs = Date.now(),
+): NewsSitemapResult {
+  const cutoffMs = nowMs - NEWS_WINDOW_MS;
+  const pubName = normalizeNewsText(snap.settings.siteName || 'Trend Khabar') || 'Trend Khabar';
+  const normalizedBaseUrl = baseUrl.replace(/\/+$/, '');
+
+  const eligiblePosts: Array<{
+    post: FirestorePost;
+    slug: string;
+    title: string;
+    publicationMs: number;
+    lastmodIso: string;
+  }> = [];
+
+  for (const post of snap.posts) {
+    const status = typeof post.status === 'string' ? post.status.trim().toLowerCase() : '';
+    if (status && status !== 'published') continue;
+
+    const slug = typeof post.slug === 'string' ? post.slug.trim().toLowerCase() : '';
+    if (!slug || !VALID_POST_SLUG_RE.test(slug)) continue;
+
+    const title = typeof post.title === 'string' ? normalizeNewsText(post.title) : '';
+    if (!title) continue;
+
+    const publicationMs = resolvePostPublicationMs(post);
+    if (!Number.isFinite(publicationMs) || publicationMs <= 0 || publicationMs > nowMs) continue;
+
+    const updatedMs = post.updatedAtIso ? Date.parse(post.updatedAtIso) : NaN;
+    const lastmodIso = Number.isFinite(updatedMs) && updatedMs > 0
+      ? new Date(updatedMs).toISOString()
+      : new Date(publicationMs).toISOString();
+
+    eligiblePosts.push({ post, slug, title, publicationMs, lastmodIso });
+  }
+
+  eligiblePosts.sort((a, b) => b.publicationMs - a.publicationMs);
+
+  const recentNewsPosts = eligiblePosts
+    .filter((item) => item.publicationMs >= cutoffMs)
+    .slice(0, MAX_NEWS_SITEMAP_URLS);
+
+  const archivePosts = recentNewsPosts.length === 0
+    ? eligiblePosts.filter((item) => item.publicationMs < cutoffMs).slice(0, MAX_NEWS_SITEMAP_URLS)
+    : [];
 
   const xmlRows = recentNewsPosts.length > 0
     ? recentNewsPosts
-        .map((post) => {
-          const publicationMs = Date.parse(post.publishedAtIso || post.createdAtIso);
-          const publicationDate = new Date(publicationMs).toISOString();
-          const slug = post.slug.trim();
-          const title = post.title.trim();
-
+        .map((item) => {
+          const publicationDate = new Date(item.publicationMs).toISOString();
           return [
             '  <url>',
-            `    <loc>${escapeXml(`${baseUrl}/post/${encodeURIComponent(slug)}`)}</loc>`,
+            `    <loc>${escapeXml(`${normalizedBaseUrl}/post/${encodeURIComponent(item.slug)}`)}</loc>`,
             '    <news:news>',
             '      <news:publication>',
             `        <news:name>${escapeXml(pubName)}</news:name>`,
             '        <news:language>en</news:language>',
             '      </news:publication>',
             `      <news:publication_date>${escapeXml(publicationDate)}</news:publication_date>`,
-            `      <news:title>${escapeXml(title)}</news:title>`,
+            `      <news:title>${escapeXml(item.title)}</news:title>`,
             '    </news:news>',
             '  </url>',
           ].join('\n');
         })
         .join('\n')
-    : validPublishedPosts[0]
-      ? [
-          '  <url>',
-          `    <loc>${escapeXml(`${baseUrl}/post/${encodeURIComponent(validPublishedPosts[0].slug.trim())}`)}</loc>`,
-          '  </url>',
-        ].join('\n')
-      : '';
+    : archivePosts
+        .map((item) =>
+          [
+            '  <url>',
+            `    <loc>${escapeXml(`${normalizedBaseUrl}/post/${encodeURIComponent(item.slug)}`)}</loc>`,
+            `    <lastmod>${escapeXml(item.lastmodIso)}</lastmod>`,
+            '  </url>',
+          ].join('\n'),
+        )
+        .join('\n');
 
-  return [
+  const publishedEligibleCount = eligiblePosts.length;
+  const recentNewsCount = recentNewsPosts.length;
+  const archiveOnlyCount = archivePosts.length;
+  const excludedCount = Math.max(0, snap.posts.length - publishedEligibleCount);
+  const isEmpty = publishedEligibleCount === 0;
+
+  const diagnostic = isEmpty
+    ? 'No published articles found in Firestore posts collection. Publish at least one article to populate url entries for Google Search Console.'
+    : recentNewsCount > 0
+      ? `OK: ${recentNewsCount} article(s) published within the last 48 hours.`
+      : `OK: No articles published in the last 48 hours; emitted ${archiveOnlyCount} older published article URL(s) without news metadata.`;
+
+  const xml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">',
-    ...(xmlRows ? [xmlRows] : []),
+    ...(xmlRows
+      ? [xmlRows]
+      : [`  <!-- ${sanitizeXmlComment(diagnostic)} -->`]),
     '</urlset>',
     '',
   ].join('\n');
+
+  return {
+    xml,
+    stats: {
+      totalPosts: snap.posts.length,
+      publishedEligibleCount,
+      recentNewsCount,
+      archiveOnlyCount,
+      excludedCount,
+      isEmpty,
+      diagnostic,
+    },
+  };
+}
+
+export function buildNewsSitemapXml(
+  baseUrl: string,
+  snap: PublicCatalogSnapshot,
+  nowMs = Date.now(),
+): string {
+  return buildNewsSitemapResult(baseUrl, snap, nowMs).xml;
 }
 
 export function buildLlmsTxt(baseUrl: string, snap: PublicCatalogSnapshot): string {

@@ -8,7 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import {
   buildLlmsFullTxt,
   buildLlmsTxt,
-  buildNewsSitemapXml,
+  buildNewsSitemapResult,
   buildRobotsTxt,
   buildSitemapXml,
   getPublicSeoSnapshot,
@@ -451,13 +451,19 @@ app.get(/^\/sitemap-([1-9]\d*)\.xml$/, async (req, res) => {
 app.get('/news-sitemap.xml', async (req, res) => {
   try {
     const snap = await getPublicSeoSnapshot();
-    res
-      .status(200)
-      .set({
-        'Content-Type': 'application/xml; charset=utf-8',
-        'Cache-Control': 'public, max-age=60',
-      })
-      .send(buildNewsSitemapXml(getBaseUrl(req), snap));
+    const { xml, stats } = buildNewsSitemapResult(getBaseUrl(req), snap);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/xml; charset=utf-8',
+      'Cache-Control': stats.isEmpty ? 'no-cache, max-age=0' : 'public, max-age=60',
+      'X-News-Sitemap-Status': stats.isEmpty ? 'empty' : 'ok',
+      'X-News-Sitemap-Count': String(stats.recentNewsCount + stats.archiveOnlyCount),
+      'X-News-Sitemap-Recent': String(stats.recentNewsCount),
+      'X-News-Sitemap-Archive': String(stats.archiveOnlyCount),
+    };
+    if (stats.isEmpty || stats.excludedCount > 0) {
+      headers['X-News-Sitemap-Diagnostic'] = stats.diagnostic;
+    }
+    res.status(200).set(headers).send(xml);
   } catch {
     res.status(500).type('text/plain').send('Unable to generate news sitemap.');
   }
