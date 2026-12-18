@@ -693,9 +693,9 @@ export function buildNewsSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot
         `      <news:title>${escapeXml(title)}</news:title>`,
         '    </news:news>',
         '  </url>',
-      ].join('\\n');
+      ].join('\n');
     })
-    .join('\\n');
+    .join('\n');
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -703,7 +703,7 @@ export function buildNewsSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot
     ...(xmlRows ? [xmlRows] : []),
     '</urlset>',
     '',
-  ].join('\\n');
+  ].join('\n');
 }
 
 export function buildLlmsTxt(baseUrl: string, snap: PublicCatalogSnapshot): string {
