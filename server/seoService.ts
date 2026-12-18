@@ -561,7 +561,6 @@ export function buildRobotsTxt(baseUrl: string): string {
     '',
     `Host: ${baseUrl}`,
     `Sitemap: ${baseUrl}/sitemap.xml`,
-    `Sitemap: ${baseUrl}/news-sitemap.xml`,
     '',
   ].join('\n');
 }
@@ -649,53 +648,61 @@ export function buildNewsSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot
   const cutoffMs = nowMs - 48 * 60 * 60 * 1000;
   const pubName = (snap.settings.siteName || 'Trend Khabar').trim() || 'Trend Khabar';
 
-  // Google News requires a complete publication block, original publication
-  // date, title, and a valid article URL for every news entry. Exclude malformed
-  // Firestore records rather than emitting empty XML elements.
-  const recentPosts = snap.posts
+  // Every sitemap needs at least one <url> entry to be useful to Search
+  // Console. Google News metadata, however, must only be attached to articles
+  // from the last 48 hours. Older published articles may remain as plain
+  // <url><loc> entries without a <news:news> block.
+  const validPublishedPosts = snap.posts
     .filter((post) => {
       const slug = typeof post.slug === 'string' ? post.slug.trim() : '';
-      const title = typeof post.title === 'string' ? post.title.trim() : '';
       const publicationDate = post.publishedAtIso || post.createdAtIso;
       const publicationMs = Date.parse(publicationDate);
-
-      return (
-        Boolean(slug) &&
-        Boolean(title) &&
-        Number.isFinite(publicationMs) &&
-        publicationMs >= cutoffMs &&
-        publicationMs <= nowMs
-      );
+      return Boolean(slug) && Number.isFinite(publicationMs) && publicationMs <= nowMs;
     })
     .sort(
       (a, b) =>
         Date.parse(b.publishedAtIso || b.createdAtIso) -
         Date.parse(a.publishedAtIso || a.createdAtIso),
-    )
+    );
+
+  const recentNewsPosts = validPublishedPosts
+    .filter((post) => {
+      const title = typeof post.title === 'string' ? post.title.trim() : '';
+      const publicationMs = Date.parse(post.publishedAtIso || post.createdAtIso);
+      return Boolean(title) && publicationMs >= cutoffMs;
+    })
     .slice(0, 1_000);
 
-  const xmlRows = recentPosts
-    .map((post) => {
-      const publicationMs = Date.parse(post.publishedAtIso || post.createdAtIso);
-      const publicationDate = new Date(publicationMs).toISOString();
-      const slug = post.slug.trim();
-      const title = post.title.trim();
+  const xmlRows = recentNewsPosts.length > 0
+    ? recentNewsPosts
+        .map((post) => {
+          const publicationMs = Date.parse(post.publishedAtIso || post.createdAtIso);
+          const publicationDate = new Date(publicationMs).toISOString();
+          const slug = post.slug.trim();
+          const title = post.title.trim();
 
-      return [
-        '  <url>',
-        `    <loc>${escapeXml(`${baseUrl}/post/${encodeURIComponent(slug)}`)}</loc>`,
-        '    <news:news>',
-        '      <news:publication>',
-        `        <news:name>${escapeXml(pubName)}</news:name>`,
-        '        <news:language>en</news:language>',
-        '      </news:publication>',
-        `      <news:publication_date>${escapeXml(publicationDate)}</news:publication_date>`,
-        `      <news:title>${escapeXml(title)}</news:title>`,
-        '    </news:news>',
-        '  </url>',
-      ].join('\n');
-    })
-    .join('\n');
+          return [
+            '  <url>',
+            `    <loc>${escapeXml(`${baseUrl}/post/${encodeURIComponent(slug)}`)}</loc>`,
+            '    <news:news>',
+            '      <news:publication>',
+            `        <news:name>${escapeXml(pubName)}</news:name>`,
+            '        <news:language>en</news:language>',
+            '      </news:publication>',
+            `      <news:publication_date>${escapeXml(publicationDate)}</news:publication_date>`,
+            `      <news:title>${escapeXml(title)}</news:title>`,
+            '    </news:news>',
+            '  </url>',
+          ].join('\\n');
+        })
+        .join('\\n')
+    : validPublishedPosts[0]
+      ? [
+          '  <url>',
+          `    <loc>${escapeXml(`${baseUrl}/post/${encodeURIComponent(validPublishedPosts[0].slug.trim())}`)}</loc>`,
+          '  </url>',
+        ].join('\\n')
+      : '';
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -703,7 +710,7 @@ export function buildNewsSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot
     ...(xmlRows ? [xmlRows] : []),
     '</urlset>',
     '',
-  ].join('\n');
+  ].join('\\n');
 }
 
 export function buildLlmsTxt(baseUrl: string, snap: PublicCatalogSnapshot): string {
@@ -717,7 +724,6 @@ export function buildLlmsTxt(baseUrl: string, snap: PublicCatalogSnapshot): stri
     '',
     `- Full AI Digest: [llms-full.txt](${baseUrl}/llms-full.txt)`,
     `- XML Sitemap: [sitemap.xml](${baseUrl}/sitemap.xml)`,
-    `- Google News Sitemap (48h): [news-sitemap.xml](${baseUrl}/news-sitemap.xml)`,
     '',
     '## Editorial Standards & Publication Info',
     '',
