@@ -334,7 +334,13 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       status: 200,
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'public, max-age=300',
+        // robots.txt changes should become visible immediately after deployment.
+        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+        'CDN-Cache-Control': 'no-store',
+        'Cloudflare-CDN-Cache-Control': 'no-store',
+        'Pragma': 'no-cache',
+        'Expires': '0',
+        'X-TrendKhabar-Robots-Version': '2026-12-19-c014159',
         ...securityHeaders,
       },
     });
