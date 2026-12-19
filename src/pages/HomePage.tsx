@@ -17,15 +17,10 @@ import {
 } from 'lucide-react';
 import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard } from '../components/ArticleCard.tsx';
-import { GoogleSignInButton } from '../components/GoogleSignInButton.tsx';
+import { EditorialImage } from '../components/EditorialImage.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { getCanonicalOrigin } from '../lib/seo.ts';
-import { auth, googleFirebaseSignIn } from '../lib/firebase.ts';
-import {
-  DEFAULT_CATEGORIES_SEED,
-  getHomeData,
-  subscribeNewsletter,
-} from '../lib/newsStore.ts';
+import { getHomeData } from '../lib/newsStore.ts';
 import { Link } from '../lib/router.tsx';
 import type { BootstrapData, HomeData } from '../types/news.ts';
 
@@ -51,7 +46,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   const [activeFeedTab, setActiveFeedTab] = useState<'latest' | 'trending' | 'popular'>('latest');
 
   const [newsletterEmail, setNewsletterEmail] = useState('');
-  const [needsSignInForNewsletter, setNeedsSignInForNewsletter] = useState(false);
+  const [newsletterHoneypot, setNewsletterHoneypot] = useState('');
   const [newsletterStatus, setNewsletterStatus] = useState<{
     type: 'idle' | 'loading' | 'success' | 'error';
     message?: string;
@@ -66,7 +61,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     } catch (err) {
       setError(
         err instanceof Error
-          ? 'Unable to load articles from Firestore right now. Please try again.'
+          ? 'Unable to load articles right now. Please try again.'
           : 'Failed to load front page.',
       );
     } finally {
@@ -78,53 +73,48 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     void loadFrontPage();
   }, [loadFrontPage]);
 
-  const submitNewsletter = async (email: string) => {
-    const user = auth.currentUser;
-    if (!user) {
-      setNeedsSignInForNewsletter(true);
-      return;
-    }
-    setNewsletterStatus({ type: 'loading' });
-    try {
-      await subscribeNewsletter(user, email);
-      setNewsletterStatus({
-        type: 'success',
-        message: 'Confirmed — you are subscribed to The Morning Dispatch.',
-      });
-      setNewsletterEmail('');
-      setNeedsSignInForNewsletter(false);
-    } catch (err) {
-      setNewsletterStatus({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Subscription failed',
-      });
-    }
-  };
-
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newsletterEmail.trim()) return;
-    await submitNewsletter(newsletterEmail);
-  };
+    const cleanEmail = newsletterEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setNewsletterStatus({
+        type: 'error',
+        message: 'Please enter a valid email address.',
+      });
+      return;
+    }
 
-  const handleSignInAndSubscribe = async () => {
     setNewsletterStatus({ type: 'loading' });
     try {
-      const res = await googleFirebaseSignIn();
-      if (res?.user) {
-        const targetEmail = newsletterEmail.trim() || res.user.email || '';
-        await subscribeNewsletter(res.user, targetEmail);
-        setNewsletterStatus({
-          type: 'success',
-          message: 'Confirmed — you are subscribed to The Morning Dispatch.',
-        });
-        setNewsletterEmail('');
-        setNeedsSignInForNewsletter(false);
+      const res = await fetch('/api/newsletter/subscribe', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({
+          email: cleanEmail,
+          source: 'homepage',
+          website: newsletterHoneypot,
+        }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+      };
+      if (!res.ok || !payload.ok) {
+        throw new Error(payload.error || 'Subscription failed. Please try again.');
       }
+      setNewsletterStatus({
+        type: 'success',
+        message: payload.message || 'Confirmed — you are subscribed to The Morning Dispatch.',
+      });
+      setNewsletterEmail('');
     } catch (err) {
       setNewsletterStatus({
         type: 'error',
-        message: err instanceof Error ? err.message : 'Google sign-in was cancelled.',
+        message: err instanceof Error ? err.message : 'Subscription failed. Please try again.',
       });
     }
   };
@@ -135,10 +125,30 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   const seoDescription =
     settings?.defaultSeoDescription ||
     'Independent global news platform featuring trending investigations, breaking dispatches, and in-depth reporting.';
-  const categories =
-    bootstrap?.categories && bootstrap.categories.length > 0
-      ? bootstrap.categories
-      : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug }));
+  const categories = bootstrap?.categories ?? [];
+
+  let realSocialUrls: string[] = [];
+  if (settings?.socialLinksJson) {
+    try {
+      const parsed = JSON.parse(settings.socialLinksJson) as Record<string, unknown>;
+      realSocialUrls = Object.values(parsed)
+        .filter((val): val is string => typeof val === 'string')
+        .map((val) => {
+          try {
+            const url = new URL(val.trim());
+            if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+            const pathOnly = url.pathname.replace(/\/+$/, '');
+            if (!pathOnly && !url.search) return '';
+            return url.toString();
+          } catch {
+            return '';
+          }
+        })
+        .filter(Boolean);
+    } catch {
+      realSocialUrls = [];
+    }
+  }
 
   const homeOrigin = getCanonicalOrigin();
   const orgSchema = [
@@ -153,7 +163,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         url: `${homeOrigin}/Khabar-01.png`,
       },
       publishingPrinciples: `${homeOrigin}/editorial-policy`,
-      sameAs: ['https://x.com', 'https://linkedin.com'],
+      ...(realSocialUrls.length > 0 ? { sameAs: realSocialUrls } : {}),
     },
     {
       '@context': 'https://schema.org',
@@ -197,11 +207,28 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
 
           <div className="lg:col-span-5">
             <form onSubmit={handleSubscribe} className="flex flex-col sm:flex-row gap-3">
+              {/* Hidden honeypot field to deter automated spam */}
+              <input
+                type="text"
+                name="website"
+                tabIndex={-1}
+                autoComplete="off"
+                value={newsletterHoneypot}
+                onChange={(e) => setNewsletterHoneypot(e.target.value)}
+                className="sr-only"
+                aria-hidden="true"
+              />
               <input
                 type="email"
                 required
+                autoComplete="email"
                 value={newsletterEmail}
-                onChange={(e) => setNewsletterEmail(e.target.value)}
+                onChange={(e) => {
+                  setNewsletterEmail(e.target.value);
+                  if (newsletterStatus.type !== 'idle') {
+                    setNewsletterStatus({ type: 'idle' });
+                  }
+                }}
                 placeholder="Enter your email address..."
                 className="flex-1 bg-white/10 border border-white/20 rounded-full px-5 py-3.5 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#F62970] focus:ring-1 focus:ring-[#F62970]"
               />
@@ -213,27 +240,6 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                 {newsletterStatus.type === 'loading' ? 'Joining...' : 'Subscribe'}
               </button>
             </form>
-
-            {needsSignInForNewsletter && (
-              <div className="mt-4 rounded-2xl glass-panel-dark p-4 space-y-3">
-                <p className="text-xs text-white/80">
-                  Please verify with Google once to confirm your reader subscription:
-                </p>
-                <div className="flex flex-wrap items-center gap-3">
-                  <GoogleSignInButton
-                    label="Verify & Subscribe"
-                    onClick={() => void handleSignInAndSubscribe()}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setNeedsSignInForNewsletter(false)}
-                    className="text-xs font-bold text-white/60 hover:text-white"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
 
             {newsletterStatus.type !== 'idle' && newsletterStatus.message && (
               <p
@@ -264,11 +270,64 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
           twitterSite={settings?.twitterHandle}
           schemaData={orgSchema}
         />
-        <div className="h-[520px] aurora-hero-backdrop animate-pulse flex items-center justify-center">
-          <div className="text-white/40 text-sm font-semibold tracking-widest uppercase">
-            Loading Trend Khabar Edition...
+        <section className="aurora-hero-backdrop pt-8 pb-20 sm:pb-24 px-4 sm:px-6 lg:px-10">
+          <div className="max-w-[1400px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+            <div className="lg:col-span-5 space-y-5">
+              <div className="flex items-center gap-3">
+                <div className="h-6 w-24 rounded-full bg-white/10 animate-pulse" />
+                <div className="h-4 w-20 rounded bg-white/10 animate-pulse" />
+              </div>
+              <div className="space-y-3">
+                <div className="h-10 w-full rounded-xl bg-white/10 animate-pulse" />
+                <div className="h-10 w-4/5 rounded-xl bg-white/10 animate-pulse" />
+              </div>
+              <div className="space-y-2">
+                <div className="h-4 w-full rounded bg-white/10 animate-pulse" />
+                <div className="h-4 w-5/6 rounded bg-white/10 animate-pulse" />
+              </div>
+              <div className="flex gap-4 pt-2">
+                <div className="h-12 w-40 rounded-full bg-white/15 animate-pulse" />
+                <div className="h-12 w-36 rounded-full bg-white/10 animate-pulse" />
+              </div>
+            </div>
+            <div className="lg:col-span-4">
+              <div className="w-full aspect-[4/3] sm:aspect-[16/11] rounded-3xl bg-white/10 animate-pulse border border-white/10" />
+            </div>
+            <div className="lg:col-span-3">
+              <div className="glass-panel-dark rounded-3xl p-5 space-y-4">
+                <div className="h-5 w-32 rounded bg-white/10 animate-pulse" />
+                <div className="space-y-3">
+                  <div className="h-14 w-full rounded-xl bg-white/10 animate-pulse" />
+                  <div className="h-14 w-full rounded-xl bg-white/10 animate-pulse" />
+                  <div className="h-14 w-full rounded-xl bg-white/10 animate-pulse" />
+                </div>
+              </div>
+            </div>
           </div>
+        </section>
+        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 -mt-10 sm:-mt-12 relative z-30 mb-14">
+          <div className="bg-white/95 rounded-2xl sm:rounded-3xl shadow-xl border border-white/80 p-4 h-[96px] animate-pulse" />
         </div>
+        <section className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 mb-16">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="aurora-card overflow-hidden">
+                  <div className="aspect-[16/10] bg-black/[0.06] animate-pulse" />
+                  <div className="p-5 space-y-2.5">
+                    <div className="h-3 w-16 rounded bg-black/[0.06] animate-pulse" />
+                    <div className="h-5 w-full rounded bg-black/[0.06] animate-pulse" />
+                    <div className="h-4 w-3/4 rounded bg-black/[0.05] animate-pulse" />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="lg:col-span-4 space-y-4">
+              <div className="h-14 rounded-2xl bg-black/[0.06] animate-pulse" />
+              <div className="aurora-card p-4 space-y-3 h-72 animate-pulse" />
+            </div>
+          </div>
+        </section>
       </div>
     );
   }
@@ -337,134 +396,160 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         />
 
         <div className="max-w-[1400px] mx-auto relative z-10">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
-            {/* Left: Headline, Category, Read Time, Excerpt, Gradient CTA */}
-            <div className="lg:col-span-5 space-y-5">
-              <div className="flex items-center gap-3">
-                <span className="px-3 py-1 rounded-full bg-white/10 text-white text-xs font-bold uppercase tracking-wider backdrop-blur-md border border-white/15">
-                  {heroArticle?.category?.name || 'Pakistan'}
-                </span>
-                <span className="inline-flex items-center gap-1.5 text-xs text-white/70 font-medium">
-                  <Clock className="w-3.5 h-3.5 text-[#F62970]" />
-                  {heroArticle?.readingTimeMinutes || 6} min read
-                </span>
+          {heroArticle ? (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+              {/* Left: Headline, Category, Read Time, Excerpt, Gradient CTA */}
+              <div className="lg:col-span-5 space-y-5">
+                <div className="flex items-center gap-3">
+                  <span className="px-3 py-1 rounded-full bg-white/10 text-white text-xs font-bold uppercase tracking-wider backdrop-blur-md border border-white/15">
+                    {heroArticle.category?.name || 'News'}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-xs text-white/70 font-medium">
+                    <Clock className="w-3.5 h-3.5 text-[#F62970]" />
+                    {heroArticle.readingTimeMinutes || 5} min read
+                  </span>
+                </div>
+
+                <h1 className="font-headline text-[32px] sm:text-[44px] lg:text-[48px] font-black leading-[1.08] text-white tracking-[-0.03em]">
+                  {heroArticle.title}
+                </h1>
+
+                {heroArticle.excerpt && (
+                  <p className="text-[16px] sm:text-[17px] text-[#E2E0EC] leading-relaxed line-clamp-3 max-w-lg font-normal">
+                    {heroArticle.excerpt}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-4 pt-2">
+                  <Link
+                    to={`/post/${heroArticle.slug}`}
+                    className="aurora-cta-btn px-7 py-3.5 rounded-full font-bold text-sm inline-flex items-center gap-2 hover:gap-3 transition-all cursor-pointer shadow-lg"
+                  >
+                    <span>Read Full Story</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </Link>
+
+                  <Link
+                    to="/trending"
+                    className="glass-pill-dark px-5 py-3.5 rounded-full font-semibold text-sm text-white inline-flex items-center gap-2.5 hover:bg-white/15 transition-all cursor-pointer"
+                  >
+                    <span className="w-6 h-6 rounded-full bg-[#F62970]/30 border border-[#F62970]/50 flex items-center justify-center">
+                      <Play className="w-3 h-3 text-white fill-white ml-0.5" />
+                    </span>
+                    <span>Browse Trending</span>
+                  </Link>
+                </div>
               </div>
 
-              <h1 className="font-headline text-[32px] sm:text-[44px] lg:text-[48px] font-black leading-[1.08] text-white tracking-[-0.03em]">
-                {heroArticle ? (
-                  <>
-                    {heroArticle.title.includes('Investment') ? (
-                      <span>
-                        {heroArticle.title.split('Investment')[0]}
-                        <span className="aurora-text-gradient font-black">Investment</span>
-                        {heroArticle.title.split('Investment')[1]}
-                      </span>
-                    ) : (
-                      heroArticle.title
-                    )}
-                  </>
-                ) : (
-                  <>
-                    Lahore Rises as a Hub for{' '}
-                    <span className="aurora-text-gradient">Investment</span> and Innovation
-                  </>
-                )}
+              {/* Center: Featured Image */}
+              <div className="lg:col-span-4 relative flex items-center justify-center">
+                <div className="w-full rounded-3xl overflow-hidden relative shadow-2xl border border-white/20 group">
+                  <EditorialImage
+                    src={heroArticle.featuredImage}
+                    alt={heroArticle.featuredImageAlt || heroArticle.title}
+                    aspectClass="aspect-[4/3] sm:aspect-[16/11]"
+                    priority
+                    surface="dark"
+                    className="border-0 rounded-3xl"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 bg-gradient-to-t from-[#130D2B]/80 via-transparent to-transparent pointer-events-none"
+                  />
+                </div>
+              </div>
+
+              {/* Right: Floating Editor's Picks Glass Panel */}
+              {editorsPicks.length > 0 && (
+                <div className="lg:col-span-3">
+                  <aside className="glass-panel-dark rounded-3xl p-5 shadow-2xl border border-white/15 space-y-4">
+                    <div className="flex items-center gap-2 text-white font-headline font-bold text-base pb-2 border-b border-white/10">
+                      <Flame className="w-4 h-4 text-[#FF9138]" />
+                      <span>Editor&apos;s Picks</span>
+                    </div>
+
+                    <div className="space-y-1">
+                      {editorsPicks.map((pick) => (
+                        <ArticleCard key={pick.id} article={pick} variant="compact" surface="dark" />
+                      ))}
+                    </div>
+                  </aside>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="py-12 max-w-2xl space-y-4">
+              <span className="inline-flex items-center px-3 py-1 rounded-full bg-white/10 text-white text-xs font-bold uppercase tracking-wider border border-white/15">
+                {siteName}
+              </span>
+              <h1 className="font-headline text-[32px] sm:text-[44px] font-black leading-[1.1] text-white tracking-[-0.03em]">
+                {settings?.tagline || 'Independent Global Journalism & Trending Reporting'}
               </h1>
-
-              <p className="text-[16px] sm:text-[17px] text-[#E2E0EC] leading-relaxed line-clamp-3 max-w-lg font-normal">
-                {heroArticle?.excerpt ||
-                  'New projects, a growing startup ecosystem, and major infrastructure upgrades are putting Lahore back in the global spotlight.'}
+              <p className="text-[16px] sm:text-[17px] text-[#E2E0EC] leading-relaxed">
+                {error
+                  ? 'We are having trouble loading the latest stories right now. Please try refreshing the page.'
+                  : 'New verified stories will appear here as soon as they are published by our editorial desk.'}
               </p>
-
-              {/* CTAs matching reference mockup */}
               <div className="flex flex-wrap items-center gap-4 pt-2">
+                {error && (
+                  <button
+                    type="button"
+                    onClick={() => void loadFrontPage()}
+                    className="aurora-cta-btn px-7 py-3.5 rounded-full font-bold text-sm inline-flex items-center gap-2 cursor-pointer shadow-lg"
+                  >
+                    <span>Retry Loading</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                )}
                 <Link
-                  to={heroArticle ? `/post/${heroArticle.slug}` : '/trending'}
-                  className="aurora-cta-btn px-7 py-3.5 rounded-full font-bold text-sm inline-flex items-center gap-2 hover:gap-3 transition-all cursor-pointer shadow-lg"
-                >
-                  <span>Read Full Story</span>
-                  <ArrowRight className="w-4 h-4" />
-                </Link>
-
-                <Link
-                  to={heroArticle ? `/post/${heroArticle.slug}` : '/trending'}
+                  to="/trending"
                   className="glass-pill-dark px-5 py-3.5 rounded-full font-semibold text-sm text-white inline-flex items-center gap-2.5 hover:bg-white/15 transition-all cursor-pointer"
                 >
-                  <span className="w-6 h-6 rounded-full bg-[#F62970]/30 border border-[#F62970]/50 flex items-center justify-center">
-                    <Play className="w-3 h-3 text-white fill-white ml-0.5" />
-                  </span>
-                  <span>Explore Dispatch</span>
+                  <span>Browse Trending</span>
                 </Link>
               </div>
             </div>
-
-            {/* Center: Featured Cinematic Landmark Image with Smooth Curved Mask */}
-            <div className="lg:col-span-4 relative flex items-center justify-center">
-              <div className="w-full aspect-[4/3] sm:aspect-[16/11] rounded-3xl overflow-hidden relative shadow-2xl border border-white/20 group">
-                <img
-                  src={
-                    heroArticle?.featuredImage ||
-                    'https://images.unsplash.com/photo-1596405344246-8152504c53c4?auto=format&fit=crop&w=1200&q=80'
-                  }
-                  alt={heroArticle?.featuredImageAlt || heroArticle?.title || 'Featured Story'}
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700 ease-out"
-                />
-                <div
-                  aria-hidden="true"
-                  className="absolute inset-0 bg-gradient-to-t from-[#130D2B]/80 via-transparent to-transparent pointer-events-none"
-                />
-              </div>
-            </div>
-
-            {/* Right: Floating Editor's Picks Glass Panel (Exact replica of reference) */}
-            <div className="lg:col-span-3">
-              <aside className="glass-panel-dark rounded-3xl p-5 shadow-2xl border border-white/15 space-y-4">
-                <div className="flex items-center gap-2 text-white font-headline font-bold text-base pb-2 border-b border-white/10">
-                  <span className="text-xl">🔥</span>
-                  <span>Editor's Picks</span>
-                </div>
-
-                <div className="space-y-1">
-                  {editorsPicks.map((pick) => (
-                    <ArticleCard key={pick.id} article={pick} variant="compact" surface="dark" />
-                  ))}
-                </div>
-              </aside>
-            </div>
-          </div>
+          )}
         </div>
       </section>
 
       {/* =========================================================================
-          2. FLOATING CATEGORY GLASS RIBBON (Floating over hero transition)
+          2. FLOATING CATEGORY GLASS RIBBON (Synced to live Firestore categories)
       ========================================================================= */}
-      <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 -mt-10 sm:-mt-12 relative z-30 mb-14">
-        <nav
-          aria-label="Coverage Desks Ribbon"
-          className="bg-white/95 backdrop-blur-2xl rounded-2xl sm:rounded-3xl shadow-xl border border-white/80 p-3 sm:p-4 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar"
-        >
-          {Object.entries(CATEGORY_STYLE_MAP).map(([slug, config]) => {
-            const Icon = config.icon;
-            return (
-              <Link
-                key={slug}
-                to={`/category/${slug}`}
-                className="group flex flex-col items-center gap-2 py-1 px-3 sm:px-4 rounded-2xl hover:bg-black/[0.03] transition-all shrink-0"
-              >
-                {/* Soft Tinted Squircle Icon Box */}
-                <div
-                  className={`w-12 h-12 rounded-2xl ${config.bg} ${config.text} flex items-center justify-center transition-transform duration-300 group-hover:scale-110 shadow-xs`}
+      {categories.length > 0 && (
+        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 -mt-10 sm:-mt-12 relative z-30 mb-14">
+          <nav
+            aria-label="Coverage Desks Ribbon"
+            className="bg-white/95 backdrop-blur-2xl rounded-2xl sm:rounded-3xl shadow-xl border border-white/80 p-3 sm:p-4 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar"
+          >
+            {categories.map((cat) => {
+              const config = CATEGORY_STYLE_MAP[cat.slug] || {
+                icon: Globe,
+                bg: 'bg-[#F3E8FF]',
+                text: 'text-[#7C3AED]',
+                label: cat.name,
+              };
+              const Icon = config.icon;
+              return (
+                <Link
+                  key={cat.id}
+                  to={`/category/${cat.slug}`}
+                  className="group flex flex-col items-center gap-2 py-1 px-3 sm:px-4 rounded-2xl hover:bg-black/[0.03] transition-all shrink-0"
                 >
-                  <Icon className="w-5 h-5" />
-                </div>
-                <span className="text-xs sm:text-[13px] font-bold text-[#17152B] group-hover:text-[#F62970] transition-colors whitespace-nowrap">
-                  {config.label}
-                </span>
-              </Link>
-            );
-          })}
-        </nav>
-      </div>
+                  <div
+                    className={`w-12 h-12 rounded-2xl ${config.bg} ${config.text} flex items-center justify-center transition-transform duration-300 group-hover:scale-110 shadow-xs`}
+                  >
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <span className="text-xs sm:text-[13px] font-bold text-[#17152B] group-hover:text-[#F62970] transition-colors whitespace-nowrap">
+                    {cat.name}
+                  </span>
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+      )}
 
       {/* =========================================================================
           3. TOP STORIES SECTION (Matching Reference Section with Breaking Widget)
@@ -564,27 +649,34 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
 
             {/* Stacked Breaking News Cards */}
             <div className="aurora-card p-4 space-y-3">
-              {breakingList.map((item) => (
-                <Link
-                  key={item.id}
-                  to={`/post/${item.slug}`}
-                  className="group flex items-start gap-3.5 pb-3 border-b border-black/6 last:border-b-0 last:pb-0"
-                >
-                  <img
-                    src={item.featuredImage}
-                    alt={item.title}
-                    className="w-18 h-14 rounded-xl object-cover shrink-0 group-hover:scale-105 transition-transform"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#F62970]">
-                      {item.category?.name || 'Urgent'}
-                    </span>
-                    <h3 className="font-headline text-[13px] font-bold text-[#17152B] group-hover:text-[#F62970] transition-colors line-clamp-2 leading-snug">
-                      {item.title}
-                    </h3>
-                  </div>
-                </Link>
-              ))}
+              {breakingList.length === 0 ? (
+                <p className="text-xs text-[#777489] text-center py-4">
+                  No breaking dispatches available right now.
+                </p>
+              ) : (
+                breakingList.map((item) => (
+                  <Link
+                    key={item.id}
+                    to={`/post/${item.slug}`}
+                    className="group flex items-start gap-3.5 pb-3 border-b border-black/6 last:border-b-0 last:pb-0"
+                  >
+                    <EditorialImage
+                      src={item.featuredImage}
+                      alt={item.title}
+                      aspectClass="w-18 h-14"
+                      className="rounded-xl border-0 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#F62970]">
+                        {item.category?.name || 'News'}
+                      </span>
+                      <h3 className="font-headline text-[13px] font-bold text-[#17152B] group-hover:text-[#F62970] transition-colors line-clamp-2 leading-snug">
+                        {item.title}
+                      </h3>
+                    </div>
+                  </Link>
+                ))
+              )}
             </div>
 
             <AdSlot variant="sidebar-rect" />

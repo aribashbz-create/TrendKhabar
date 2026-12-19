@@ -64,11 +64,7 @@ const DEFAULT_SETTINGS: FirestoreSiteSettings = {
   twitterHandle: '@trendkhabar',
   footerAbout:
     'An independent international newsroom dedicated to verifiable reporting, investigative depth, and clear daily coverage of global affairs.',
-  socialLinksJson: JSON.stringify({
-    x: 'https://x.com',
-    linkedin: 'https://linkedin.com',
-    youtube: 'https://youtube.com',
-  }),
+  socialLinksJson: '{}',
   ga4MeasurementId: '',
   gscVerificationTag: '',
   gscSiteUrl: 'https://trendkhabar.com/',
@@ -127,6 +123,66 @@ export async function fetchUploadedImageDoc(
     return null;
   }
   return { mimeType, dataBase64 };
+}
+
+const VALID_NEWSLETTER_SOURCES = new Set(['homepage', 'footer', 'article']);
+const NEWSLETTER_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export async function createNewsletterSignupDoc(
+  rawEmail: string,
+  rawSource = 'homepage',
+): Promise<{ status: 'created' | 'exists'; emailHash: string }> {
+  const email = rawEmail.trim().toLowerCase();
+  if (!email || email.length < 5 || email.length > 254 || !NEWSLETTER_EMAIL_RE.test(email)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  const source = VALID_NEWSLETTER_SOURCES.has(rawSource) ? rawSource : 'homepage';
+  const emailHash = crypto.createHash('sha256').update(email, 'utf8').digest('hex');
+
+  const { projectId, apiKey, firestoreDatabaseId } = getFirebaseConfig();
+  const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents:commit${keyParam}`;
+  const docName = `projects/${projectId}/databases/${firestoreDatabaseId}/documents/newsletterSignups/${emailHash}`;
+
+  const res = await fetchWithTimeout(commitUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Referer: PUBLIC_SITE_REFERER,
+    },
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: docName,
+            fields: {
+              emailHash: { stringValue: emailHash },
+              email: { stringValue: email },
+              source: { stringValue: source },
+            },
+          },
+          currentDocument: { exists: false },
+          updateTransforms: [
+            {
+              fieldPath: 'createdAt',
+              setToServerValue: 'REQUEST_TIME',
+            },
+          ],
+        },
+      ],
+    }),
+  });
+
+  if (res.ok) {
+    return { status: 'created', emailHash };
+  }
+
+  const bodyText = await res.text().catch(() => '');
+  if (res.status === 409 || bodyText.includes('ALREADY_EXISTS')) {
+    return { status: 'exists', emailHash };
+  }
+
+  throw new Error(`Unable to save subscription (${res.status}).`);
 }
 
 // ============================================================================

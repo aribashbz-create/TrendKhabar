@@ -11,6 +11,7 @@ import {
   buildNewsSitemapResult,
   buildRobotsTxt,
   buildSitemapXml,
+  createNewsletterSignupDoc,
   fetchUploadedImageDoc,
   getPublicSeoSnapshot,
   injectSeoIntoHtml,
@@ -389,6 +390,61 @@ app.post('/api/seo/invalidate-cache', async (req, res) => {
   }
   invalidateSeoSnapshotCache();
   res.json({ ok: true });
+});
+
+const newsletterRateLimitMap = new Map<string, number[]>();
+const NEWSLETTER_RATE_LIMIT_WINDOW_MS = 60_000;
+const NEWSLETTER_RATE_LIMIT_MAX = 5;
+
+function isNewsletterRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const recent = (newsletterRateLimitMap.get(ip) || []).filter(
+    (ts) => now - ts < NEWSLETTER_RATE_LIMIT_WINDOW_MS,
+  );
+  if (recent.length >= NEWSLETTER_RATE_LIMIT_MAX) {
+    newsletterRateLimitMap.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  newsletterRateLimitMap.set(ip, recent);
+  if (newsletterRateLimitMap.size > 2000) {
+    for (const [key, timestamps] of newsletterRateLimitMap.entries()) {
+      if (timestamps.every((ts) => now - ts >= NEWSLETTER_RATE_LIMIT_WINDOW_MS)) {
+        newsletterRateLimitMap.delete(key);
+      }
+    }
+  }
+  return false;
+}
+
+app.post('/api/newsletter/subscribe', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  const clientIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown')
+    .split(',')[0]
+    .trim();
+  if (isNewsletterRateLimited(clientIp)) {
+    res.status(429).json({ error: 'Too many subscription attempts. Please wait a minute.' });
+    return;
+  }
+  const body = (req.body || {}) as { email?: unknown; source?: unknown; website?: unknown };
+  // Silent honeypot success for automated bots
+  if (typeof body.website === 'string' && body.website.trim().length > 0) {
+    res.json({ ok: true, message: 'Confirmed — you are subscribed to The Morning Dispatch.' });
+    return;
+  }
+  const email = typeof body.email === 'string' ? body.email : '';
+  const source = typeof body.source === 'string' ? body.source : 'homepage';
+  try {
+    await createNewsletterSignupDoc(email, source);
+    res.json({ ok: true, message: 'Confirmed — you are subscribed to The Morning Dispatch.' });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Subscription failed. Please try again.';
+    const status = msg.toLowerCase().includes('valid email') ? 400 : 502;
+    res.status(status).json({ error: msg });
+  }
 });
 
 app.get('/api/media/:id', async (req, res) => {

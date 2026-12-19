@@ -269,8 +269,24 @@ service cloud.firestore {
         && isValidId(data.ownerId)
         && data.ownerId == subscriberId
         && data.ownerId == request.auth.uid
-      && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
-      && data.createdAt is timestamp;
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmailHashId(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
+    // Validation Blueprint: NewsletterSignup
+    function isValidNewsletterSignup(data, signupId) {
+      return isValidEmailHashId(signupId)
+        && data.keys().hasAll(['emailHash', 'email', 'source', 'createdAt'])
+        && data.keys().hasOnly(['emailHash', 'email', 'source', 'createdAt'])
+        && data.emailHash is string && data.emailHash == signupId
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 254
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.source is string && data.source in ['homepage', 'footer', 'article']
+        && data.createdAt is timestamp;
     }
 
     // Validation Blueprint: ActiveSession
@@ -507,6 +523,19 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isValidId(subscriberId) && (isAdmin() || (isVerifiedUser() && isOwner(subscriberId)));
+    }
+
+    // Email-Only Newsletter Signups (Create-only public write keyed by SHA-256 email hash, Admin read/delete only)
+    match /newsletterSignups/{signupId} {
+      allow get: if isAdmin() && isValidEmailHashId(signupId);
+      allow list: if isAdmin();
+
+      allow create: if isValidEmailHashId(signupId)
+        && isValidNewsletterSignup(incoming(), signupId)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidEmailHashId(signupId);
     }
 
     // Authorized Admin Profiles

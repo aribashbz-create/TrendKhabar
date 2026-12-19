@@ -1170,8 +1170,19 @@ export async function getAdminOverview(preloadedArticles?: Article[]): Promise<A
   let inquiryCount: number | null = null;
   if (privatePostsAvailable) {
     try {
-      const countSnap = await getCountFromServer(collection(db, 'subscribers'));
-      subscriberCount = countSnap.data().count;
+      const [verifiedSnap, emailOnlySnap] = await Promise.allSettled([
+        getCountFromServer(collection(db, 'subscribers')),
+        getCountFromServer(collection(db, 'newsletterSignups')),
+      ]);
+      const verifiedCount =
+        verifiedSnap.status === 'fulfilled' ? verifiedSnap.value.data().count : null;
+      const emailOnlyCount =
+        emailOnlySnap.status === 'fulfilled' ? emailOnlySnap.value.data().count : null;
+      if (verifiedCount === null && emailOnlyCount === null) {
+        subscriberCount = null;
+      } else {
+        subscriberCount = (verifiedCount ?? 0) + (emailOnlyCount ?? 0);
+      }
     } catch {
       subscriberCount = null;
     }

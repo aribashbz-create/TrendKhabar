@@ -256,6 +256,18 @@
       },
       "required": ["ownerId", "email", "createdAt"]
     },
+    "NewsletterSignup": {
+      "title": "NewsletterSignup",
+      "description": "Email-only reader subscription to The Morning Dispatch keyed by SHA-256 email hash",
+      "type": "object",
+      "properties": {
+        "emailHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 254 },
+        "source": { "type": "string", "enum": ["homepage", "footer", "article"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["emailHash", "email", "source", "createdAt"]
+    },
     "ActiveSession": {
       "title": "ActiveSession",
       "description": "Real-time reader heartbeat session for live traffic monitoring",
@@ -361,6 +373,10 @@
     "/subscribers/{subscriberId}": {
       "schema": { "$ref": "#/entities/NewsletterSubscriber" },
       "description": "Verified newsletter subscribers readable by admin"
+    },
+    "/newsletterSignups/{signupId}": {
+      "schema": { "$ref": "#/entities/NewsletterSignup" },
+      "description": "Email-only newsletter signups keyed by SHA-256 email hash; create-only public write with admin-only read/list/delete"
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminProfile" },

@@ -4,6 +4,7 @@ import {
   buildNewsSitemapResult,
   buildRobotsTxt,
   buildSitemapXml,
+  createNewsletterSignupDoc,
   fetchUploadedImageDoc,
   getPublicSeoSnapshot,
   injectSeoIntoHtml,
@@ -231,6 +232,27 @@ async function handleApi(context: PagesContext): Promise<Response> {
     if (!(await requireAdmin(request, env))) return json({ error: 'Authorized publisher session required.' }, 401);
     invalidateSeoSnapshotCache();
     return json({ ok: true });
+  }
+  if (pathname === '/api/newsletter/subscribe' && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const body = (await request.json().catch(() => ({}))) as {
+      email?: unknown;
+      source?: unknown;
+      website?: unknown;
+    };
+    if (typeof body.website === 'string' && body.website.trim().length > 0) {
+      return json({ ok: true, message: 'Confirmed — you are subscribed to The Morning Dispatch.' });
+    }
+    const email = typeof body.email === 'string' ? body.email : '';
+    const source = typeof body.source === 'string' ? body.source : 'homepage';
+    try {
+      await createNewsletterSignupDoc(email, source);
+      return json({ ok: true, message: 'Confirmed — you are subscribed to The Morning Dispatch.' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Subscription failed. Please try again.';
+      const status = msg.toLowerCase().includes('valid email') ? 400 : 502;
+      return json({ error: msg }, status);
+    }
   }
   if (pathname.startsWith('/api/admin/indexing')) {
     return json({ error: 'Google Indexing API does not support ordinary news articles. Use XML sitemaps and Search Console crawling.' }, 410);

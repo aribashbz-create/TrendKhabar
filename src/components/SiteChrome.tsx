@@ -1,5 +1,5 @@
 import { useState, useEffect, type ReactNode } from 'react';
-import { Bell, ChevronDown, ChevronLeft, ChevronRight, Menu, Search, X } from 'lucide-react';
+import { Bell, ChevronLeft, ChevronRight, Menu, Search, X } from 'lucide-react';
 import { BrandLogo } from './BrandLogo.tsx';
 import { sanitizePublicEmail } from '../lib/firebase.ts';
 import { Link, useRouter } from '../lib/router.tsx';
@@ -28,40 +28,33 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
   );
   const breaking = bootstrap?.breaking ?? [];
 
-  // Default primary navigation matches the reference mockup:
-  // Pakistan, World, Business, Technology, Sports, Entertainment, Health, Opinion
-  const navItems = [
-    { label: 'Pakistan', href: '/category/pakistan', hasDropdown: true },
-    { label: 'World', href: '/category/world', hasDropdown: true },
-    { label: 'Business', href: '/category/business' },
-    { label: 'Technology', href: '/category/technology' },
-    { label: 'Sports', href: '/category/sports' },
-    { label: 'Entertainment', href: '/category/entertainment' },
-    { label: 'Health', href: '/category/health' },
-    { label: 'Opinion', href: '/category/opinion' },
-  ];
+  const safeExternalUrl = (raw?: string): string => {
+    if (!raw) return '';
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+      const pathOnly = parsed.pathname.replace(/\/+$/, '');
+      if (!pathOnly && !parsed.search) return '';
+      return parsed.toString();
+    } catch {
+      return '';
+    }
+  };
 
-  // Auto-cycle ticker every 6 seconds
-  const tickerItems =
-    breaking.length > 0
-      ? breaking
-      : [
-          {
-            id: 't-1',
-            title: 'Pakistan Launches New Green Energy Initiative Across Southern Grid',
-            slug: 'pakistan-launches-new-green-energy-initiative',
-          },
-          {
-            id: 't-2',
-            title: 'Global Markets Show Signs of Sustainable Recovery as Inflation Cools',
-            slug: 'global-markets-recovery',
-          },
-          {
-            id: 't-3',
-            title: 'AI Trends Shaping the Next Decade: Sovereign Compute & Clean Power',
-            slug: 'ai-trends-shaping-decade',
-          },
-        ];
+  // Drive primary navigation strictly from live Admin navigation or Firestore categories
+  const navItems: Array<{ label: string; href: string }> =
+    headerNav.length > 0
+      ? headerNav
+          .filter((item) => item.href && item.href !== '/')
+          .map((item) => ({ label: item.label, href: item.href }))
+      : categories.map((cat) => ({
+          label: cat.name,
+          href: `/category/${cat.slug}`,
+        }));
+
+  // Show only genuine breaking articles from Firestore (never fake headlines or dead slugs)
+  const tickerItems = breaking;
+  const activeTickerIndex = tickerItems.length > 0 ? tickerIndex % tickerItems.length : 0;
 
   useEffect(() => {
     if (tickerItems.length <= 1) return;
@@ -72,10 +65,12 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
   }, [tickerItems.length]);
 
   const handlePrevTicker = () => {
+    if (tickerItems.length <= 1) return;
     setTickerIndex((prev) => (prev - 1 + tickerItems.length) % tickerItems.length);
   };
 
   const handleNextTicker = () => {
+    if (tickerItems.length <= 1) return;
     setTickerIndex((prev) => (prev + 1) % tickerItems.length);
   };
 
@@ -93,6 +88,9 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
   } catch {
     socialLinks = {};
   }
+  const socialXUrl = safeExternalUrl(socialLinks.x);
+  const socialLinkedInUrl = safeExternalUrl(socialLinks.linkedin);
+  const socialYouTubeUrl = safeExternalUrl(socialLinks.youtube);
 
   const todayFormatted = new Date().toLocaleDateString('en-US', {
     weekday: 'long',
@@ -119,60 +117,81 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
             </Link>
 
             {/* Desktop Ticker with Separators */}
-            <div className="hidden md:flex items-center gap-3 truncate text-white/85 text-[13px] font-medium">
-              {tickerItems.map((item, idx) => {
-                const isCurrent = idx === tickerIndex;
-                return (
-                  <span key={item.id} className="inline-flex items-center gap-3">
-                    <Link
-                      to={`/post/${item.slug}`}
-                      className={`truncate hover:text-[#FF9138] transition-colors ${
-                        isCurrent ? 'text-white font-semibold' : 'text-white/70'
-                      }`}
-                    >
-                      {item.title}
-                    </Link>
-                    {idx < tickerItems.length - 1 && (
-                      <span className="text-white/20 select-none" aria-hidden="true">
-                        |
-                      </span>
-                    )}
-                  </span>
-                );
-              })}
-            </div>
+            {tickerItems.length > 0 ? (
+              <div className="hidden md:flex items-center gap-3 truncate text-white/85 text-[13px] font-medium">
+                {tickerItems.map((item, idx) => {
+                  const isCurrent = idx === activeTickerIndex;
+                  return (
+                    <span key={item.id} className="inline-flex items-center gap-3">
+                      <Link
+                        to={`/post/${item.slug}`}
+                        className={`truncate hover:text-[#FF9138] transition-colors ${
+                          isCurrent ? 'text-white font-semibold' : 'text-white/70'
+                        }`}
+                      >
+                        {item.title}
+                      </Link>
+                      {idx < tickerItems.length - 1 && (
+                        <span className="text-white/20 select-none" aria-hidden="true">
+                          |
+                        </span>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="hidden md:inline truncate text-white/70 text-[13px] font-medium">
+                {settings?.tickerText?.trim() || 'Independent global reporting & verified newsroom dispatches'}
+              </span>
+            )}
 
             {/* Mobile single headline */}
             <div className="md:hidden truncate text-white/90 text-xs font-medium">
-              <Link to={`/post/${tickerItems[tickerIndex]?.slug}`} className="hover:underline">
-                {tickerItems[tickerIndex]?.title}
-              </Link>
+              {tickerItems.length > 0 ? (
+                <Link
+                  to={`/post/${tickerItems[activeTickerIndex]?.slug}`}
+                  className="hover:underline"
+                >
+                  {tickerItems[activeTickerIndex]?.title}
+                </Link>
+              ) : (
+                <span className="text-white/75">
+                  {settings?.tickerText?.trim() || 'Verified global reporting'}
+                </span>
+              )}
             </div>
           </div>
 
           {/* Right: Carousel Arrows & Date */}
           <div className="flex items-center gap-3 text-white/60 shrink-0">
-            <div className="hidden lg:flex items-center gap-2 text-xs font-medium text-white/50 border-r border-white/10 pr-3">
+            <div
+              className={`hidden lg:flex items-center gap-2 text-xs font-medium text-white/50 ${
+                tickerItems.length > 1 ? 'border-r border-white/10 pr-3' : ''
+              }`}
+            >
               <span>{todayFormatted}</span>
             </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={handlePrevTicker}
-                aria-label="Previous headline"
-                className="w-6 h-6 rounded flex items-center justify-center hover:bg-white/10 text-white/70 hover:text-white transition-colors cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={handleNextTicker}
-                aria-label="Next headline"
-                className="w-6 h-6 rounded flex items-center justify-center hover:bg-white/10 text-white/70 hover:text-white transition-colors cursor-pointer"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
+            {tickerItems.length > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handlePrevTicker}
+                  aria-label="Previous headline"
+                  className="w-6 h-6 rounded flex items-center justify-center hover:bg-white/10 text-white/70 hover:text-white transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleNextTicker}
+                  aria-label="Next headline"
+                  className="w-6 h-6 rounded flex items-center justify-center hover:bg-white/10 text-white/70 hover:text-white transition-colors cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -210,18 +229,15 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
               const active = pathname.startsWith(item.href);
               return (
                 <Link
-                  key={item.label}
+                  key={`${item.label}-${item.href}`}
                   to={item.href}
-                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-sm transition-all ${
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-sm transition-all whitespace-nowrap ${
                     active
                       ? 'text-white font-bold bg-white/10 border border-white/20'
                       : 'text-white/80 hover:text-white hover:bg-white/6'
                   }`}
                 >
                   <span>{item.label}</span>
-                  {item.hasDropdown && (
-                    <ChevronDown className="w-3 h-3 text-white/50 group-hover:text-white" />
-                  )}
                 </Link>
               );
             })}
@@ -265,7 +281,9 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
                   </div>
                   <div className="py-2 space-y-2 text-xs">
                     <p className="text-white/90 font-medium">
-                      Live investigative reporting active across 12 coverage desks.
+                      {categories.length > 0
+                        ? `Live reporting active across ${categories.length} coverage ${categories.length === 1 ? 'desk' : 'desks'}.`
+                        : 'Verified reporting from the Trend Khabar newsroom.'}
                     </p>
                     <Link
                       to="/trending"
@@ -489,10 +507,10 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
                 Connect
               </h3>
               <ul className="space-y-3 text-sm">
-                {socialLinks.x && (
+                {socialXUrl && (
                   <li>
                     <a
-                      href={socialLinks.x}
+                      href={socialXUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-white/70 hover:text-white transition-colors"
@@ -501,10 +519,10 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
                     </a>
                   </li>
                 )}
-                {socialLinks.linkedin && (
+                {socialLinkedInUrl && (
                   <li>
                     <a
-                      href={socialLinks.linkedin}
+                      href={socialLinkedInUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-white/70 hover:text-white transition-colors"
@@ -513,10 +531,10 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
                     </a>
                   </li>
                 )}
-                {socialLinks.youtube && (
+                {socialYouTubeUrl && (
                   <li>
                     <a
-                      href={socialLinks.youtube}
+                      href={socialYouTubeUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-white/70 hover:text-white transition-colors"

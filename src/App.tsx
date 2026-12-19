@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { GoogleIntegrationsHead } from './components/GoogleIntegrationsHead.tsx';
 import { SiteChrome } from './components/SiteChrome.tsx';
@@ -6,16 +6,45 @@ import { trackPublicPageView } from './lib/analyticsTracker.ts';
 import { resolveGoogleRedirectSignIn } from './lib/firebase.ts';
 import { getPublicBootstrap } from './lib/newsStore.ts';
 import { RouterProvider, useRouter } from './lib/router.tsx';
-import { AdminDashboardPage } from './pages/AdminDashboardPage.tsx';
-import { ArticlePage } from './pages/ArticlePage.tsx';
-import { AuthorPage } from './pages/AuthorPage.tsx';
-import { CategoryPage } from './pages/CategoryPage.tsx';
 import { HomePage } from './pages/HomePage.tsx';
-import { NotFoundPage } from './pages/NotFoundPage.tsx';
-import { SearchPage } from './pages/SearchPage.tsx';
-import { StaticPage } from './pages/StaticPage.tsx';
-import { TrendingPage } from './pages/TrendingPage.tsx';
 import type { BootstrapData } from './types/news.ts';
+
+const AdminDashboardPage = lazy(() =>
+  import('./pages/AdminDashboardPage.tsx').then((m) => ({ default: m.AdminDashboardPage })),
+);
+const ArticlePage = lazy(() =>
+  import('./pages/ArticlePage.tsx').then((m) => ({ default: m.ArticlePage })),
+);
+const AuthorPage = lazy(() =>
+  import('./pages/AuthorPage.tsx').then((m) => ({ default: m.AuthorPage })),
+);
+const CategoryPage = lazy(() =>
+  import('./pages/CategoryPage.tsx').then((m) => ({ default: m.CategoryPage })),
+);
+const NotFoundPage = lazy(() =>
+  import('./pages/NotFoundPage.tsx').then((m) => ({ default: m.NotFoundPage })),
+);
+const SearchPage = lazy(() =>
+  import('./pages/SearchPage.tsx').then((m) => ({ default: m.SearchPage })),
+);
+const StaticPage = lazy(() =>
+  import('./pages/StaticPage.tsx').then((m) => ({ default: m.StaticPage })),
+);
+const TrendingPage = lazy(() =>
+  import('./pages/TrendingPage.tsx').then((m) => ({ default: m.TrendingPage })),
+);
+
+function RouteLoadingFallback({ dark = false }: { dark?: boolean }) {
+  return (
+    <div
+      className={`min-h-[60vh] flex items-center justify-center px-6 ${
+        dark ? 'bg-[#F5F5F7] text-[#6E6E73]' : 'bg-[#F5F4FA] text-[#777489]'
+      }`}
+    >
+      <div className="w-7 h-7 rounded-full border-2 border-current border-t-transparent animate-spin" aria-label="Loading page" />
+    </div>
+  );
+}
 
 function isArticleRoute(pathname: string): boolean {
   return (
@@ -66,7 +95,9 @@ function AppRoutes() {
     return (
       <>
         {headIntegrations}
-        <AdminDashboardPage onRefreshBootstrap={refreshBootstrapFromServer} />
+        <Suspense fallback={<RouteLoadingFallback dark />}>
+          <AdminDashboardPage onRefreshBootstrap={refreshBootstrapFromServer} />
+        </Suspense>
       </>
     );
   }
@@ -113,7 +144,9 @@ function AppRoutes() {
   return (
     <>
       {headIntegrations}
-      <SiteChrome bootstrap={bootstrap}>{content}</SiteChrome>
+      <SiteChrome bootstrap={bootstrap}>
+        <Suspense fallback={<RouteLoadingFallback />}>{content}</Suspense>
+      </SiteChrome>
     </>
   );
 }
