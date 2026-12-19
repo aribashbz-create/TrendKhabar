@@ -1879,7 +1879,7 @@ export async function getActiveSponsorBanners(): Promise<SponsorBanner[]> {
     );
     const items = snap.docs
       .map((d) => mapSponsorDoc(d.id, d.data()))
-      .filter((s) => Boolean(s.imageUrl && s.targetUrl.startsWith('https://')));
+      .filter((s) => Boolean(/^(https?:\/\/|\/)/i.test(s.imageUrl) && s.targetUrl.startsWith('https://')));
     cachedActiveSponsors = { items, fetchedAtMs: Date.now() };
     return items;
   } catch {
@@ -1919,7 +1919,9 @@ export async function saveSponsorBanner(
   const targetUrl = input.targetUrl.trim().slice(0, 1000);
   const badgeText = (input.badgeText.trim() || 'Sponsored').slice(0, 32);
   if (!title) throw new Error('Sponsor title is required.');
-  if (!imageUrl) throw new Error('Banner image URL is required.');
+  if (!imageUrl || !/^(https?:\/\/|\/)/i.test(imageUrl)) {
+    throw new Error('Banner image must be uploaded or use an https://, http://, or / path.');
+  }
   if (!/^https:\/\/.+/.test(targetUrl)) {
     throw new Error('Destination URL must start with https://');
   }

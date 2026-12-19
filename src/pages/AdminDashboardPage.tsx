@@ -1864,7 +1864,11 @@ export function AdminDashboardPage({
                 onConnectGoogle={handleGoogleSignIn}
               />
 
-              <SponsorsManager hasGoogleAdmin={hasGoogleAdmin} />
+              <SponsorsManager
+                hasGoogleAdmin={hasGoogleAdmin}
+                connectingGoogle={signingIn}
+                onConnectGoogle={handleGoogleSignIn}
+              />
 
               <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-4">
