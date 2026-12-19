@@ -82,7 +82,7 @@ export function sanitizeClientHtml(rawHtml: string): string {
         }
         if (child.tagName === 'A') {
           if (name === 'href') {
-            if (!/^(https?:\\/\\/|mailto:|\\/)/i.test(val)) {
+            if (!/^(https?:\/\/|mailto:|\/)/i.test(val)) {
               child.removeAttribute('href');
             }
           } else if (name !== 'target' && name !== 'rel') {
@@ -90,7 +90,7 @@ export function sanitizeClientHtml(rawHtml: string): string {
           }
         } else if (child.tagName === 'IMG') {
           if (name === 'src') {
-            if (!/^(https?:\\/\\/|\\/)/i.test(val)) {
+            if (!/^(https?:\/\/|\/)/i.test(val)) {
               child.removeAttribute('src');
             }
           } else if (name !== 'alt' && name !== 'title') {
