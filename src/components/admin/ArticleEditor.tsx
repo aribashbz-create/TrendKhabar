@@ -31,6 +31,7 @@ import {
 } from '../../lib/mediaStorage.ts';
 import {
   addAdminMediaAsset,
+  countReadableWords,
   estimateReadingTimeMinutes,
   normalizeAssetUrl,
   saveAdminPost,
@@ -140,11 +141,7 @@ export function ArticleEditor({
     }
   }, [initialArticle, categorySlug, categories]);
 
-  const plainWordCount = content
-    .replace(/<[^>]+>/g, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean).length;
+  const plainWordCount = countReadableWords(content);
   const liveReadMinutes = estimateReadingTimeMinutes(content);
 
   const toggleTag = (tSlug: string) => {
@@ -298,8 +295,8 @@ export function ArticleEditor({
       setError('Please enter a headline for this article.');
       return;
     }
-    if (targetStatus === 'published' && plainWordCount === 0 && !content.includes('<img')) {
-      setError('Please write the article body before publishing.');
+    if (targetStatus !== 'draft' && plainWordCount === 0) {
+      setError('Add readable article text before publishing or scheduling. An image alone is not an article body.');
       return;
     }
     if (targetStatus === 'scheduled' && !scheduledFor) {
@@ -494,9 +491,17 @@ export function ArticleEditor({
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
-                Article Body
-              </label>
+              <div className="flex items-center justify-between gap-3 mb-1.5">
+                <label className="block text-sm font-medium text-[#1D1D1F]">
+                  Article Body
+                </label>
+                <span
+                  className={`text-xs font-medium ${plainWordCount === 0 ? 'text-rose-600' : 'text-[#6E6E73]'}`}
+                  aria-live="polite"
+                >
+                  {plainWordCount.toLocaleString()} readable words
+                </span>
+              </div>
               <RichTextEditor
                 value={content}
                 onChange={setContent}

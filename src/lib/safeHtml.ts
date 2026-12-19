@@ -1,5 +1,7 @@
 const ALLOWED_TAGS = new Set([
   'P',
+  'DIV',
+  'SPAN',
   'H2',
   'H3',
   'H4',
@@ -9,6 +11,10 @@ const ALLOWED_TAGS = new Set([
   'I',
   'U',
   'S',
+  'SUB',
+  'SUP',
+  'CODE',
+  'PRE',
   'BLOCKQUOTE',
   'UL',
   'OL',
@@ -17,8 +23,31 @@ const ALLOWED_TAGS = new Set([
   'IMG',
   'FIGURE',
   'FIGCAPTION',
+  'TABLE',
+  'THEAD',
+  'TBODY',
+  'TR',
+  'TH',
+  'TD',
   'HR',
   'BR',
+]);
+
+const DROP_CONTENT_TAGS = new Set([
+  'SCRIPT',
+  'STYLE',
+  'IFRAME',
+  'OBJECT',
+  'EMBED',
+  'SVG',
+  'MATH',
+  'TEMPLATE',
+  'NOSCRIPT',
+  'VIDEO',
+  'AUDIO',
+  'SOURCE',
+  'TRACK',
+  'CANVAS',
 ]);
 
 export function sanitizeClientHtml(rawHtml: string): string {
@@ -31,8 +60,16 @@ export function sanitizeClientHtml(rawHtml: string): string {
   const walk = (node: Element) => {
     const children = Array.from(node.children);
     for (const child of children) {
-      if (!ALLOWED_TAGS.has(child.tagName)) {
+      if (DROP_CONTENT_TAGS.has(child.tagName)) {
         child.remove();
+        continue;
+      }
+
+      if (!ALLOWED_TAGS.has(child.tagName)) {
+        // Pasted content may contain FONT, MARK, or other harmless wrappers.
+        // Sanitize their descendants, then unwrap the wrapper so article text survives.
+        walk(child);
+        child.replaceWith(...Array.from(child.childNodes));
         continue;
       }
 

@@ -101,6 +101,22 @@ export function authorToSlug(name: string): string {
   );
 }
 
+export function countReadableWords(value: string): number {
+  const text = value
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;|&#160;|&#xA0;/gi, ' ')
+    .replace(/&(?:amp|lt|gt|quot|#39);/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text
+    .split(' ')
+    .filter((word) => /[A-Za-z0-9\u00C0-\u024F\u0600-\u06FF]/.test(word))
+    .length;
+}
+
 export function estimateReadingTimeMinutes(html: string): number {
   const plain = html.replace(/<[^>]+>/g, ' ').trim();
   const words = plain ? plain.split(/\s+/).length : 0;
@@ -1212,9 +1228,11 @@ export async function saveAdminPost(
     payload.slug?.trim() || cleanTitle,
     BLUEPRINT_LIMITS.postSlugMaxLength,
   );
-  const cleanContent =
-    (payload.content || '<p></p>').trim().slice(0, BLUEPRINT_LIMITS.contentMaxLength) ||
-    '<p></p>';
+  const rawContent = (payload.content || '').trim();
+  if (payload.status !== 'draft' && countReadableWords(rawContent) === 0) {
+    throw new Error('Add readable article text before publishing or scheduling. An image alone is not an article body.');
+  }
+  const cleanContent = rawContent.slice(0, BLUEPRINT_LIMITS.contentMaxLength) || '<p></p>';
 
   // Create any newly added tags first so they exist in /tags
   const tagSlugs = [...payload.tagSlugs];
