@@ -31,6 +31,7 @@ import {
 } from '../../lib/mediaStorage.ts';
 import {
   addAdminMediaAsset,
+  countReadableWords,
   estimateReadingTimeMinutes,
   normalizeAssetUrl,
   saveAdminPost,
@@ -140,16 +141,7 @@ export function ArticleEditor({
     }
   }, [initialArticle, categorySlug, categories]);
 
-  const plainWordCount = content
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;|&#160;|&#xA0;/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .split(' ')
-    .filter(Boolean).length;
+  const plainWordCount = countReadableWords(content);
   const liveReadMinutes = estimateReadingTimeMinutes(content);
 
   const toggleTag = (tSlug: string) => {
