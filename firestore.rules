@@ -297,16 +297,23 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'title', 'placement', 'imageUrl', 'altText', 'targetUrl',
-          'badgeText', 'isActive', 'createdAt', 'updatedAt'
+          'badgeText', 'isActive', 'advertiserName', 'durationDays',
+          'startAtMs', 'endAtMs', 'priority', 'notes', 'createdAt', 'updatedAt'
         ])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
-        && data.placement is string && data.placement in ['leaderboard', 'sidebar-rect', 'sidebar-tall', 'in-article']
+        && data.placement is string && data.placement in ['top-banner', 'leaderboard', 'sidebar-rect', 'sidebar-tall', 'in-article']
         && data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 1000
         && data.altText is string && data.altText.size() <= 240
         && data.targetUrl is string && data.targetUrl.size() >= 8 && data.targetUrl.size() <= 1000
         && data.targetUrl.matches('^https://.+')
         && data.badgeText is string && data.badgeText.size() >= 1 && data.badgeText.size() <= 32
         && data.isActive is bool
+        && (!('advertiserName' in data) || (data.advertiserName is string && data.advertiserName.size() <= 120))
+        && (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 3650))
+        && (!('startAtMs' in data) || (data.startAtMs is int && data.startAtMs >= 0))
+        && (!('endAtMs' in data) || (data.endAtMs is int && data.endAtMs >= 0))
+        && (!('priority' in data) || (data.priority is int && data.priority >= 1 && data.priority <= 100))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }

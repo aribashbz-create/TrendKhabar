@@ -1,5 +1,6 @@
 import { useState, useEffect, type ReactNode } from 'react';
 import { Bell, ChevronLeft, ChevronRight, Menu, Search, X } from 'lucide-react';
+import { AdSlot } from './AdSlot.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
 import { sanitizePublicEmail } from '../lib/firebase.ts';
 import { Link, useRouter } from '../lib/router.tsx';
@@ -421,6 +422,11 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
           </div>
         )}
       </header>
+
+      {/* Top Website Sponsored Banner (renders only when a live top-banner campaign is active) */}
+      <div className="max-w-[1400px] w-full mx-auto px-4 sm:px-6 lg:px-10">
+        <AdSlot variant="top-banner" className="pt-4 pb-1" />
+      </div>
 
       {/* Main Content Area */}
       <main className="flex-1">{children}</main>

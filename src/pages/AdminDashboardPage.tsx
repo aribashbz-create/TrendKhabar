@@ -15,6 +15,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Megaphone,
   Menu,
   MessageSquare,
   RefreshCw,
@@ -86,7 +87,7 @@ import type {
   Tag,
 } from '../types/news.ts';
 
-type AdminTab = 'overview' | 'posts' | 'categories' | 'comments' | 'analytics' | 'settings';
+type AdminTab = 'overview' | 'posts' | 'categories' | 'comments' | 'ads' | 'analytics' | 'settings';
 
 const CORE_TRUST_PAGES = [
   {
@@ -877,6 +878,7 @@ export function AdminDashboardPage({
       icon: MessageSquare,
       badge: pendingCommentCount > 0 ? pendingCommentCount : undefined,
     },
+    { id: 'ads', label: 'Ads & Sponsors', icon: Megaphone },
     { id: 'analytics', label: 'Analytics & SEO', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
@@ -1841,6 +1843,15 @@ export function AdminDashboardPage({
             />
           )}
 
+          {/* TAB: ADS & SPONSORS */}
+          {tab === 'ads' && (
+            <SponsorsManager
+              hasGoogleAdmin={hasGoogleAdmin}
+              connectingGoogle={signingIn}
+              onConnectGoogle={handleGoogleSignIn}
+            />
+          )}
+
           {/* TAB 4: ANALYTICS & SEO */}
           {tab === 'analytics' && (
             <AnalyticsView
@@ -1864,11 +1875,25 @@ export function AdminDashboardPage({
                 onConnectGoogle={handleGoogleSignIn}
               />
 
-              <SponsorsManager
-                hasGoogleAdmin={hasGoogleAdmin}
-                connectingGoogle={signingIn}
-                onConnectGoogle={handleGoogleSignIn}
-              />
+              <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-lg font-semibold text-[#1D1D1F] flex items-center gap-2">
+                    <Megaphone className="w-5 h-5 text-[#0071E3]" />
+                    <span>Advertising &amp; Sponsor Banners</span>
+                  </h3>
+                  <p className="text-sm text-[#6E6E73] mt-1">
+                    Upload banners, set clickable redirect URLs, and schedule campaign durations in
+                    the dedicated Ads &amp; Sponsors section.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => selectTab('ads')}
+                  className="min-h-[40px] px-4 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer shrink-0"
+                >
+                  Open Ads &amp; Sponsors
+                </button>
+              </div>
 
               <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-4">

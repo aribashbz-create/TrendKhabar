@@ -1850,11 +1850,16 @@ export function invalidateActiveSponsorsCache(): void {
 function mapSponsorDoc(id: string, data: DocumentData): SponsorBanner {
   const placementRaw = String(data.placement || 'leaderboard');
   const placement: SponsorPlacement =
+    placementRaw === 'top-banner' ||
     placementRaw === 'sidebar-rect' ||
     placementRaw === 'sidebar-tall' ||
     placementRaw === 'in-article'
       ? placementRaw
       : 'leaderboard';
+  const durationRaw = Number(data.durationDays);
+  const startRaw = Number(data.startAtMs);
+  const endRaw = Number(data.endAtMs);
+  const priorityRaw = Number(data.priority);
   return {
     id,
     title: String(data.title || '').trim(),
@@ -1864,24 +1869,46 @@ function mapSponsorDoc(id: string, data: DocumentData): SponsorBanner {
     targetUrl: String(data.targetUrl || '').trim(),
     badgeText: String(data.badgeText || 'Sponsored').trim() || 'Sponsored',
     isActive: Boolean(data.isActive),
+    advertiserName: data.advertiserName ? String(data.advertiserName).trim() : '',
+    durationDays: Number.isFinite(durationRaw) && durationRaw >= 0 ? Math.round(durationRaw) : 0,
+    startAtMs: Number.isFinite(startRaw) && startRaw > 0 ? Math.round(startRaw) : 0,
+    endAtMs: Number.isFinite(endRaw) && endRaw > 0 ? Math.round(endRaw) : 0,
+    priority:
+      Number.isFinite(priorityRaw) && priorityRaw >= 1 && priorityRaw <= 100
+        ? Math.round(priorityRaw)
+        : 50,
+    notes: data.notes ? String(data.notes).trim() : '',
     createdAt: data.createdAt ? new Date(toTimestampMs(data.createdAt)).toISOString() : null,
     updatedAt: data.updatedAt ? new Date(toTimestampMs(data.updatedAt)).toISOString() : null,
   };
 }
 
+export function isSponsorBannerLiveNow(banner: SponsorBanner, nowMs = Date.now()): boolean {
+  if (!banner.isActive) return false;
+  if (banner.startAtMs && banner.startAtMs > nowMs) return false;
+  if (banner.endAtMs && banner.endAtMs < nowMs) return false;
+  return true;
+}
+
 export async function getActiveSponsorBanners(): Promise<SponsorBanner[]> {
-  if (cachedActiveSponsors && Date.now() - cachedActiveSponsors.fetchedAtMs < SPONSOR_CACHE_TTL_MS) {
-    return cachedActiveSponsors.items;
+  const nowMs = Date.now();
+  if (cachedActiveSponsors && nowMs - cachedActiveSponsors.fetchedAtMs < SPONSOR_CACHE_TTL_MS) {
+    return cachedActiveSponsors.items.filter((item) => isSponsorBannerLiveNow(item, nowMs));
   }
   try {
     const snap = await getDocs(
-      query(collection(db, 'sponsors'), where('isActive', '==', true), limit(20)),
+      query(collection(db, 'sponsors'), where('isActive', '==', true), limit(40)),
     );
     const items = snap.docs
       .map((d) => mapSponsorDoc(d.id, d.data()))
-      .filter((s) => Boolean(/^(https?:\/\/|\/)/i.test(s.imageUrl) && s.targetUrl.startsWith('https://')));
-    cachedActiveSponsors = { items, fetchedAtMs: Date.now() };
-    return items;
+      .filter((s) => Boolean(/^(https?:\/\/|\/)/i.test(s.imageUrl) && s.targetUrl.startsWith('https://')))
+      .sort((a, b) => {
+        const prioDiff = (b.priority ?? 50) - (a.priority ?? 50);
+        if (prioDiff !== 0) return prioDiff;
+        return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+      });
+    cachedActiveSponsors = { items, fetchedAtMs: nowMs };
+    return items.filter((item) => isSponsorBannerLiveNow(item, nowMs));
   } catch {
     return [];
   }
@@ -1891,10 +1918,14 @@ export async function getAdminSponsorBanners(): Promise<SponsorBanner[]> {
   if (!isFirebaseAdminActive()) return [];
   const path = 'sponsors';
   try {
-    const docs = await fetchAllDocs(path, [], 50);
+    const docs = await fetchAllDocs(path, [], 100);
     return docs
       .map((d) => mapSponsorDoc(d.id, d.data()))
-      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      .sort((a, b) => {
+        const prioDiff = (b.priority ?? 50) - (a.priority ?? 50);
+        if (prioDiff !== 0) return prioDiff;
+        return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+      });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -1909,6 +1940,12 @@ export async function saveSponsorBanner(
     targetUrl: string;
     badgeText: string;
     isActive: boolean;
+    advertiserName?: string;
+    durationDays?: number;
+    startAtMs?: number;
+    endAtMs?: number;
+    priority?: number;
+    notes?: string;
   },
   existingId?: string | null,
 ): Promise<string> {
@@ -1918,41 +1955,55 @@ export async function saveSponsorBanner(
   const altText = input.altText.trim().slice(0, 240);
   const targetUrl = input.targetUrl.trim().slice(0, 1000);
   const badgeText = (input.badgeText.trim() || 'Sponsored').slice(0, 32);
-  if (!title) throw new Error('Sponsor title is required.');
+  const advertiserName = (input.advertiserName || '').trim().slice(0, 120);
+  const notes = (input.notes || '').trim().slice(0, 500);
+  const durationDays = Math.min(3650, Math.max(0, Math.round(Number(input.durationDays) || 0)));
+  const startAtMs = Math.max(0, Math.round(Number(input.startAtMs) || 0));
+  const endAtMs = Math.max(0, Math.round(Number(input.endAtMs) || 0));
+  const priority = Math.min(100, Math.max(1, Math.round(Number(input.priority) || 50)));
+
+  if (!title) throw new Error('Campaign title is required.');
   if (!imageUrl || !/^(https?:\/\/|\/)/i.test(imageUrl)) {
     throw new Error('Banner image must be uploaded or use an https://, http://, or / path.');
   }
   if (!/^https:\/\/.+/.test(targetUrl)) {
-    throw new Error('Destination URL must start with https://');
+    throw new Error('Redirect / destination URL must start with https://');
+  }
+  if (startAtMs > 0 && endAtMs > 0 && endAtMs <= startAtMs) {
+    throw new Error('End date must be after the start date.');
   }
 
   const sponsorId = existingId || toSafeId(`sp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
   const ref = doc(db, 'sponsors', sponsorId);
   const path = `sponsors/${sponsorId}`;
 
+  const payload = {
+    title,
+    placement: input.placement,
+    imageUrl,
+    altText,
+    targetUrl,
+    badgeText,
+    isActive: Boolean(input.isActive),
+    advertiserName,
+    durationDays,
+    startAtMs,
+    endAtMs,
+    priority,
+    notes,
+  };
+
   try {
     if (existingId) {
       const existingSnap = await getDoc(ref);
       await updateDoc(ref, {
-        title,
-        placement: input.placement,
-        imageUrl,
-        altText,
-        targetUrl,
-        badgeText,
-        isActive: Boolean(input.isActive),
+        ...payload,
         createdAt: existingSnap.data()?.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await setDoc(ref, {
-        title,
-        placement: input.placement,
-        imageUrl,
-        altText,
-        targetUrl,
-        badgeText,
-        isActive: Boolean(input.isActive),
+        ...payload,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });

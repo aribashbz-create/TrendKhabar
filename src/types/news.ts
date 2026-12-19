@@ -212,7 +212,12 @@ export interface SearchConsoleOverview {
   errorMessage?: string;
 }
 
-export type SponsorPlacement = 'leaderboard' | 'sidebar-rect' | 'sidebar-tall' | 'in-article';
+export type SponsorPlacement =
+  | 'top-banner'
+  | 'leaderboard'
+  | 'sidebar-rect'
+  | 'sidebar-tall'
+  | 'in-article';
 
 export interface SponsorBanner {
   id: string;
@@ -223,6 +228,12 @@ export interface SponsorBanner {
   targetUrl: string;
   badgeText: string;
   isActive: boolean;
+  advertiserName?: string;
+  durationDays?: number;
+  startAtMs?: number;
+  endAtMs?: number;
+  priority?: number;
+  notes?: string;
   createdAt?: string | null;
   updatedAt?: string | null;
 }
