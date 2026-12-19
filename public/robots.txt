@@ -1,36 +1,62 @@
+# Trend Khabar — Search & AI Crawler Policy
 User-agent: Googlebot
 Allow: /
+Allow: /api/media/
 Disallow: /admin
 Disallow: /api/
 
 User-agent: Googlebot-News
 Allow: /
+Allow: /api/media/
+Disallow: /admin
+Disallow: /api/
+
+User-agent: Googlebot-Image
+Allow: /api/media/
 Disallow: /admin
 Disallow: /api/
 
 User-agent: GPTBot
 Allow: /
+Allow: /api/media/
 Disallow: /admin
 Disallow: /api/
 
 User-agent: OAI-SearchBot
 Allow: /
+Allow: /api/media/
 Disallow: /admin
 Disallow: /api/
 
 User-agent: Google-Extended
 Allow: /
+Allow: /api/media/
 Disallow: /admin
 Disallow: /api/
 
 User-agent: PerplexityBot
 Allow: /
+Allow: /api/media/
+Disallow: /admin
+Disallow: /api/
+
+User-agent: ClaudeBot
+Allow: /
+Allow: /api/media/
+Disallow: /admin
+Disallow: /api/
+
+User-agent: Applebot-Extended
+Allow: /
+Allow: /api/media/
 Disallow: /admin
 Disallow: /api/
 
 User-agent: *
 Allow: /
+Allow: /api/media/
 Disallow: /admin
 Disallow: /api/
 
 Sitemap: https://www.trendkhabar.com/sitemap.xml
+Sitemap: https://www.trendkhabar.com/news-sitemap.xml
