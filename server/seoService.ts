@@ -782,9 +782,9 @@ export function buildNewsSitemapResult(
     if (status && status !== 'published') continue;
 
     // Never advertise an image-only or empty article as a fresh Google News story.
-    const readableBody = stripHtmlToPlainText(typeof post.content === 'string' ? post.content : '')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const readableBody = stripHtmlToPlainText(typeof post.content === 'string' ? post.content : '');
+    const visibleImageOnly = /<img\b/i.test(typeof post.content === 'string' ? post.content : '');
+    if (readableBody.length === 0 || visibleImageOnly && readableBody.length === 0) continue;
     if (!readableBody) continue;
 
     const slug = typeof post.slug === 'string' ? post.slug.trim().toLowerCase() : '';
