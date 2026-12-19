@@ -491,9 +491,17 @@ export function ArticleEditor({
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
-                Article Body
-              </label>
+              <div className="flex items-center justify-between gap-3 mb-1.5">
+                <label className="block text-sm font-medium text-[#1D1D1F]">
+                  Article Body
+                </label>
+                <span
+                  className={`text-xs font-medium ${plainWordCount === 0 ? 'text-rose-600' : 'text-[#6E6E73]'}`}
+                  aria-live="polite"
+                >
+                  {plainWordCount.toLocaleString()} readable words
+                </span>
+              </div>
               <RichTextEditor
                 value={content}
                 onChange={setContent}
