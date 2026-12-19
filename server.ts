@@ -12,6 +12,7 @@ import {
   buildRobotsTxt,
   buildSitemapXml,
   createNewsletterSignupDoc,
+  createPendingCommentDoc,
   fetchUploadedImageDoc,
   getPublicSeoSnapshot,
   injectSeoIntoHtml,
@@ -444,6 +445,73 @@ app.post('/api/newsletter/subscribe', async (req, res) => {
     const msg = err instanceof Error ? err.message : 'Subscription failed. Please try again.';
     const status = msg.toLowerCase().includes('valid email') ? 400 : 502;
     res.status(status).json({ error: msg });
+  }
+});
+
+const commentRateLimitMap = new Map<string, number[]>();
+const COMMENT_RATE_LIMIT_WINDOW_MS = 60_000;
+const COMMENT_RATE_LIMIT_MAX = 4;
+
+function isCommentRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const recent = (commentRateLimitMap.get(ip) || []).filter(
+    (ts) => now - ts < COMMENT_RATE_LIMIT_WINDOW_MS,
+  );
+  if (recent.length >= COMMENT_RATE_LIMIT_MAX) {
+    commentRateLimitMap.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  commentRateLimitMap.set(ip, recent);
+  if (commentRateLimitMap.size > 2000) {
+    for (const [key, timestamps] of commentRateLimitMap.entries()) {
+      if (timestamps.every((ts) => now - ts >= COMMENT_RATE_LIMIT_WINDOW_MS)) {
+        commentRateLimitMap.delete(key);
+      }
+    }
+  }
+  return false;
+}
+
+app.post('/api/comments/submit', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  const clientIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown')
+    .split(',')[0]
+    .trim();
+  if (isCommentRateLimited(clientIp)) {
+    res.status(429).json({ error: 'Too many comments submitted. Please wait a minute.' });
+    return;
+  }
+  const body = (req.body || {}) as {
+    postSlug?: unknown;
+    postTitle?: unknown;
+    authorName?: unknown;
+    body?: unknown;
+    website?: unknown;
+  };
+  if (typeof body.website === 'string' && body.website.trim().length > 0) {
+    res.json({ ok: true, message: 'Thank you — your comment has been submitted for review.' });
+    return;
+  }
+  try {
+    await createPendingCommentDoc({
+      postSlug: typeof body.postSlug === 'string' ? body.postSlug : '',
+      postTitle: typeof body.postTitle === 'string' ? body.postTitle : '',
+      authorName: typeof body.authorName === 'string' ? body.authorName : '',
+      body: typeof body.body === 'string' ? body.body : '',
+    });
+    res.status(201).json({
+      ok: true,
+      message: 'Thank you — your comment is awaiting editorial approval.',
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to submit comment.';
+    const isClientErr =
+      msg.includes('Please enter') || msg.includes('Invalid article');
+    res.status(isClientErr ? 400 : 502).json({ error: msg });
   }
 });
 

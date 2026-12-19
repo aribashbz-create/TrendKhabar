@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Bookmark, Check, Clock, Copy, Flame, Share2 } fr
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard, formatEditorialDate } from '../components/ArticleCard.tsx';
+import { ArticleComments } from '../components/ArticleComments.tsx';
 import { EditorialImage } from '../components/EditorialImage.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { getCanonicalOrigin } from '../lib/seo.ts';
@@ -548,6 +549,13 @@ export function ArticlePage({
                   ))}
                 </div>
               )}
+
+              {/* Reader Comments (moderated before appearing publicly) */}
+              <ArticleComments
+                postSlug={article.slug}
+                postTitle={article.title}
+                commentsEnabled={bootstrap?.settings?.commentsEnabled !== false}
+              />
 
               {/* Previous / Next Story Navigation */}
               {(previousArticle || nextArticle) && (

@@ -16,6 +16,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  MessageSquare,
   RefreshCw,
   Settings,
   ShieldCheck,
@@ -31,6 +32,8 @@ import { GoogleSignInButton } from '../components/GoogleSignInButton.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { ArticleEditor } from '../components/admin/ArticleEditor.tsx';
 import { AnalyticsView } from '../components/admin/AnalyticsView.tsx';
+import { CommentsModerationView } from '../components/admin/CommentsModerationView.tsx';
+import { SponsorsManager } from '../components/admin/SponsorsManager.tsx';
 import {
   CategoriesManager,
   SettingsPanel,
@@ -61,6 +64,7 @@ import {
   deleteAdminPost,
   getAdminArticles,
   getAdminCategories,
+  getAdminComments,
   getAdminContactInquiries,
   getAdminOverview,
   getOrCreateAdminProfile,
@@ -75,13 +79,14 @@ import type {
   ActiveSessionRecord,
   AdminOverviewData,
   Article,
+  ArticleComment,
   Category,
   ContactInquiry,
   Profile,
   Tag,
 } from '../types/news.ts';
 
-type AdminTab = 'overview' | 'posts' | 'categories' | 'analytics' | 'settings';
+type AdminTab = 'overview' | 'posts' | 'categories' | 'comments' | 'analytics' | 'settings';
 
 const CORE_TRUST_PAGES = [
   {
@@ -149,6 +154,7 @@ export function AdminDashboardPage({
   const [categories, setCategories] = useState<Category[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [inquiries, setInquiries] = useState<ContactInquiry[]>([]);
+  const [comments, setComments] = useState<ArticleComment[]>([]);
   const [liveSessionsRaw, setLiveSessionsRaw] = useState<ActiveSessionRecord[]>([]);
   const [liveSessionsLoaded, setLiveSessionsLoaded] = useState(false);
   const [liveSessionsError, setLiveSessionsError] = useState('');
@@ -296,17 +302,19 @@ export function AdminDashboardPage({
     setAdminError('');
     try {
       const arts = await getAdminArticles();
-      const [ov, cats, tgs, inqs] = await Promise.all([
+      const [ov, cats, tgs, inqs, cmts] = await Promise.all([
         getAdminOverview(arts),
         getAdminCategories(),
         getPublicTags(),
         getAdminContactInquiries(),
+        getAdminComments().catch(() => [] as ArticleComment[]),
       ]);
       setOverview(ov);
       setArticles(arts);
       setCategories(cats);
       setTags(tgs);
       setInquiries(inqs);
+      setComments(cmts);
     } catch (err) {
       setOverview(null);
       setAdminError(
@@ -443,6 +451,7 @@ export function AdminDashboardPage({
     setOverview(null);
     setArticles([]);
     setInquiries([]);
+    setComments([]);
     setEditorOpen(false);
     setEditingArticle(null);
     setAuthError('');
@@ -851,10 +860,23 @@ export function AdminDashboardPage({
     bio: 'Editorial publisher at Trend Khabar.',
   };
 
-  const sidebarItems: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[] = [
+  const pendingCommentCount = comments.filter((c) => c.status === 'pending').length;
+
+  const sidebarItems: {
+    id: AdminTab;
+    label: string;
+    icon: typeof LayoutDashboard;
+    badge?: number;
+  }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'posts', label: 'Posts / News', icon: FileText },
     { id: 'categories', label: 'Categories & Pages', icon: FolderOpen },
+    {
+      id: 'comments',
+      label: 'Comments',
+      icon: MessageSquare,
+      badge: pendingCommentCount > 0 ? pendingCommentCount : undefined,
+    },
     { id: 'analytics', label: 'Analytics & SEO', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
@@ -932,7 +954,16 @@ export function AdminDashboardPage({
                     active ? 'text-white' : 'text-[#6E6E73]'
                   }`}
                 />
-                <span className="truncate">{item.label}</span>
+                <span className="truncate flex-1">{item.label}</span>
+                {item.badge !== undefined && (
+                  <span
+                    className={`text-xs font-semibold px-2 py-0.5 rounded-full tabular-nums ${
+                      active ? 'bg-white/25 text-white' : 'bg-[#FFF7ED] text-[#C2410C]'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -1801,6 +1832,15 @@ export function AdminDashboardPage({
             </div>
           )}
 
+          {/* TAB: COMMENTS MODERATION */}
+          {tab === 'comments' && (
+            <CommentsModerationView
+              comments={comments}
+              hasGoogleAdmin={hasGoogleAdmin}
+              onRefresh={loadAllAdminData}
+            />
+          )}
+
           {/* TAB 4: ANALYTICS & SEO */}
           {tab === 'analytics' && (
             <AnalyticsView
@@ -1820,9 +1860,11 @@ export function AdminDashboardPage({
                 mode="website"
                 onRefreshBootstrap={onRefreshBootstrap}
                 hasGoogleAdmin={hasGoogleAdmin}
-                  connectingGoogle={signingIn}
+                connectingGoogle={signingIn}
                 onConnectGoogle={handleGoogleSignIn}
               />
+
+              <SponsorsManager hasGoogleAdmin={hasGoogleAdmin} />
 
               <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-4">

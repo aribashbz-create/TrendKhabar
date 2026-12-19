@@ -185,6 +185,74 @@ export async function createNewsletterSignupDoc(
   throw new Error(`Unable to save subscription (${res.status}).`);
 }
 
+const COMMENT_SLUG_RE = /^[a-z0-9-]+$/;
+
+export async function createPendingCommentDoc(input: {
+  postSlug: string;
+  postTitle: string;
+  authorName: string;
+  body: string;
+}): Promise<{ id: string }> {
+  const postSlug = input.postSlug.trim().toLowerCase();
+  const postTitle = input.postTitle.trim().slice(0, 240);
+  const authorName = input.authorName.trim();
+  const body = input.body.trim();
+
+  if (!postSlug || postSlug.length > 128 || !COMMENT_SLUG_RE.test(postSlug)) {
+    throw new Error('Invalid article reference.');
+  }
+  if (!postTitle) {
+    throw new Error('Invalid article title.');
+  }
+  if (authorName.length < 2 || authorName.length > 80) {
+    throw new Error('Please enter a name between 2 and 80 characters.');
+  }
+  if (body.length < 3 || body.length > 2000) {
+    throw new Error('Please enter a comment between 3 and 2,000 characters.');
+  }
+
+  const commentId = `cmt-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+  const { projectId, apiKey, firestoreDatabaseId } = getFirebaseConfig();
+  const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents:commit${keyParam}`;
+  const docName = `projects/${projectId}/databases/${firestoreDatabaseId}/documents/comments/${commentId}`;
+
+  const res = await fetchWithTimeout(commitUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Referer: PUBLIC_SITE_REFERER,
+    },
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: docName,
+            fields: {
+              postSlug: { stringValue: postSlug },
+              postTitle: { stringValue: postTitle },
+              authorName: { stringValue: authorName },
+              body: { stringValue: body },
+              status: { stringValue: 'pending' },
+            },
+          },
+          currentDocument: { exists: false },
+          updateTransforms: [
+            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Unable to submit comment (${res.status}).`);
+  }
+
+  return { id: commentId };
+}
+
 // ============================================================================
 // FIREBASE ID TOKEN VERIFICATION (ZERO-IAM X.509 CERT VERIFICATION)
 // ============================================================================

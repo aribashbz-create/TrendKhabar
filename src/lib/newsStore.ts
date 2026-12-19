@@ -46,8 +46,10 @@ import type {
   ActiveSessionRecord,
   AdminOverviewData,
   Article,
+  ArticleComment,
   BootstrapData,
   Category,
+  CommentStatus,
   ContactInquiry,
   HomeData,
   MediaItem,
@@ -55,6 +57,8 @@ import type {
   PageVisitRecord,
   Profile,
   SiteSettings,
+  SponsorBanner,
+  SponsorPlacement,
   Tag,
 } from '../types/news.ts';
 
@@ -1830,5 +1834,223 @@ export async function getAnalyticsPageVisits(): Promise<PageVisitRecord[]> {
       .sort((a, b) => b.visitedAtMs - a.visitedAtMs);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+// ============================================================================
+// DIRECT SPONSOR BANNERS
+// ============================================================================
+let cachedActiveSponsors: { items: SponsorBanner[]; fetchedAtMs: number } | null = null;
+const SPONSOR_CACHE_TTL_MS = 60_000;
+
+export function invalidateActiveSponsorsCache(): void {
+  cachedActiveSponsors = null;
+}
+
+function mapSponsorDoc(id: string, data: DocumentData): SponsorBanner {
+  const placementRaw = String(data.placement || 'leaderboard');
+  const placement: SponsorPlacement =
+    placementRaw === 'sidebar-rect' ||
+    placementRaw === 'sidebar-tall' ||
+    placementRaw === 'in-article'
+      ? placementRaw
+      : 'leaderboard';
+  return {
+    id,
+    title: String(data.title || '').trim(),
+    placement,
+    imageUrl: String(data.imageUrl || '').trim(),
+    altText: String(data.altText || '').trim(),
+    targetUrl: String(data.targetUrl || '').trim(),
+    badgeText: String(data.badgeText || 'Sponsored').trim() || 'Sponsored',
+    isActive: Boolean(data.isActive),
+    createdAt: data.createdAt ? new Date(toTimestampMs(data.createdAt)).toISOString() : null,
+    updatedAt: data.updatedAt ? new Date(toTimestampMs(data.updatedAt)).toISOString() : null,
+  };
+}
+
+export async function getActiveSponsorBanners(): Promise<SponsorBanner[]> {
+  if (cachedActiveSponsors && Date.now() - cachedActiveSponsors.fetchedAtMs < SPONSOR_CACHE_TTL_MS) {
+    return cachedActiveSponsors.items;
+  }
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'sponsors'), where('isActive', '==', true), limit(20)),
+    );
+    const items = snap.docs
+      .map((d) => mapSponsorDoc(d.id, d.data()))
+      .filter((s) => Boolean(s.imageUrl && s.targetUrl.startsWith('https://')));
+    cachedActiveSponsors = { items, fetchedAtMs: Date.now() };
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+export async function getAdminSponsorBanners(): Promise<SponsorBanner[]> {
+  if (!isFirebaseAdminActive()) return [];
+  const path = 'sponsors';
+  try {
+    const docs = await fetchAllDocs(path, [], 50);
+    return docs
+      .map((d) => mapSponsorDoc(d.id, d.data()))
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveSponsorBanner(
+  input: {
+    title: string;
+    placement: SponsorPlacement;
+    imageUrl: string;
+    altText: string;
+    targetUrl: string;
+    badgeText: string;
+    isActive: boolean;
+  },
+  existingId?: string | null,
+): Promise<string> {
+  await assertFirebaseAdminWrite();
+  const title = input.title.trim().slice(0, 120);
+  const imageUrl = input.imageUrl.trim().slice(0, 1000);
+  const altText = input.altText.trim().slice(0, 240);
+  const targetUrl = input.targetUrl.trim().slice(0, 1000);
+  const badgeText = (input.badgeText.trim() || 'Sponsored').slice(0, 32);
+  if (!title) throw new Error('Sponsor title is required.');
+  if (!imageUrl) throw new Error('Banner image URL is required.');
+  if (!/^https:\/\/.+/.test(targetUrl)) {
+    throw new Error('Destination URL must start with https://');
+  }
+
+  const sponsorId = existingId || toSafeId(`sp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  const ref = doc(db, 'sponsors', sponsorId);
+  const path = `sponsors/${sponsorId}`;
+
+  try {
+    if (existingId) {
+      const existingSnap = await getDoc(ref);
+      await updateDoc(ref, {
+        title,
+        placement: input.placement,
+        imageUrl,
+        altText,
+        targetUrl,
+        badgeText,
+        isActive: Boolean(input.isActive),
+        createdAt: existingSnap.data()?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        title,
+        placement: input.placement,
+        imageUrl,
+        altText,
+        targetUrl,
+        badgeText,
+        isActive: Boolean(input.isActive),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    invalidateActiveSponsorsCache();
+    return sponsorId;
+  } catch (error) {
+    handleFirestoreError(error, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteSponsorBannerRecord(sponsorId: string): Promise<void> {
+  await assertFirebaseAdminWrite();
+  const path = `sponsors/${sponsorId}`;
+  try {
+    await deleteDoc(doc(db, 'sponsors', sponsorId));
+    invalidateActiveSponsorsCache();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ============================================================================
+// READER COMMENTS & MODERATION
+// ============================================================================
+function mapCommentDoc(id: string, data: DocumentData): ArticleComment {
+  const statusRaw = String(data.status || 'pending');
+  const status: CommentStatus =
+    statusRaw === 'approved' || statusRaw === 'rejected' ? statusRaw : 'pending';
+  return {
+    id,
+    postSlug: String(data.postSlug || '').trim(),
+    postTitle: String(data.postTitle || '').trim(),
+    authorName: String(data.authorName || '').trim(),
+    body: String(data.body || '').trim(),
+    status,
+    createdAt: data.createdAt ? new Date(toTimestampMs(data.createdAt)).toISOString() : null,
+    updatedAt: data.updatedAt ? new Date(toTimestampMs(data.updatedAt)).toISOString() : null,
+  };
+}
+
+export async function getApprovedArticleComments(postSlug: string): Promise<ArticleComment[]> {
+  const cleanSlug = postSlug.trim().toLowerCase();
+  if (!cleanSlug) return [];
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'comments'),
+        where('status', '==', 'approved'),
+        where('postSlug', '==', cleanSlug),
+        limit(100),
+      ),
+    );
+    return snap.docs
+      .map((d) => mapCommentDoc(d.id, d.data()))
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  } catch {
+    return [];
+  }
+}
+
+export async function getAdminComments(): Promise<ArticleComment[]> {
+  if (!isFirebaseAdminActive()) return [];
+  const path = 'comments';
+  try {
+    const docs = await fetchAllDocs(path, [], 250);
+    return docs
+      .map((d) => mapCommentDoc(d.id, d.data()))
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function moderateArticleComment(
+  comment: ArticleComment,
+  nextStatus: CommentStatus,
+): Promise<void> {
+  await assertFirebaseAdminWrite();
+  const path = `comments/${comment.id}`;
+  try {
+    await updateDoc(doc(db, 'comments', comment.id), {
+      postSlug: comment.postSlug,
+      postTitle: comment.postTitle,
+      authorName: comment.authorName,
+      body: comment.body,
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteArticleCommentRecord(commentId: string): Promise<void> {
+  await assertFirebaseAdminWrite();
+  const path = `comments/${commentId}`;
+  try {
+    await deleteDoc(doc(db, 'comments', commentId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

@@ -289,6 +289,47 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // Validation Blueprint: SponsorBanner
+    function isValidSponsorBanner(data) {
+      return data.keys().hasAll([
+          'title', 'placement', 'imageUrl', 'altText', 'targetUrl',
+          'badgeText', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'placement', 'imageUrl', 'altText', 'targetUrl',
+          'badgeText', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.placement is string && data.placement in ['leaderboard', 'sidebar-rect', 'sidebar-tall', 'in-article']
+        && data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 1000
+        && data.altText is string && data.altText.size() <= 240
+        && data.targetUrl is string && data.targetUrl.size() >= 8 && data.targetUrl.size() <= 1000
+        && data.targetUrl.matches('^https://.+')
+        && data.badgeText is string && data.badgeText.size() >= 1 && data.badgeText.size() <= 32
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ArticleComment
+    function isValidArticleComment(data) {
+      return data.keys().hasAll([
+          'postSlug', 'postTitle', 'authorName', 'body', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'postSlug', 'postTitle', 'authorName', 'body', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidSlug(data.postSlug, 128)
+        && data.postTitle is string && data.postTitle.size() >= 1 && data.postTitle.size() <= 240
+        && data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80
+        && data.body is string && data.body.size() >= 3 && data.body.size() <= 2000
+        && data.status is string && data.status in ['pending', 'approved', 'rejected']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Validation Blueprint: ActiveSession
     function isValidActiveSession(data, sessionId) {
       return data.keys().hasAll([
@@ -536,6 +577,51 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isAdmin() && isValidEmailHashId(signupId);
+    }
+
+    // Direct Sponsor Banners (Public read active banners only, Admin full CRUD)
+    match /sponsors/{sponsorId} {
+      allow get: if isValidId(sponsorId) && (isAdmin() || (resource != null && existing().isActive == true));
+      allow list: if existing().isActive == true;
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(sponsorId)
+        && isValidSponsorBanner(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(sponsorId)
+        && isValidSponsorBanner(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(sponsorId);
+    }
+
+    // Guest Article Comments (Public create held in pending, public read approved only, Admin moderates)
+    match /comments/{commentId} {
+      allow get: if isValidId(commentId) && (isAdmin() || (resource != null && existing().status == 'approved'));
+      allow list: if existing().status == 'approved';
+      allow list: if isAdmin();
+
+      allow create: if isValidId(commentId)
+        && isValidArticleComment(incoming())
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(commentId)
+        && isValidArticleComment(incoming())
+        && incoming().postSlug == existing().postSlug
+        && incoming().authorName == existing().authorName
+        && incoming().body == existing().body
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(commentId);
     }
 
     // Authorized Admin Profiles

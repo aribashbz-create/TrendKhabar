@@ -5,6 +5,7 @@ import {
   buildRobotsTxt,
   buildSitemapXml,
   createNewsletterSignupDoc,
+  createPendingCommentDoc,
   fetchUploadedImageDoc,
   getPublicSeoSnapshot,
   injectSeoIntoHtml,
@@ -252,6 +253,35 @@ async function handleApi(context: PagesContext): Promise<Response> {
       const msg = err instanceof Error ? err.message : 'Subscription failed. Please try again.';
       const status = msg.toLowerCase().includes('valid email') ? 400 : 502;
       return json({ error: msg }, status);
+    }
+  }
+  if (pathname === '/api/comments/submit' && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const body = (await request.json().catch(() => ({}))) as {
+      postSlug?: unknown;
+      postTitle?: unknown;
+      authorName?: unknown;
+      body?: unknown;
+      website?: unknown;
+    };
+    if (typeof body.website === 'string' && body.website.trim().length > 0) {
+      return json({ ok: true, message: 'Thank you — your comment has been submitted for review.' });
+    }
+    try {
+      await createPendingCommentDoc({
+        postSlug: typeof body.postSlug === 'string' ? body.postSlug : '',
+        postTitle: typeof body.postTitle === 'string' ? body.postTitle : '',
+        authorName: typeof body.authorName === 'string' ? body.authorName : '',
+        body: typeof body.body === 'string' ? body.body : '',
+      });
+      return json(
+        { ok: true, message: 'Thank you — your comment is awaiting editorial approval.' },
+        201,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to submit comment.';
+      const isClientErr = msg.includes('Please enter') || msg.includes('Invalid article');
+      return json({ error: msg }, isClientErr ? 400 : 502);
     }
   }
   if (pathname.startsWith('/api/admin/indexing')) {

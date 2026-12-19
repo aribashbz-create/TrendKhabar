@@ -268,6 +268,38 @@
       },
       "required": ["emailHash", "email", "source", "createdAt"]
     },
+    "SponsorBanner": {
+      "title": "SponsorBanner",
+      "description": "Direct sponsor banner creative managed by admin for AdSlot placements",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "placement": { "type": "string", "enum": ["leaderboard", "sidebar-rect", "sidebar-tall", "in-article"] },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "altText": { "type": "string", "maxLength": 240 },
+        "targetUrl": { "type": "string", "minLength": 8, "maxLength": 1000, "pattern": "^https://.+" },
+        "badgeText": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "placement", "imageUrl", "altText", "targetUrl", "badgeText", "isActive", "createdAt", "updatedAt"]
+    },
+    "ArticleComment": {
+      "title": "ArticleComment",
+      "description": "Reader article comment created as pending and moderated by admin before public display",
+      "type": "object",
+      "properties": {
+        "postSlug": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z0-9-]+$" },
+        "postTitle": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "body": { "type": "string", "minLength": 3, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postSlug", "postTitle", "authorName", "body", "status", "createdAt", "updatedAt"]
+    },
     "ActiveSession": {
       "title": "ActiveSession",
       "description": "Real-time reader heartbeat session for live traffic monitoring",
@@ -377,6 +409,14 @@
     "/newsletterSignups/{signupId}": {
       "schema": { "$ref": "#/entities/NewsletterSignup" },
       "description": "Email-only newsletter signups keyed by SHA-256 email hash; create-only public write with admin-only read/list/delete"
+    },
+    "/sponsors/{sponsorId}": {
+      "schema": { "$ref": "#/entities/SponsorBanner" },
+      "description": "Direct sponsor banners; active banners are publicly readable, all writes require admin authorization"
+    },
+    "/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/ArticleComment" },
+      "description": "Guest article comments; public create starts as pending, approved comments are publicly readable, moderation/delete require admin"
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminProfile" },

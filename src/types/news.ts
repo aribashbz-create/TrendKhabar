@@ -211,3 +211,31 @@ export interface SearchConsoleOverview {
   >;
   errorMessage?: string;
 }
+
+export type SponsorPlacement = 'leaderboard' | 'sidebar-rect' | 'sidebar-tall' | 'in-article';
+
+export interface SponsorBanner {
+  id: string;
+  title: string;
+  placement: SponsorPlacement;
+  imageUrl: string;
+  altText: string;
+  targetUrl: string;
+  badgeText: string;
+  isActive: boolean;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export type CommentStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ArticleComment {
+  id: string;
+  postSlug: string;
+  postTitle: string;
+  authorName: string;
+  body: string;
+  status: CommentStatus;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
