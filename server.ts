@@ -28,7 +28,7 @@ app.use('/api', express.json({ limit: '128kb' }));
 const SESSION_COOKIE_NAME = 'tk_admin_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_SECRET =
-  process.env['SESSION_SECRET'] || crypto.randomBytes(32).toString('hex');
+  (process.env['SESSION_SECRET'] || '').trim() || crypto.randomBytes(32).toString('hex');
 
 interface ClaimedPreviewCredential {
   usernameDisplay: string;
@@ -49,8 +49,8 @@ function constantTimeStringEqual(a: string, b: string): boolean {
 
 function getEnvAdminCredentials(): { username: string; password: string } | null {
   const username = (process.env['ADMIN_USERNAME'] || '').trim();
-  const password = process.env['ADMIN_PASSWORD'] || '';
-  if (!username || !password) return null;
+  const password = (process.env['ADMIN_PASSWORD'] || '').replace(/^[\r\n]+|[\r\n]+$/g, '');
+  if (!username || !password.trim()) return null;
   return { username, password };
 }
 
@@ -246,7 +246,7 @@ app.post('/api/auth/setup', (req, res) => {
   const passwordHash = crypto.scryptSync(password, salt, 64);
   claimedPreviewCredential = {
     usernameDisplay: username,
-    usernameHash: sha256(username),
+    usernameHash: sha256(username.toLowerCase()),
     salt,
     passwordHash,
   };
@@ -288,7 +288,10 @@ app.post('/api/auth/login', (req, res) => {
 
   const envCreds = getEnvAdminCredentials();
   if (envCreds) {
-    const userOk = constantTimeStringEqual(username, envCreds.username);
+    const userOk = constantTimeStringEqual(
+      username.toLowerCase(),
+      envCreds.username.toLowerCase(),
+    );
     const passOk = constantTimeStringEqual(password, envCreds.password);
 
     if (!userOk || !passOk) {
@@ -318,7 +321,7 @@ app.post('/api/auth/login', (req, res) => {
 
   if (claimedPreviewCredential) {
     const userOk = crypto.timingSafeEqual(
-      sha256(username),
+      sha256(username.toLowerCase()),
       claimedPreviewCredential.usernameHash,
     );
     const derived = crypto.scryptSync(password, claimedPreviewCredential.salt, 64);

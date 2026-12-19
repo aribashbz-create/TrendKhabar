@@ -14,18 +14,24 @@ service firebase.storage {
     }
 
     match /article-images/{adminUid}/{fileName} {
-      // Blog images must be publicly readable by site visitors.
-      allow read: if true;
+      // Allow public reads of individual article images by exact URL, while restricting directory listing to admins.
+      allow get: if adminUid.size() > 0 && adminUid.size() <= 128 && fileName.size() > 0 && fileName.size() <= 240;
+      allow list: if isAuthorizedAdmin();
 
-      // Only either verified publisher account can upload or replace image files.
+      // Only verified publisher accounts can upload or replace image files under their own UID prefix.
       allow create, update: if isAuthorizedAdmin()
+        && adminUid.size() > 0
+        && adminUid.size() <= 128
+        && fileName.size() > 0
+        && fileName.size() <= 240
         && request.auth.uid == adminUid
         && request.resource != null
         && request.resource.size > 0
         && request.resource.size <= 8 * 1024 * 1024
+        && request.resource.contentType is string
         && request.resource.contentType.matches('image/(jpeg|png|webp|gif)');
 
-      // Either approved publisher account can clean up the media library.
+      // Approved publisher accounts can clean up the media library.
       allow delete: if isAuthorizedAdmin();
     }
 

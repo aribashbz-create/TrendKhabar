@@ -124,27 +124,33 @@ function getConfiguredEnv(env: Record<string, string | undefined>): {
   sessionSecret: string;
 } | null {
   const adminUsername = (env.ADMIN_USERNAME || '').trim();
-  const adminPassword = env.ADMIN_PASSWORD || '';
+  const adminPassword = (env.ADMIN_PASSWORD || '').replace(/^[\r\n]+|[\r\n]+$/g, '');
   const sessionSecret = (env.SESSION_SECRET || '').trim();
-  if (!adminUsername || !adminPassword || !sessionSecret) {
+  if (!adminUsername || !adminPassword.trim() || !sessionSecret) {
     return null;
   }
   return { adminUsername, adminPassword, sessionSecret };
 }
 
 function isTrustedRequest(request: Request): boolean {
-  const origin = request.headers.get('Origin');
-  if (origin) {
-    try {
-      const host = (request.headers.get('X-Forwarded-Host') || new URL(request.url).host)
-        .split(',')[0]
-        .trim();
-      return new URL(origin).host === host;
-    } catch {
-      return false;
-    }
+  if (request.headers.get('X-Requested-With') === 'XMLHttpRequest') {
+    return true;
   }
-  return request.headers.get('X-Requested-With') === 'XMLHttpRequest';
+  const origin = request.headers.get('Origin');
+  if (!origin) return false;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const candidates = [
+      ...(request.headers.get('X-Forwarded-Host') || '').split(','),
+      request.headers.get('Host') || '',
+      new URL(request.url).host,
+    ]
+      .map((value) => value.trim().toLowerCase())
+      .filter(Boolean);
+    return candidates.includes(originHost);
+  } catch {
+    return false;
+  }
 }
 
 function cookieHeader(token: string, request: Request): string {
@@ -199,7 +205,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
       return json({ error: 'Please enter both username and password.' }, 400);
     }
     const [userOk, passOk] = await Promise.all([
-      constantTimeEqual(username, configured.adminUsername),
+      constantTimeEqual(username.toLowerCase(), configured.adminUsername.toLowerCase()),
       constantTimeEqual(password, configured.adminPassword),
     ]);
     if (!userOk || !passOk) {

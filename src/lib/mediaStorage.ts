@@ -237,7 +237,13 @@ export async function deleteUploadedAdminImage(url: string): Promise<void> {
       error && typeof error === 'object' && 'code' in error
         ? String((error as { code?: unknown }).code || '')
         : '';
-    if (code !== 'storage/object-not-found') throw error;
+    if (
+      code !== 'storage/object-not-found' &&
+      code !== 'storage/bucket-not-found' &&
+      code !== 'storage/no-default-bucket'
+    ) {
+      throw error;
+    }
   }
 }
 
@@ -254,6 +260,12 @@ export function getAdminImageUploadErrorMessage(error: unknown): string {
   }
   if (code === 'invalid-argument') {
     return 'Image file could not be stored. Try a smaller JPG, PNG, or WebP image.';
+  }
+  if (code === 'storage/unknown' || code === 'storage/bucket-not-found' || code === 'storage/no-default-bucket') {
+    return 'Firebase Storage bucket is unavailable (404). Refresh the page to use the latest Firestore image uploader, or use Google Drive / Image URL.';
+  }
+  if (code === 'storage/unauthorized') {
+    return 'Image upload denied. Sign in with an authorized admin Google account and retry.';
   }
   return error instanceof Error ? error.message : 'Unable to upload this image.';
 }

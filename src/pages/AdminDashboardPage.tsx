@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   FilePlus,
   FileText,
   FolderOpen,
@@ -129,6 +131,7 @@ export function AdminDashboardPage({
   });
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [setupMode, setSetupMode] = useState(false);
   const [credentialSigningIn, setCredentialSigningIn] = useState(false);
 
@@ -661,9 +664,15 @@ export function AdminDashboardPage({
                 name="username"
                 type="text"
                 autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 required
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  if (authError) setAuthError('');
+                }}
                 placeholder="Enter username"
                 className="w-full min-h-[44px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
               />
@@ -676,17 +685,38 @@ export function AdminDashboardPage({
               >
                 Password
               </label>
-              <input
-                id="admin-password"
-                name="password"
-                type="password"
-                autoComplete={setupMode ? 'new-password' : 'current-password'}
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter your password"
-                className="w-full min-h-[44px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
-              />
+              <div className="relative">
+                <input
+                  id="admin-password"
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={setupMode ? 'new-password' : 'current-password'}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  required
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (authError) setAuthError('');
+                  }}
+                  placeholder="Enter your password"
+                  className="w-full min-h-[44px] rounded-xl border border-[#D2D2D7] bg-white pl-3.5 pr-11 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-8 h-8 rounded-lg text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-[#F5F5F7] transition-colors cursor-pointer"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
             </div>
 
             <button
@@ -714,6 +744,15 @@ export function AdminDashboardPage({
                   {setupMode ? 'Back to sign in' : 'Set up preview login'}
                 </button>
               </div>
+            )}
+
+            {!setupMode && authError && (
+              <p className="text-xs text-[#6E6E73] text-center leading-relaxed">
+                Admin credentials are managed via <code>ADMIN_USERNAME</code> and{' '}
+                <code>ADMIN_PASSWORD</code> in server secrets (AI Studio Secrets for preview,
+                Cloudflare Pages Settings for production). You can also sign in with an authorized
+                Google account below.
+              </p>
             )}
           </form>
 
