@@ -28,17 +28,41 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
   );
   const breaking = bootstrap?.breaking ?? [];
 
-  // Default primary navigation matches the reference mockup:
-  // Pakistan, World, Business, Technology, Sports, Entertainment, Health, Opinion
-  const navItems = [
-    { label: 'Pakistan', href: '/category/pakistan', hasDropdown: true },
-    { label: 'World', href: '/category/world', hasDropdown: true },
-    { label: 'Business', href: '/category/business' },
-    { label: 'Technology', href: '/category/technology' },
-    { label: 'Sports', href: '/category/sports' },
-    { label: 'Entertainment', href: '/category/entertainment' },
-    { label: 'Health', href: '/category/health' },
-    { label: 'Opinion', href: '/category/opinion' },
+  // Build the fallback primary navigation from real CMS categories.
+  // This prevents stale hardcoded category links (for example, /category/opinion)
+  // from producing dead 404 destinations when the taxonomy changes.
+  const preferredCategoryOrder = [
+    'pakistan',
+    'world',
+    'business',
+    'technology',
+    'sports',
+    'entertainment',
+    'health',
+    'politics',
+    'science',
+    'education',
+    'environment',
+    'lifestyle',
+  ];
+  const categoryBySlug = new Map(categories.map((category) => [category.slug, category]));
+  const navItems: Array<{ label: string; href: string; hasDropdown?: boolean }> = [
+    ...preferredCategoryOrder
+      .map((slug) => categoryBySlug.get(slug))
+      .filter((category): category is (typeof categories)[number] => Boolean(category))
+      .map((category) => ({
+        label: category.name,
+        href: `/category/${category.slug}`,
+        ...(category.slug === 'pakistan' || category.slug === 'world'
+          ? { hasDropdown: true }
+          : {}),
+      })),
+    ...categories
+      .filter((category) => !preferredCategoryOrder.includes(category.slug))
+      .map((category) => ({
+        label: category.name,
+        href: `/category/${category.slug}`,
+      })),
   ];
 
   // Auto-cycle ticker every 6 seconds
