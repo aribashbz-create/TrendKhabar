@@ -712,6 +712,10 @@ async function startServer() {
       if (CRAWLER_PATHS.has(cleanPath) || cleanPath.startsWith('/api/')) {
         return next();
       }
+      if (cleanPath.startsWith('/assets/')) {
+        res.status(404).type('text/plain').send('Asset not found.');
+        return;
+      }
       const indexHtmlPath = path.join(distDir, 'index.html');
       if (!fs.existsSync(indexHtmlPath)) {
         res.status(404).send('Build output not found.');

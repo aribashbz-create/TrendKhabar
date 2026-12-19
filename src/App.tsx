@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, type ComponentType } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { GoogleIntegrationsHead } from './components/GoogleIntegrationsHead.tsx';
 import { SiteChrome } from './components/SiteChrome.tsx';
@@ -9,28 +9,72 @@ import { RouterProvider, useRouter } from './lib/router.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 import type { BootstrapData } from './types/news.ts';
 
-const AdminDashboardPage = lazy(() =>
+const CHUNK_RELOAD_KEY = 'tk_chunk_reload_ts';
+const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
+
+function isChunkLoadError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('error loading dynamically imported module') ||
+    msg.includes('ChunkLoadError')
+  );
+}
+
+function lazyWithRetry<T extends ComponentType<any>>(
+  importer: () => Promise<{ default: T }>,
+) {
+  return lazy(async () => {
+    try {
+      const mod = await importer();
+      try {
+        window.sessionStorage.removeItem(CHUNK_RELOAD_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+      return mod;
+    } catch (err) {
+      if (typeof window !== 'undefined' && isChunkLoadError(err)) {
+        try {
+          const lastAttempt = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) || '0');
+          if (!lastAttempt || Date.now() - lastAttempt > CHUNK_RELOAD_COOLDOWN_MS) {
+            window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+            window.location.reload();
+            return new Promise<{ default: T }>(() => {});
+          }
+        } catch {
+          window.location.reload();
+          return new Promise<{ default: T }>(() => {});
+        }
+      }
+      throw err;
+    }
+  });
+}
+
+const AdminDashboardPage = lazyWithRetry(() =>
   import('./pages/AdminDashboardPage.tsx').then((m) => ({ default: m.AdminDashboardPage })),
 );
-const ArticlePage = lazy(() =>
+const ArticlePage = lazyWithRetry(() =>
   import('./pages/ArticlePage.tsx').then((m) => ({ default: m.ArticlePage })),
 );
-const AuthorPage = lazy(() =>
+const AuthorPage = lazyWithRetry(() =>
   import('./pages/AuthorPage.tsx').then((m) => ({ default: m.AuthorPage })),
 );
-const CategoryPage = lazy(() =>
+const CategoryPage = lazyWithRetry(() =>
   import('./pages/CategoryPage.tsx').then((m) => ({ default: m.CategoryPage })),
 );
-const NotFoundPage = lazy(() =>
+const NotFoundPage = lazyWithRetry(() =>
   import('./pages/NotFoundPage.tsx').then((m) => ({ default: m.NotFoundPage })),
 );
-const SearchPage = lazy(() =>
+const SearchPage = lazyWithRetry(() =>
   import('./pages/SearchPage.tsx').then((m) => ({ default: m.SearchPage })),
 );
-const StaticPage = lazy(() =>
+const StaticPage = lazyWithRetry(() =>
   import('./pages/StaticPage.tsx').then((m) => ({ default: m.StaticPage })),
 );
-const TrendingPage = lazy(() =>
+const TrendingPage = lazyWithRetry(() =>
   import('./pages/TrendingPage.tsx').then((m) => ({ default: m.TrendingPage })),
 );
 
