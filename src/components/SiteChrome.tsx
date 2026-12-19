@@ -46,7 +46,7 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
     'lifestyle',
   ];
   const categoryBySlug = new Map(categories.map((category) => [category.slug, category]));
-  const navItems = [
+  const navItems: Array<{ label: string; href: string; hasDropdown?: boolean }> = [
     ...preferredCategoryOrder
       .map((slug) => categoryBySlug.get(slug))
       .filter((category): category is (typeof categories)[number] => Boolean(category))
