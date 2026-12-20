@@ -9,11 +9,11 @@ service firebase.storage {
           && 'sign_in_provider' in request.auth.token.firebase
           && request.auth.token.firebase.sign_in_provider == 'anonymous'
         )
-        && request.auth.uid == 'UlaUKtUV2NRvu2FxtdvG8rjCXGB3'
+        && request.auth.uid == '7FQlZKTEnKUhwy4xnqveyflAJx32'
         && request.auth.token.email_verified == true
         && 'email' in request.auth.token
         && request.auth.token.email is string
-        && request.auth.token.email.lower() == 'admin@trendkhabar.com';
+        && request.auth.token.email.lower() == 'aribashbz@gmail.com';
     }
 
     match /article-images/{adminUid}/{fileName} {

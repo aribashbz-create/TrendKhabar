@@ -39,8 +39,8 @@ const FIRESTORE_DATABASE_ID =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
   'ai-studio-themeridiandispa-39acd049-b5b5-415e-a0da-84b0ea9e4b33';
 
-export const AUTHORIZED_ADMIN_UID = 'UlaUKtUV2NRvu2FxtdvG8rjCXGB3' as const;
-export const AUTHORIZED_ADMIN_EMAIL = 'admin@trendkhabar.com' as const;
+export const AUTHORIZED_ADMIN_UID = '7FQlZKTEnKUhwy4xnqveyflAJx32' as const;
+export const AUTHORIZED_ADMIN_EMAIL = 'aribashbz@gmail.com' as const;
 export const UNAUTHORIZED_ADMIN_EMAIL_MESSAGE =
   'This email address is not authorized to access the Admin Panel.';
 
@@ -53,7 +53,7 @@ export const PUBLIC_EDITORIAL_EMAIL = 'Admin@trendkhabar.com';
 export function sanitizePublicEmail(email?: string | null): string {
   if (!email) return PUBLIC_EDITORIAL_EMAIL;
   const trimmed = email.trim();
-  if (trimmed.toLowerCase() === 'admin@trendkhabar.com') {
+  if (trimmed.toLowerCase() === 'aribashbz@gmail.com') {
     return PUBLIC_EDITORIAL_EMAIL;
   }
   return trimmed;
