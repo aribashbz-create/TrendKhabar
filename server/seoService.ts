@@ -96,8 +96,8 @@ export interface FirestorePost {
   status?: string;
 }
 
-const AUTHORIZED_ADMIN_UID = 'UlaUKtUV2NRvu2FxtdvG8rjCXGB3';
-const AUTHORIZED_ADMIN_EMAIL = 'admin@trendkhabar.com';
+const AUTHORIZED_ADMIN_UID = '7FQlZKTEnKUhwy4xnqveyflAJx32';
+const AUTHORIZED_ADMIN_EMAIL = 'aribashbz@gmail.com';
 const FIREBASE_SECURETOKEN_X509_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
