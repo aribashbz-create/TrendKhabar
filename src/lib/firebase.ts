@@ -38,13 +38,10 @@ const FIRESTORE_DATABASE_ID =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
   'ai-studio-themeridiandispa-39acd049-b5b5-415e-a0da-84b0ea9e4b33';
 
-export const AUTHORIZED_ADMIN_EMAILS = ['admin@trendkhabar.com'] as const;
-export const AUTHORIZED_ADMIN_UIDS = ['2Fpplj9OOMf9cpp3gg37DxU5xpF2'] as const;
+export const AUTHORIZED_ADMIN_UID = 'UlaUKtUV2NRvu2FxtdvG8rjCXGB3' as const;
+export const AUTHORIZED_ADMIN_EMAIL = 'admin@trendkhabar.com' as const;
 
 export const PUBLIC_EDITORIAL_EMAIL = 'Admin@trendkhabar.com';
-
-// Backward compatibility alias for any modules importing AUTHORIZED_ADMIN_EMAIL
-export const AUTHORIZED_ADMIN_EMAIL = PUBLIC_EDITORIAL_EMAIL;
 
 export function sanitizePublicEmail(email?: string | null): string {
   if (!email) return PUBLIC_EDITORIAL_EMAIL;
@@ -136,19 +133,13 @@ export function describeAdminAuthRequirement(user: User | null): {
       message: 'Your admin session has expired. Please sign in again to continue.',
     };
   }
-  if (user.isAnonymous) {
-    return {
-      code: 'unauthorized-account',
-      signedInEmail: null,
-      message: 'Access Denied. You do not have permission to perform admin actions.',
-    };
-  }
   const email = (user.email || '').trim();
-  if ((AUTHORIZED_ADMIN_UIDS as readonly string[]).includes(user.uid)) {
-    return null;
-  }
   const normalized = email.toLowerCase();
-  if (!(AUTHORIZED_ADMIN_EMAILS as readonly string[]).includes(normalized)) {
+  if (
+    user.isAnonymous ||
+    user.uid !== AUTHORIZED_ADMIN_UID ||
+    normalized !== AUTHORIZED_ADMIN_EMAIL
+  ) {
     return {
       code: 'unauthorized-account',
       signedInEmail: email || null,
@@ -338,13 +329,11 @@ export function formatGoogleAuthError(error: unknown): string {
 
 export function isAuthorizedAdminUser(user: User | null): boolean {
   if (!user || user.isAnonymous) return false;
-  if ((AUTHORIZED_ADMIN_UIDS as readonly string[]).includes(user.uid)) {
-    return true;
-  }
   const userEmail = (user.email || '').trim().toLowerCase();
   return (
+    user.uid === AUTHORIZED_ADMIN_UID &&
     Boolean(user.emailVerified) &&
-    (AUTHORIZED_ADMIN_EMAILS as readonly string[]).includes(userEmail)
+    userEmail === AUTHORIZED_ADMIN_EMAIL
   );
 }
 
@@ -357,14 +346,14 @@ export function clearAdminAuthCache(): void {
 }
 
 export function isCachedAuthorizedAdminUid(uid?: string | null): boolean {
-  if (!uid) return false;
+  if (!uid || uid !== AUTHORIZED_ADMIN_UID) return false;
   return adminUidCheckCache.get(uid) === true;
 }
 
 /**
  * Strict single-admin authorization check matching firestore.rules `isAdmin()`:
- * Requires either the pinned non-anonymous admin UID in AUTHORIZED_ADMIN_UIDS
- * or a verified email matching AUTHORIZED_ADMIN_EMAILS.
+ * Requires a non-anonymous Firebase user with exact UID AUTHORIZED_ADMIN_UID,
+ * exact email AUTHORIZED_ADMIN_EMAIL, and emailVerified === true.
  */
 export async function checkIsAuthorizedFirebaseAdmin(user: User | null): Promise<boolean> {
   if (!user) return false;
@@ -419,7 +408,7 @@ export async function sendAdminPasswordReset(email: string): Promise<void> {
   }
   await persistenceReady;
   // Avoid leaking whether any arbitrary email exists or is authorized.
-  if (!(AUTHORIZED_ADMIN_EMAILS as readonly string[]).includes(trimmed)) {
+  if (trimmed !== AUTHORIZED_ADMIN_EMAIL) {
     return;
   }
   try {

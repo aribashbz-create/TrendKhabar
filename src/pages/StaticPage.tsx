@@ -4,7 +4,6 @@ import { SeoHead } from '../components/SeoHead.tsx';
 import { getCanonicalOrigin } from '../lib/seo.ts';
 import {
   auth,
-  isAuthorizedAdminUser,
   PUBLIC_EDITORIAL_EMAIL,
   sanitizePublicEmail,
 } from '../lib/firebase.ts';
@@ -62,7 +61,7 @@ export function StaticPage({
     }
 
     const user = auth.currentUser;
-    if (user && (user.emailVerified || isAuthorizedAdminUser(user))) {
+    if (user?.emailVerified) {
       setStatus({ type: 'sending' });
       try {
         await saveContactInquiryRecord(user, {

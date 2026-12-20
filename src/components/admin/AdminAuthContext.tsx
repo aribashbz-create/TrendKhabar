@@ -12,8 +12,10 @@ import type { User } from 'firebase/auth';
 import {
   checkIsAuthorizedFirebaseAdmin,
   clearAdminAuthCache,
+  describeAdminAuthRequirement,
   firebaseAdminEmailSignIn,
   initWorkspaceAuth,
+  isAuthorizedAdminUser,
   PUBLIC_EDITORIAL_EMAIL,
   sendAdminPasswordReset,
   toGoogleSessionUser,
@@ -156,8 +158,12 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
         const user = await firebaseAdminEmailSignIn(email, password);
         clearAdminAuthCache();
         const allowed = await evaluateUserAuthorization(user);
-        if (!allowed) {
-          setAuthError('Access Denied. You do not have permission to access the Admin Dashboard.');
+        if (!allowed || !isAuthorizedAdminUser(user)) {
+          const detail = describeAdminAuthRequirement(user);
+          setAuthError(
+            detail?.message ||
+              'Access Denied. You do not have permission to access the Admin Dashboard.',
+          );
           return null;
         }
         return user;

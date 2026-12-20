@@ -38,7 +38,6 @@ import {
   FirebaseAdminAuthError,
   handleFirestoreError,
   isAuthorizedAdminUser,
-  isCachedAuthorizedAdminUid,
   OperationType,
   PUBLIC_EDITORIAL_EMAIL,
   sanitizePublicEmail,
@@ -909,12 +908,13 @@ export async function saveContactInquiryRecord(
 export function isFirebaseAdminActive(): boolean {
   const current = auth.currentUser;
   if (!current) return false;
-  return isAuthorizedAdminUser(current) || isCachedAuthorizedAdminUid(current.uid);
+  return isAuthorizedAdminUser(current);
 }
 
 export function hasActiveAdminSession(expectedUid?: string): boolean {
-  if (!isFirebaseAdminActive()) return false;
-  if (expectedUid && auth.currentUser?.uid !== expectedUid) return false;
+  const current = auth.currentUser;
+  if (!current || !isAuthorizedAdminUser(current)) return false;
+  if (expectedUid && current.uid !== expectedUid) return false;
   return true;
 }
 

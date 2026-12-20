@@ -234,6 +234,11 @@ export async function uploadAdminImageFile(
 }
 
 export async function deleteUploadedAdminImage(url: string): Promise<void> {
+  const readyUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+  if (!readyUser || !(await checkIsAuthorizedFirebaseAdmin(readyUser))) {
+    throw new Error('An authorized, email-verified admin session is required to delete images.');
+  }
+
   const mediaId = extractUploadedMediaId(url);
   if (mediaId) {
     await deleteDoc(doc(db, 'uploaded_images', mediaId));

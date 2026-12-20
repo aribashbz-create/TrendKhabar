@@ -2,32 +2,27 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
-    function isAuthorizedAdmin() {
+    function isAdmin() {
       return request.auth != null
-        && (
-          (
-            request.auth.token.email_verified == true
-            && 'email' in request.auth.token
-            && request.auth.token.email is string
-            && request.auth.token.email.lower() == 'admin@trendkhabar.com'
-          ) || (
-            !(
-              'firebase' in request.auth.token
-              && 'sign_in_provider' in request.auth.token.firebase
-              && request.auth.token.firebase.sign_in_provider == 'anonymous'
-            )
-            && request.auth.uid == '2Fpplj9OOMf9cpp3gg37DxU5xpF2'
-          )
-        );
+        && !(
+          'firebase' in request.auth.token
+          && 'sign_in_provider' in request.auth.token.firebase
+          && request.auth.token.firebase.sign_in_provider == 'anonymous'
+        )
+        && request.auth.uid == 'UlaUKtUV2NRvu2FxtdvG8rjCXGB3'
+        && request.auth.token.email_verified == true
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'admin@trendkhabar.com';
     }
 
     match /article-images/{adminUid}/{fileName} {
       // Allow public reads of individual article images by exact URL, while restricting directory listing to admins.
       allow get: if adminUid.size() > 0 && adminUid.size() <= 128 && fileName.size() > 0 && fileName.size() <= 240;
-      allow list: if isAuthorizedAdmin();
+      allow list: if isAdmin();
 
-      // Only verified publisher accounts can upload or replace image files under their own UID prefix.
-      allow create, update: if isAuthorizedAdmin()
+      // Only the verified authorized admin account can upload or replace image files under their own UID prefix.
+      allow create, update: if isAdmin()
         && adminUid.size() > 0
         && adminUid.size() <= 128
         && fileName.size() > 0
@@ -39,8 +34,8 @@ service firebase.storage {
         && request.resource.contentType is string
         && request.resource.contentType.matches('image/(jpeg|png|webp|gif)');
 
-      // Approved publisher accounts can clean up the media library.
-      allow delete: if isAuthorizedAdmin();
+      // Authorized admin can clean up the media library.
+      allow delete: if isAdmin();
     }
 
     match /{allPaths=**} {

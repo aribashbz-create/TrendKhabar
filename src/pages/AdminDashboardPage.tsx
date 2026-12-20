@@ -39,6 +39,7 @@ import {
   SettingsPanel,
 } from '../components/admin/TaxonomyAndNavViews.tsx';
 import {
+  AUTHORIZED_ADMIN_UID,
   checkIsAuthorizedFirebaseAdmin,
   PUBLIC_EDITORIAL_EMAIL,
 } from '../lib/firebase.ts';
@@ -699,7 +700,9 @@ function AdminDashboardContent({
             Access Denied
           </h1>
           <p className="text-[15px] text-[#6E6E73] leading-relaxed">
-            This account is not authorized to access the administration dashboard.
+            {rawFirebaseUser.uid === AUTHORIZED_ADMIN_UID && !rawFirebaseUser.emailVerified
+              ? 'Please verify your email address before accessing the administration dashboard.'
+              : 'This account is not authorized to access the administration dashboard.'}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <button

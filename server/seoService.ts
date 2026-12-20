@@ -47,8 +47,8 @@ export interface FirestorePost {
   status?: string;
 }
 
-const AUTHORIZED_ADMIN_EMAILS = ['admin@trendkhabar.com'];
-const AUTHORIZED_ADMIN_UIDS = ['2Fpplj9OOMf9cpp3gg37DxU5xpF2'];
+const AUTHORIZED_ADMIN_UID = 'UlaUKtUV2NRvu2FxtdvG8rjCXGB3';
+const AUTHORIZED_ADMIN_EMAIL = 'admin@trendkhabar.com';
 const FIREBASE_SECURETOKEN_X509_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
@@ -330,14 +330,16 @@ export async function verifyAuthorizedFirebaseAdminBearer(
 
     const email = (payload.email || '').trim().toLowerCase();
     const isAnonymous = payload.firebase?.sign_in_provider === 'anonymous';
-    const isAuthorizedByUid = !isAnonymous && AUTHORIZED_ADMIN_UIDS.includes(payload.sub);
-    const isAuthorizedByVerifiedEmail =
-      Boolean(payload.email_verified) && AUTHORIZED_ADMIN_EMAILS.includes(email);
-    if (!isAuthorizedByUid && !isAuthorizedByVerifiedEmail) {
+    if (
+      isAnonymous ||
+      payload.sub !== AUTHORIZED_ADMIN_UID ||
+      !payload.email_verified ||
+      email !== AUTHORIZED_ADMIN_EMAIL
+    ) {
       return null;
     }
 
-    return { uid: payload.sub, email: email || AUTHORIZED_ADMIN_EMAILS[0] };
+    return { uid: payload.sub, email };
   } catch {
     return null;
   }
