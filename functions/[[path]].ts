@@ -70,13 +70,37 @@ async function requireAdmin(request: Request): Promise<boolean> {
   return Boolean(await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined));
 }
 
-async function isAuthorizedCronCaller(request: Request, env: Record<string, string | undefined>): Promise<boolean> {
+async function timingSafeSecretMatch(actual: string, expected: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode('TrendKhabar-Cron-Secret-Comparison-v1'),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify'],
+  );
+  const expectedSignature = await crypto.subtle.sign('HMAC', key, encoder.encode(expected));
+  return crypto.subtle.verify('HMAC', key, expectedSignature, encoder.encode(actual));
+}
+
+type CronCaller = 'cron' | 'admin' | null;
+
+async function isAuthorizedCronCaller(
+  request: Request,
+  env: Record<string, string | undefined>,
+): Promise<CronCaller> {
   const cronSecret = (env.CRON_SECRET || '').trim();
   const authHeader = request.headers.get('Authorization') || '';
-  if (cronSecret && authHeader === `Bearer ${cronSecret}`) {
-    return true;
+  const suppliedSecret = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+  if (cronSecret && suppliedSecret && await timingSafeSecretMatch(suppliedSecret, cronSecret)) {
+    return 'cron';
   }
-  return requireAdmin(request);
+
+  // A missing CRON_SECRET disables shared-secret auth; a verified Firebase admin
+  // ID token remains the only permitted caller in that configuration.
+  const verifiedAdmin = await verifyAuthorizedFirebaseAdminBearer(authHeader);
+  return verifiedAdmin ? 'admin' : null;
 }
 
 async function handleApi(context: PagesContext): Promise<Response> {
@@ -100,6 +124,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
         const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
         await appendSitemapSubmissionLog(entry, {
           adminBearerHeader: request.headers.get('Authorization') || undefined,
+          adminBearerIsVerified: true,
           env,
         });
         gscResult = entry;
@@ -187,6 +212,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
       const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
       await appendSitemapSubmissionLog(entry, {
         adminBearerHeader: request.headers.get('Authorization') || undefined,
+        adminBearerIsVerified: true,
         env,
       });
       return json({ ok: true, entry });
@@ -199,9 +225,15 @@ async function handleApi(context: PagesContext): Promise<Response> {
     if (request.method !== 'POST' && request.method !== 'GET') {
       return json({ error: 'Method not allowed.' }, 405);
     }
-    if (!(await isAuthorizedCronCaller(request, env))) {
+    const cronCaller = await isAuthorizedCronCaller(request, env);
+    if (!cronCaller) {
       return json({ error: 'Unauthorized: invalid or missing CRON_SECRET / admin token.' }, 401);
     }
+    // Never forward CRON_SECRET to Google's APIs. Only a verified Firebase
+    // admin token may be used for the Firestore REST report helpers.
+    const verifiedAdminOptions = cronCaller === 'admin'
+      ? { adminBearerHeader: request.headers.get('Authorization') || undefined, adminBearerIsVerified: true }
+      : {};
     try {
       invalidateSeoSnapshotCache();
       const snap = await getPublicSeoSnapshot();
@@ -211,12 +243,12 @@ async function handleApi(context: PagesContext): Promise<Response> {
           articles: snap.posts,
           settingsFallback: snap.settings,
           env,
-          adminBearerHeader: request.headers.get('Authorization') || undefined,
+          ...verifiedAdminOptions,
         }),
         submitSitemapsToGsc(baseUrl, 'daily-cron', env, snap.settings),
       ]);
       await appendSitemapSubmissionLog(sitemapEntry, {
-        adminBearerHeader: request.headers.get('Authorization') || undefined,
+        ...verifiedAdminOptions,
         env,
       });
       return json({
