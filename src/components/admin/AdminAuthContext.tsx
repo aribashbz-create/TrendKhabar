@@ -10,18 +10,23 @@ import {
 } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  fetchAdminAuthStatus,
+  fetchSecretAuthSession,
   getAdminDashboardLoggedOutFlag,
+  loginWithSecretCredentials,
   logoutSecretSession,
   resolveAdminSessionState,
   setAdminDashboardLoggedOutFlag,
+  setupPreviewAdminCredentials,
+  type AdminAuthStatus,
+  type AdminAuthStep,
+  type SecretAuthUser,
   type UnifiedAdminSession,
 } from '../../lib/adminAuth.ts';
 import {
   checkIsAuthorizedFirebaseAdmin,
   clearAdminAuthCache,
   clearWorkspaceAccessToken,
-  firebaseEmailPasswordSignIn,
-  getFirebaseAuthProviderKind,
   getWorkspaceAccessToken,
   googleDrivePickerSignIn,
   googleFirebaseSignIn,
@@ -35,50 +40,61 @@ import {
 export interface AdminAuthContextValue {
   /** Current Firebase Auth user (may be non-null even if not an authorized admin). */
   user: User | null;
-  /** Authorized Firebase admin user (Google Sign-In OR Email/Password). */
+  /** Authorized Firebase Google backend user used for all Firestore/Storage operations. */
   firebaseUser: User | null;
-  /** True only after Firebase persistence restoration and admin authorization check finish. */
+  /** Verified Cloudflare/server username+password admin access session user. */
+  secretUser: SecretAuthUser | null;
+  /** True only after both Firebase session restoration+check and server cookie check finish. */
   authReady: boolean;
-  /** True when an authorized Firebase admin is signed in and has not logged out of the dashboard. */
+  /** Exact current step of the coordinated two-session login flow. */
+  authStep: AdminAuthStep;
+  /** True ONLY when BOTH authorized Firebase Google session AND Cloudflare admin cookie are valid. */
   isAuthenticated: boolean;
-  /** True when the current Firebase user passes `isAdmin()` (allowlisted verified email OR `/admins/{uid}`). */
+  /** True when the Firebase Google backend session passes Firestore's isAdmin() authorization. */
   isAuthorizedAdmin: boolean;
-  /** Compatibility alias across existing admin views — true for ANY authorized Firebase admin (Google or Email/Password). */
+  /** Alias for clarity across existing admin views (tracks Firebase backend session). */
   hasGoogleAdmin: boolean;
-  /** Sign-in provider for the active authorized Firebase admin session. */
-  authProvider: 'google' | 'password' | null;
-  /** True when a non-admin Firebase account is signed in on /admin (preserved without auto sign-out). */
+  /** True when the Cloudflare/server HTTP-only HMAC admin access cookie is valid. */
+  hasSecretAdmin: boolean;
+  /** True when an unauthorized Google account is signed in on /admin (preserved without auto sign-out). */
   isUnauthorizedGoogleBlocked: boolean;
-  /** Active Firebase admin UID. */
+  /** Active Firebase admin UID when Google backend session is valid. */
   adminUid: string | null;
   /** Unified display session used across admin chrome. */
   activeSession: UnifiedAdminSession | null;
+  /** Server secret credential configuration status. */
+  authStatus: AdminAuthStatus;
   /** Current authentication error message, if any. */
   authError: string;
   /** True while Google sign-in popup/redirect is in progress. */
   signingIn: boolean;
-  /** True while Firebase Email/Password sign-in is in progress. */
+  /** True while Cloudflare username/password login is in progress. */
   credentialSigningIn: boolean;
-  /** True when the admin explicitly signed out of the dashboard UI. */
+  /** True when the admin explicitly signed out of the Admin Dashboard UI. */
   dashboardLoggedOut: boolean;
-  /** Explicit Google Sign-In for Admin Firebase Auth (no Drive/Gmail scopes). */
+  /** Explicit Google Sign-In for Firebase backend auth (no Drive/Gmail scopes). */
   connectGoogle: (options?: { forceSelectAccount?: boolean }) => Promise<User | null>;
-  /** Explicit Firebase Email/Password sign-in (Spark plan native auth — no custom tokens or Admin SDK). */
-  loginWithEmailPassword: (email: string, password: string) => Promise<User | null>;
+  /** Explicit Cloudflare/server username & password login (sets HTTP-only HMAC cookie only). */
+  loginWithCredentials: (
+    username: string,
+    password: string,
+    options?: { setupMode?: boolean },
+  ) => Promise<SecretAuthUser>;
   /** Explicit Google Drive OAuth flow used strictly by the optional Google Drive Picker. */
   connectDrivePicker: () => Promise<{ user: User; accessToken: string } | null>;
   /** Current in-memory Drive access token (optional, null after full reload). */
   getDriveAccessToken: () => string | null;
   /** Clears only the in-memory Drive token without touching Firebase Auth. */
   clearDriveAccessToken: () => void;
-  /** Explicit Firebase Auth sign-out (disconnects Google or Email/Password session). */
+  /** Explicit Google disconnect; NEVER discards the Cloudflare admin cookie. */
   disconnectGoogle: () => Promise<void>;
-  /** Explicit logout; clears dashboard flag, Drive token, Firebase Auth session, and any legacy cookie. */
+  /** Explicit admin logout; clears the Cloudflare admin access cookie ONLY (preserves Google Firebase session unless signOutFirebase is explicitly true). */
   logout: (options?: { signOutFirebase?: boolean }) => Promise<void>;
   /** Re-checks Firebase Auth readiness and returns current Firebase user (never treats loading as null). */
   ensureAuthReady: () => Promise<User | null>;
   clearAuthError: () => void;
   setAuthError: (msg: string) => void;
+  refreshAuthStatus: () => Promise<AdminAuthStatus>;
 }
 
 const AdminAuthContext = createContext<AdminAuthContextValue | null>(null);
@@ -86,8 +102,16 @@ const AdminAuthContext = createContext<AdminAuthContextValue | null>(null);
 export function AdminAuthProvider({ children }: { children: ReactNode }) {
   const [firebaseReady, setFirebaseReady] = useState(false);
   const [authCheckDone, setAuthCheckDone] = useState(false);
+  const [secretReady, setSecretReady] = useState(false);
+
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
+  const [secretUser, setSecretUser] = useState<SecretAuthUser | null>(null);
+  const [authStatus, setAuthStatus] = useState<AdminAuthStatus>({
+    envConfigured: false,
+    needsSetup: false,
+  });
+
   const [authError, setAuthError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const [credentialSigningIn, setCredentialSigningIn] = useState(false);
@@ -110,7 +134,6 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       return false;
     }
 
-    // Keep loading state gated until admin authorization finishes.
     if (mountedRef.current) {
       setCurrentUser(user);
       setFirebaseReady(true);
@@ -124,6 +147,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     mountedRef.current = true;
+
     const unsub = initWorkspaceAuth(
       (user) => {
         if (!mountedRef.current) return;
@@ -140,40 +164,63 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       },
     );
 
+    void Promise.all([fetchAdminAuthStatus(), fetchSecretAuthSession()])
+      .then(([status, sessionUser]) => {
+        if (!mountedRef.current) return;
+        setAuthStatus(status);
+        setSecretUser(sessionUser);
+      })
+      .catch(() => {
+        if (!mountedRef.current) return;
+        setSecretUser(null);
+      })
+      .finally(() => {
+        if (mountedRef.current) setSecretReady(true);
+      });
+
     return () => {
       mountedRef.current = false;
       unsub();
     };
   }, [evaluateUserAuthorization]);
 
-  const authReady = firebaseReady && authCheckDone;
-  const firebaseUser = isAuthorizedAdmin ? currentUser : null;
-  const authProvider = isAuthorizedAdmin ? getFirebaseAuthProviderKind(currentUser) : null;
+  const authReady = firebaseReady && authCheckDone && secretReady;
+  const hasGoogleAdmin = isAuthorizedAdmin;
+  const firebaseUser = hasGoogleAdmin ? currentUser : null;
+  const hasSecretAdmin = Boolean(secretUser);
 
-  const { isAdminAuthenticated, isUnauthorizedGoogleBlocked } = useMemo(
+  const { isAdminAuthenticated, isUnauthorizedGoogleBlocked, authStep } = useMemo(
     () =>
       resolveAdminSessionState({
-        hasAuthorizedGoogleAdmin: isAuthorizedAdmin,
+        hasAuthorizedGoogleAdmin: hasGoogleAdmin,
         hasFirebaseUser: Boolean(currentUser),
+        hasSecretAdmin,
         dashboardLoggedOut,
       }),
-    [isAuthorizedAdmin, currentUser, dashboardLoggedOut],
+    [hasGoogleAdmin, currentUser, hasSecretAdmin, dashboardLoggedOut],
   );
 
   const activeSession: UnifiedAdminSession | null = useMemo(() => {
-    if (!isAuthorizedAdmin || !currentUser) return null;
+    if (!hasGoogleAdmin || !currentUser) return null;
     const g = toGoogleSessionUser(currentUser);
     return {
       uid: g.uid,
-      displayName: g.displayName,
+      displayName: secretUser?.displayName || g.displayName,
       email: PUBLIC_EDITORIAL_EMAIL,
+      username: secretUser?.username,
       photoURL: g.photoURL,
-      provider: getFirebaseAuthProviderKind(currentUser) || 'password',
+      provider: 'google',
       firebaseUser: currentUser,
     };
-  }, [isAuthorizedAdmin, currentUser]);
+  }, [hasGoogleAdmin, currentUser, secretUser]);
 
   const adminUid = activeSession?.uid || null;
+
+  const refreshAuthStatus = useCallback(async () => {
+    const nextStatus = await fetchAdminAuthStatus().catch(() => authStatus);
+    if (mountedRef.current) setAuthStatus(nextStatus);
+    return nextStatus;
+  }, [authStatus]);
 
   const ensureAuthReady = useCallback(async () => {
     const readyUser = await waitForFirebaseAuthReady();
@@ -198,8 +245,12 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
           setAuthError(msg);
           return null;
         }
-        setAdminDashboardLoggedOutFlag(false);
-        setDashboardLoggedOut(false);
+        // Preserve any existing valid Cloudflare admin cookie; only clear the
+        // dashboard logged-out flag when the cookie session is already active.
+        if (hasSecretAdmin) {
+          setAdminDashboardLoggedOutFlag(false);
+          setDashboardLoggedOut(false);
+        }
         return res.user;
       } catch (err) {
         const msg =
@@ -210,36 +261,41 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
         if (mountedRef.current) setSigningIn(false);
       }
     },
-    [evaluateUserAuthorization],
+    [evaluateUserAuthorization, hasSecretAdmin],
   );
 
-  const loginWithEmailPassword = useCallback(
-    async (email: string, password: string): Promise<User | null> => {
+  const loginWithCredentials = useCallback(
+    async (
+      username: string,
+      password: string,
+      options?: { setupMode?: boolean },
+    ): Promise<SecretAuthUser> => {
       setCredentialSigningIn(true);
       setAuthError('');
       try {
-        const { user } = await firebaseEmailPasswordSignIn(email, password);
-        const allowed = await evaluateUserAuthorization(user);
-        if (!allowed) {
-          const msg = user.emailVerified
-            ? 'This account is signed in, but is not authorized as an Admin. Add this user UID to the Firestore admins collection (or use an allowlisted verified admin email).'
-            : 'This account email is not verified and has no admins/{uid} record in Firestore. Verify the email in Firebase Authentication or provision an admins/{uid} document in Firestore Console.';
-          setAuthError(msg);
-          return null;
-        }
+        const nextUser = options?.setupMode
+          ? await setupPreviewAdminCredentials(username, password)
+          : await loginWithSecretCredentials(username, password);
+        // Never touch Firebase Google Auth here — both sessions remain independent.
+        setSecretUser(nextUser);
         setAdminDashboardLoggedOutFlag(false);
         setDashboardLoggedOut(false);
-        return user;
+        void fetchAdminAuthStatus()
+          .then((status) => {
+            if (mountedRef.current) setAuthStatus(status);
+          })
+          .catch(() => undefined);
+        return nextUser;
       } catch (err) {
         const msg =
-          err instanceof Error ? err.message : 'Incorrect email address or password.';
+          err instanceof Error ? err.message : 'Incorrect username or password.';
         setAuthError(msg);
         throw err instanceof Error ? err : new Error(msg);
       } finally {
         if (mountedRef.current) setCredentialSigningIn(false);
       }
     },
-    [evaluateUserAuthorization],
+    [],
   );
 
   const connectDrivePicker = useCallback(async () => {
@@ -254,12 +310,10 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       await workspaceLogOut();
       setCurrentUser(null);
       setIsAuthorizedAdmin(false);
-      setAdminDashboardLoggedOutFlag(true);
-      setDashboardLoggedOut(true);
-      void logoutSecretSession();
+      // Do NOT discard the Cloudflare admin cookie when explicitly disconnecting Google.
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Unable to sign out right now.';
+        err instanceof Error ? err.message : 'Unable to disconnect Google account.';
       setAuthError(msg);
       throw err instanceof Error ? err : new Error(msg);
     } finally {
@@ -270,15 +324,20 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async (options?: { signOutFirebase?: boolean }) => {
     setAdminDashboardLoggedOutFlag(true);
     setDashboardLoggedOut(true);
+    setSecretUser(null);
     setAuthError('');
-    const shouldSignOut = options?.signOutFirebase !== false;
-    if (shouldSignOut) {
+    await logoutSecretSession();
+    // Preserve the persistent Firebase Google session by default on admin logout.
+    if (options?.signOutFirebase) {
       await workspaceLogOut().catch(() => undefined);
       setCurrentUser(null);
       setIsAuthorizedAdmin(false);
     }
-    // Best-effort clear of any legacy HMAC session cookie without relying on it.
-    void logoutSecretSession();
+    void fetchAdminAuthStatus()
+      .then((status) => {
+        if (mountedRef.current) setAuthStatus(status);
+      })
+      .catch(() => undefined);
   }, []);
 
   const clearAuthError = useCallback(() => setAuthError(''), []);
@@ -287,20 +346,23 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     () => ({
       user: currentUser,
       firebaseUser,
+      secretUser,
       authReady,
+      authStep,
       isAuthenticated: isAdminAuthenticated,
       isAuthorizedAdmin,
-      hasGoogleAdmin: isAuthorizedAdmin,
-      authProvider,
+      hasGoogleAdmin,
+      hasSecretAdmin,
       isUnauthorizedGoogleBlocked,
       adminUid,
       activeSession,
+      authStatus,
       authError,
       signingIn,
       credentialSigningIn,
       dashboardLoggedOut,
       connectGoogle,
-      loginWithEmailPassword,
+      loginWithCredentials,
       connectDrivePicker,
       getDriveAccessToken: getWorkspaceAccessToken,
       clearDriveAccessToken: clearWorkspaceAccessToken,
@@ -309,28 +371,34 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       ensureAuthReady,
       clearAuthError,
       setAuthError,
+      refreshAuthStatus,
     }),
     [
       currentUser,
       firebaseUser,
+      secretUser,
       authReady,
+      authStep,
       isAdminAuthenticated,
       isAuthorizedAdmin,
-      authProvider,
+      hasGoogleAdmin,
+      hasSecretAdmin,
       isUnauthorizedGoogleBlocked,
       adminUid,
       activeSession,
+      authStatus,
       authError,
       signingIn,
       credentialSigningIn,
       dashboardLoggedOut,
       connectGoogle,
-      loginWithEmailPassword,
+      loginWithCredentials,
       connectDrivePicker,
       disconnectGoogle,
       logout,
       ensureAuthReady,
       clearAuthError,
+      refreshAuthStatus,
     ],
   );
 

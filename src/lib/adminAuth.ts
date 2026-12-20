@@ -20,9 +20,15 @@ export interface UnifiedAdminSession {
   email: string;
   username?: string;
   photoURL: string | null;
-  provider: 'google' | 'password';
+  provider: 'google' | 'secret-env';
   firebaseUser: User | null;
 }
+
+export type AdminAuthStep =
+  | 'connect-google'
+  | 'unauthorized-google'
+  | 'admin-password'
+  | 'authenticated';
 
 export const ADMIN_DASHBOARD_LOGGED_OUT_KEY = 'tk_admin_dashboard_logged_out';
 
@@ -76,24 +82,40 @@ export function setAdminDashboardLoggedOutFlag(
 export function resolveAdminSessionState(input: {
   hasAuthorizedGoogleAdmin: boolean;
   hasFirebaseUser: boolean;
+  hasSecretAdmin: boolean;
   dashboardLoggedOut: boolean;
 }): {
   isAdminAuthenticated: boolean;
   isUnauthorizedGoogleBlocked: boolean;
+  authStep: AdminAuthStep;
 } {
-  if (input.hasAuthorizedGoogleAdmin && !input.dashboardLoggedOut) {
+  if (input.hasAuthorizedGoogleAdmin && input.hasSecretAdmin && !input.dashboardLoggedOut) {
     return {
       isAdminAuthenticated: true,
       isUnauthorizedGoogleBlocked: false,
+      authStep: 'authenticated',
+    };
+  }
+  if (input.hasAuthorizedGoogleAdmin) {
+    return {
+      isAdminAuthenticated: false,
+      isUnauthorizedGoogleBlocked: false,
+      authStep: 'admin-password',
     };
   }
   const isUnauthorizedGoogleBlocked =
-    input.hasFirebaseUser &&
-    !input.hasAuthorizedGoogleAdmin &&
-    !input.dashboardLoggedOut;
+    input.hasFirebaseUser && !input.hasAuthorizedGoogleAdmin;
+  if (isUnauthorizedGoogleBlocked) {
+    return {
+      isAdminAuthenticated: false,
+      isUnauthorizedGoogleBlocked: true,
+      authStep: 'unauthorized-google',
+    };
+  }
   return {
     isAdminAuthenticated: false,
-    isUnauthorizedGoogleBlocked,
+    isUnauthorizedGoogleBlocked: false,
+    authStep: 'connect-google',
   };
 }
 

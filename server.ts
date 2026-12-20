@@ -273,9 +273,59 @@ app.post('/api/auth/setup', (req, res) => {
   });
 });
 
+const loginFailureMap = new Map<string, number[]>();
+const LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60_000;
+const LOGIN_RATE_LIMIT_MAX_FAILURES = 8;
+
+function getLoginClientIp(req: express.Request): string {
+  return (
+    String(req.headers['x-forwarded-for'] || req.ip || 'unknown')
+      .split(',')[0]
+      .trim() || 'unknown'
+  );
+}
+
+function getLoginRetryAfterSec(ip: string): number {
+  const now = Date.now();
+  const recent = (loginFailureMap.get(ip) || []).filter(
+    (ts) => now - ts < LOGIN_RATE_LIMIT_WINDOW_MS,
+  );
+  if (recent.length > 0) loginFailureMap.set(ip, recent);
+  else loginFailureMap.delete(ip);
+  if (recent.length < LOGIN_RATE_LIMIT_MAX_FAILURES) return 0;
+  const oldest = Math.min(...recent);
+  return Math.max(1, Math.ceil((oldest + LOGIN_RATE_LIMIT_WINDOW_MS - now) / 1000));
+}
+
+function recordLoginFailure(ip: string): void {
+  const now = Date.now();
+  const recent = (loginFailureMap.get(ip) || []).filter(
+    (ts) => now - ts < LOGIN_RATE_LIMIT_WINDOW_MS,
+  );
+  recent.push(now);
+  loginFailureMap.set(ip, recent);
+  if (loginFailureMap.size > 2000) {
+    for (const [key, timestamps] of loginFailureMap.entries()) {
+      if (timestamps.every((ts) => now - ts >= LOGIN_RATE_LIMIT_WINDOW_MS)) {
+        loginFailureMap.delete(key);
+      }
+    }
+  }
+}
+
 app.post('/api/auth/login', (req, res) => {
   if (!isTrustedRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+
+  const clientIp = getLoginClientIp(req);
+  const retryAfterSec = getLoginRetryAfterSec(clientIp);
+  if (retryAfterSec > 0) {
+    res.setHeader('Retry-After', String(retryAfterSec));
+    res.status(429).json({
+      error: 'Too many failed login attempts. Please wait a few minutes and try again.',
+    });
     return;
   }
 
@@ -297,9 +347,11 @@ app.post('/api/auth/login', (req, res) => {
     const passOk = constantTimeStringEqual(password, envCreds.password);
 
     if (!userOk || !passOk) {
+      recordLoginFailure(clientIp);
       res.status(401).json({ error: 'Invalid username or password.' });
       return;
     }
+    loginFailureMap.delete(clientIp);
 
     const token = signSessionPayload({
       username: envCreds.username,
@@ -329,9 +381,11 @@ app.post('/api/auth/login', (req, res) => {
     const derived = crypto.scryptSync(password, claimedPreviewCredential.salt, 64);
     const passOk = crypto.timingSafeEqual(derived, claimedPreviewCredential.passwordHash);
     if (!userOk || !passOk) {
+      recordLoginFailure(clientIp);
       res.status(401).json({ error: 'Invalid username or password.' });
       return;
     }
+    loginFailureMap.delete(clientIp);
 
     const token = signSessionPayload({
       username: claimedPreviewCredential.usernameDisplay,

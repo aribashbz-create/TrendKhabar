@@ -6,7 +6,6 @@ import {
   GoogleAuthProvider,
   onAuthStateChanged,
   setPersistence,
-  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -154,7 +153,7 @@ export function describeAdminAuthRequirement(user: User | null): {
       code: 'auth-required',
       signedInEmail: null,
       message:
-        'Your admin session is not signed in. Sign in with your authorized admin Email/Password or Google account to save changes to Cloud Firestore.',
+        'Your Google backend session is not connected. Connect an authorized admin Google account to save changes to Cloud Firestore.',
     };
   }
   const email = (user.email || '').trim();
@@ -163,14 +162,14 @@ export function describeAdminAuthRequirement(user: User | null): {
     return {
       code: 'email-unverified',
       signedInEmail: email || null,
-      message: 'This account does not have a verified email address and no admins/{uid} record. Use a verified authorized admin account or provision admins/{uid} in Firestore Console.',
+      message: 'This Google account does not have a verified email address. Use a verified authorized admin Google account.',
     };
   }
   if (!(AUTHORIZED_ADMIN_EMAILS as readonly string[]).includes(normalized)) {
     return {
       code: 'unauthorized-account',
       signedInEmail: email || null,
-      message: 'This account is not authorized to access the Admin Panel.',
+      message: 'This Google account is not authorized to access the Admin Panel.',
     };
   }
   return null;
@@ -385,18 +384,6 @@ export function isCachedAuthorizedAdminUid(uid?: string | null): boolean {
   return adminUidCheckCache.get(uid) === true;
 }
 
-export function getFirebaseAuthProviderKind(user: User | null): 'google' | 'password' | null {
-  if (!user) return null;
-  const providers = (user.providerData || []).map((p) => p.providerId);
-  if (providers.includes('google.com') && !providers.includes('password')) {
-    return 'google';
-  }
-  if (providers.includes('password')) {
-    return 'password';
-  }
-  return providers.includes('google.com') ? 'google' : 'password';
-}
-
 /**
  * Checks Firestore's exact `isAdmin()` contract without weakening rules:
  * 1. Verified email in AUTHORIZED_ADMIN_EMAILS (zero Firestore reads), OR
@@ -430,57 +417,6 @@ export async function checkIsAuthorizedFirebaseAdmin(user: User | null): Promise
 
   adminUidInFlight.set(user.uid, checkPromise);
   return checkPromise;
-}
-
-export function formatEmailPasswordAuthError(error: unknown): string {
-  const code =
-    error && typeof error === 'object' && 'code' in error
-      ? String((error as { code?: unknown }).code || '')
-      : '';
-
-  switch (code) {
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return 'Incorrect email address or password.';
-    case 'auth/invalid-email':
-      return 'Please enter a valid admin email address.';
-    case 'auth/user-disabled':
-      return 'This admin account has been disabled in Firebase Authentication.';
-    case 'auth/too-many-requests':
-      return 'Too many failed sign-in attempts. Wait a few minutes and try again.';
-    case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not enabled yet in Firebase Console (Authentication → Sign-in method → Email/Password).';
-    case 'auth/network-request-failed':
-      return 'Network error while signing in. Check your internet connection and try again.';
-    default: {
-      if (error instanceof Error && error.message) {
-        return error.message.replace(/^Firebase:\s*/i, '');
-      }
-      return 'Sign-in failed. Please verify your email and password and try again.';
-    }
-  }
-}
-
-export async function firebaseEmailPasswordSignIn(
-  email: string,
-  password: string,
-): Promise<{ user: User }> {
-  await persistenceReady;
-  const cleanEmail = email.trim();
-  if (!cleanEmail || !password) {
-    throw new Error('Please enter both email address and password.');
-  }
-  try {
-    isSigningIn = true;
-    const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
-    clearAdminAuthCache();
-    return { user: credential.user };
-  } catch (err) {
-    throw new Error(formatEmailPasswordAuthError(err));
-  } finally {
-    isSigningIn = false;
-  }
 }
 
 export function resolveGoogleRedirectSignIn(): Promise<{

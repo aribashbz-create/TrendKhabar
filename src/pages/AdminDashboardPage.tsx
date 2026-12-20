@@ -124,26 +124,30 @@ function AdminDashboardContent({
   const {
     user: rawFirebaseUser,
     firebaseUser,
+    secretUser,
     authReady,
+    authStep,
     isAuthenticated: isAdminAuthenticated,
     hasGoogleAdmin,
-    authProvider,
+    hasSecretAdmin,
     isUnauthorizedGoogleBlocked,
     activeSession,
+    authStatus,
     authError,
     signingIn,
     credentialSigningIn,
     connectGoogle,
     disconnectGoogle,
-    loginWithEmailPassword,
+    loginWithCredentials,
     logout: authLogout,
     ensureAuthReady,
     setAuthError,
   } = useAdminAuth();
 
-  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [setupMode, setSetupMode] = useState(false);
 
   const [profile, setProfile] = useState<Profile | null>(null);
 
@@ -321,14 +325,15 @@ function AdminDashboardContent({
 
   const handleCredentialSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanEmail = email.trim();
-    if (!cleanEmail || !password) {
-      setAuthError('Please enter both email address and password.');
+    const cleanUser = username.trim();
+    if (!cleanUser || !password) {
+      setAuthError('Please enter both username and password.');
       return;
     }
     try {
-      const signedIn = await loginWithEmailPassword(cleanEmail, password);
-      if (signedIn) setPassword('');
+      await loginWithCredentials(cleanUser, password, { setupMode });
+      setPassword('');
+      setSetupMode(false);
     } catch {
       // authError is already populated by AdminAuthContext
     }
@@ -496,12 +501,12 @@ function AdminDashboardContent({
     );
   }
 
-  if (!isAdminAuthenticated && !isUnauthorizedGoogleBlocked) {
+  if (authStep === 'connect-google') {
     return (
       <div className="apple-admin-theme min-h-screen flex flex-col items-center justify-center px-4 py-10">
         <SeoHead
-          title="Admin Sign In — Trend Khabar"
-          description="Sign in to manage articles, categories, and settings for Trend Khabar."
+          title="Connect Google — Trend Khabar Admin"
+          description="Connect your authorized Google publisher account to access the Trend Khabar Admin Panel."
           canonicalPath="/admin"
         />
         <div className="w-full max-w-[440px] bg-white border border-[#E5E5EA] rounded-2xl p-8 sm:p-10 shadow-[0_2px_12px_rgba(0,0,0,0.04)] space-y-6">
@@ -509,12 +514,91 @@ function AdminDashboardContent({
             <Link to="/" className="inline-block mb-2" aria-label="Trend Khabar Home">
               <BrandLogo variant="admin-auth" />
             </Link>
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#0071E3]">
+              Step 1 of 2
+            </p>
+            <h1 className="text-2xl font-semibold text-[#1D1D1F]">
+              Connect Google Account
+            </h1>
+            <p className="text-sm text-[#6E6E73] leading-relaxed">
+              Sign in with your authorized Google account to connect Cloud Firestore and media publishing.
+            </p>
+          </div>
+
+          {hasSecretAdmin && (
+            <div className="bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-4 py-3 text-sm text-[#15803D] flex items-start gap-2.5">
+              <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
+              <span>
+                Your admin password session is still active. Connect your authorized Google account to resume.
+              </span>
+            </div>
+          )}
+
+          {authError && (
+            <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm text-[#DC2626] flex items-start gap-2.5">
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+              <span>{authError}</span>
+            </div>
+          )}
+
+          <div className="flex flex-col items-center gap-3">
+            <GoogleSignInButton
+              label={signingIn ? 'Connecting...' : 'Continue with Google'}
+              disabled={signingIn}
+              onClick={() => void handleGoogleSignIn()}
+            />
+            <p className="text-xs text-[#6E6E73] text-center leading-relaxed">
+              Standard sign-in only — no Google Drive or Gmail permissions are requested.
+            </p>
+          </div>
+
+          <div className="pt-4 text-center border-t border-[#E5E5EA]">
+            <Link to="/" className="text-sm font-medium text-[#0071E3] hover:underline">
+              Back to Website
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (authStep === 'admin-password') {
+    return (
+      <div className="apple-admin-theme min-h-screen flex flex-col items-center justify-center px-4 py-10">
+        <SeoHead
+          title="Admin Sign In — Trend Khabar"
+          description="Enter your admin username and password to open the Trend Khabar Admin Panel."
+          canonicalPath="/admin"
+        />
+        <div className="w-full max-w-[440px] bg-white border border-[#E5E5EA] rounded-2xl p-8 sm:p-10 shadow-[0_2px_12px_rgba(0,0,0,0.04)] space-y-6">
+          <div className="text-center space-y-2 pb-5 border-b border-[#E5E5EA]">
+            <Link to="/" className="inline-block mb-2" aria-label="Trend Khabar Home">
+              <BrandLogo variant="admin-auth" />
+            </Link>
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#0071E3]">
+              Step 2 of 2
+            </p>
             <h1 className="text-2xl font-semibold text-[#1D1D1F]">
               Admin Sign In
             </h1>
             <p className="text-sm text-[#6E6E73] leading-relaxed">
-              Sign in with your authorized admin email and password or continue with Google.
+              Enter your admin username and password to unlock the dashboard.
             </p>
+          </div>
+
+          <div className="bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-4 py-3 text-sm text-[#15803D] flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2 font-medium">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>Authorized Google account connected</span>
+            </span>
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={() => void handleDisconnectGoogle()}
+              className="text-xs text-[#15803D] hover:text-[#DC2626] underline cursor-pointer shrink-0"
+            >
+              Switch
+            </button>
           </div>
 
           {authError && (
@@ -524,29 +608,45 @@ function AdminDashboardContent({
             </div>
           )}
 
+          {!authStatus.envConfigured && !authStatus.needsSetup && !setupMode && (
+            <div className="bg-[#FFF7ED] border border-[#FED7AA] rounded-xl px-4 py-3 text-sm text-[#9A3412]">
+              <p className="font-semibold mb-1">Production login is not configured.</p>
+              <p>
+                Add <code>ADMIN_USERNAME</code>, <code>ADMIN_PASSWORD</code>, and{' '}
+                <code>SESSION_SECRET</code> under Cloudflare Pages → Trend Khabar → Settings →
+                Variables and Secrets → Production. Save the variables and create a new Production deployment.
+              </p>
+            </div>
+          )}
+
           <form onSubmit={handleCredentialSubmit} className="space-y-4">
+            {setupMode && (
+              <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl px-4 py-3 text-sm text-[#6E6E73]">
+                Set up preview admin login (at least 2-character username and 6-character password).
+              </div>
+            )}
             <div>
               <label
-                htmlFor="admin-email"
+                htmlFor="admin-username"
                 className="block text-sm font-medium text-[#1D1D1F] mb-1.5"
               >
-                Admin Email
+                Username
               </label>
               <input
-                id="admin-email"
-                name="email"
-                type="email"
-                autoComplete="email"
+                id="admin-username"
+                name="username"
+                type="text"
+                autoComplete="username"
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
                 required
-                value={email}
+                value={username}
                 onChange={(e) => {
-                  setEmail(e.target.value);
+                  setUsername(e.target.value);
                   if (authError) setAuthError('');
                 }}
-                placeholder="admin@trendkhabar.com"
+                placeholder="Enter username"
                 className="w-full min-h-[44px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
               />
             </div>
@@ -563,7 +663,7 @@ function AdminDashboardContent({
                   id="admin-password"
                   name="password"
                   type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
+                  autoComplete={setupMode ? 'new-password' : 'current-password'}
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
@@ -597,47 +697,28 @@ function AdminDashboardContent({
               disabled={credentialSigningIn || signingIn}
               className="w-full min-h-[44px] rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
             >
-              {credentialSigningIn ? 'Signing in...' : 'Sign In with Email'}
+              {credentialSigningIn
+                ? 'Signing in...'
+                : setupMode
+                  ? 'Save & Sign In'
+                  : 'Sign In'}
             </button>
-          </form>
 
-          <div className="flex items-center gap-3">
-            <div className="flex-1 border-t border-[#E5E5EA]" />
-            <span className="text-sm text-[#6E6E73]">or</span>
-            <div className="flex-1 border-t border-[#E5E5EA]" />
-          </div>
-
-          <div className="flex flex-col items-center gap-2.5">
-            <GoogleSignInButton
-              label={
-                signingIn
-                  ? 'Signing in...'
-                  : hasGoogleAdmin
-                    ? 'Re-enter Admin Panel'
-                    : 'Continue with Google'
-              }
-              disabled={signingIn || credentialSigningIn}
-              onClick={() => void handleGoogleSignIn()}
-            />
-            {hasGoogleAdmin && (
-              <div className="text-center space-y-1">
-                <p className="text-xs font-medium text-[#15803D] inline-flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Authorized admin session active</span>
-                </p>
-                <div>
-                  <button
-                    type="button"
-                    disabled={signingIn}
-                    onClick={() => void handleDisconnectGoogle()}
-                    className="text-xs text-[#6E6E73] hover:text-[#DC2626] underline cursor-pointer"
-                  >
-                    Sign out or switch account
-                  </button>
-                </div>
+            {!authStatus.envConfigured && authStatus.needsSetup && (
+              <div className="text-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSetupMode((prev) => !prev);
+                    setAuthError('');
+                  }}
+                  className="text-sm font-medium text-[#0071E3] hover:underline cursor-pointer"
+                >
+                  {setupMode ? 'Back to sign in' : 'Set up preview login'}
+                </button>
               </div>
             )}
-          </div>
+          </form>
 
           <div className="pt-4 text-center border-t border-[#E5E5EA]">
             <Link to="/" className="text-sm font-medium text-[#0071E3] hover:underline">
@@ -677,10 +758,11 @@ function AdminDashboardContent({
             </button>
             <button
               type="button"
-              onClick={() => void handleLogout({ signOutFirebase: true })}
-              className="min-h-[44px] px-5 rounded-xl text-[15px] font-medium border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer"
+              disabled={signingIn}
+              onClick={() => void handleDisconnectGoogle()}
+              className="min-h-[44px] px-5 rounded-xl text-[15px] font-medium border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-50"
             >
-              Sign Out
+              Disconnect Google
             </button>
             <Link
               to="/"
@@ -874,14 +956,10 @@ function AdminDashboardContent({
             {hasGoogleAdmin ? (
               <span
                 className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl text-sm font-medium bg-[#ECFDF5] border border-[#A7F3D0] text-[#15803D]"
-                title={
-                  authProvider === 'password'
-                    ? 'Authorized Email & Password Firebase session active'
-                    : 'Authorized Google Firebase session active'
-                }
+                title="Authorized Google backend session connected"
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{authProvider === 'password' ? 'Admin Active' : 'Google Active'}</span>
+                <span>Google Active</span>
               </span>
             ) : (
               <button
@@ -1749,15 +1827,15 @@ function AdminDashboardContent({
                         {resolvedProfile.fullName}
                       </h3>
                       <p className="text-sm text-[#6E6E73]">
-                        Signed in via{' '}
-                        {authProvider === 'password'
-                          ? 'Firebase Email & Password'
-                          : 'Google account'}
+                        Admin session:{' '}
+                        <span className="font-medium text-[#1D1D1F]">
+                          {secretUser?.username ? `@${secretUser.username}` : 'Verified'}
+                        </span>
                       </p>
                       {hasGoogleAdmin && (
                         <p className="text-xs font-medium text-[#15803D] mt-1 inline-flex items-center gap-1.5">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Authorized Firebase admin session active</span>
+                          <span>Firebase Google backend connected</span>
                         </p>
                       )}
                     </div>
@@ -1766,7 +1844,15 @@ function AdminDashboardContent({
                   <div className="flex flex-wrap items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => void handleLogout({ signOutFirebase: true })}
+                      disabled={signingIn}
+                      onClick={() => void handleDisconnectGoogle()}
+                      className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-50"
+                    >
+                      Disconnect Google
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleLogout({ signOutFirebase: false })}
                       className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-xl text-[15px] font-medium border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer"
                     >
                       <LogOut className="w-4 h-4" />

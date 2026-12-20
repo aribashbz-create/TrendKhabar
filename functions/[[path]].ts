@@ -171,6 +171,38 @@ async function requireAdmin(request: Request, env: Record<string, string | undef
   return Boolean(await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined));
 }
 
+const loginFailureMap = new Map<string, number[]>();
+const LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60_000;
+const LOGIN_RATE_LIMIT_MAX_FAILURES = 8;
+
+function getLoginRetryAfterSec(ip: string): number {
+  const now = Date.now();
+  const recent = (loginFailureMap.get(ip) || []).filter(
+    (ts) => now - ts < LOGIN_RATE_LIMIT_WINDOW_MS,
+  );
+  if (recent.length > 0) loginFailureMap.set(ip, recent);
+  else loginFailureMap.delete(ip);
+  if (recent.length < LOGIN_RATE_LIMIT_MAX_FAILURES) return 0;
+  const oldest = Math.min(...recent);
+  return Math.max(1, Math.ceil((oldest + LOGIN_RATE_LIMIT_WINDOW_MS - now) / 1000));
+}
+
+function recordLoginFailure(ip: string): void {
+  const now = Date.now();
+  const recent = (loginFailureMap.get(ip) || []).filter(
+    (ts) => now - ts < LOGIN_RATE_LIMIT_WINDOW_MS,
+  );
+  recent.push(now);
+  loginFailureMap.set(ip, recent);
+  if (loginFailureMap.size > 2000) {
+    for (const [key, timestamps] of loginFailureMap.entries()) {
+      if (timestamps.every((ts) => now - ts >= LOGIN_RATE_LIMIT_WINDOW_MS)) {
+        loginFailureMap.delete(key);
+      }
+    }
+  }
+}
+
 async function handleApi(context: PagesContext): Promise<Response> {
   const { request, env } = context;
   const url = new URL(request.url);
@@ -196,6 +228,19 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
   if (pathname === '/api/auth/login' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const clientIp = (
+      request.headers.get('CF-Connecting-IP') ||
+      (request.headers.get('X-Forwarded-For') || '').split(',')[0] ||
+      'unknown'
+    ).trim() || 'unknown';
+    const retryAfterSec = getLoginRetryAfterSec(clientIp);
+    if (retryAfterSec > 0) {
+      return json(
+        { error: 'Too many failed login attempts. Please wait a few minutes and try again.' },
+        429,
+        { 'Retry-After': String(retryAfterSec) },
+      );
+    }
     const configured = getConfiguredEnv(env);
     if (!configured) {
       return json({ error: 'Admin login is not configured. Set ADMIN_USERNAME, ADMIN_PASSWORD, and SESSION_SECRET in Cloudflare Pages settings.' }, 503);
@@ -211,8 +256,10 @@ async function handleApi(context: PagesContext): Promise<Response> {
       constantTimeEqual(password, configured.adminPassword),
     ]);
     if (!userOk || !passOk) {
+      recordLoginFailure(clientIp);
       return json({ error: 'Invalid username or password.' }, 401);
     }
+    loginFailureMap.delete(clientIp);
     const token = await signSession({ username: configured.adminUsername, exp: Date.now() + SESSION_TTL_SECONDS * 1000 }, configured.sessionSecret);
     return json({ authenticated: true, user: {
       uid: 'secret-admin', username: configured.adminUsername, displayName: configured.adminUsername,
