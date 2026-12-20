@@ -1657,7 +1657,7 @@ export async function readSeoReportDocFromFirestore(
 
 export async function appendSitemapSubmissionLog(
   entry: SitemapSubmissionLogEntry,
-  options?: { adminBearerHeader?: string; env?: RuntimeEnvMap },
+  options?: FirestoreAuthOptions,
 ): Promise<SitemapSubmissionLogEntry[]> {
   recordInMemorySubmissionLog(entry);
   const existing = await readSeoReportDocFromFirestore('submission-log', options);
