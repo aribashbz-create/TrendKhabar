@@ -1634,9 +1634,9 @@ export async function writeSeoReportDocToFirestore(
 
 export async function readSeoReportDocFromFirestore(
   reportId: 'summary' | 'traffic' | 'search' | 'indexing' | 'sitemaps' | 'submission-log',
-  options?: { adminBearerHeader?: string; env?: RuntimeEnvMap },
+  options?: FirestoreAuthOptions,
 ): Promise<Record<string, unknown> | null> {
-  const bearer = await resolveFirestoreWriteAuth(options?.adminBearerHeader, options?.env);
+  const bearer = await resolveFirestoreWriteAuth(options?.adminBearerHeader, options?.adminBearerIsVerified, options?.env);
   if (!bearer) return null;
   const { docUrl } = getFirestoreDocEndpoint(reportId);
   try {
