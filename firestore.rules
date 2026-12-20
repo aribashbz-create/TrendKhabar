@@ -20,11 +20,25 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isNonAnonymousSignedIn() {
+      return isSignedIn()
+        && !(
+          'firebase' in request.auth.token
+          && 'sign_in_provider' in request.auth.token.firebase
+          && request.auth.token.firebase.sign_in_provider == 'anonymous'
+        );
+    }
+
     function isAdmin() {
-      return isVerifiedUser()
+      return (
+        isVerifiedUser()
         && 'email' in request.auth.token
         && request.auth.token.email is string
-        && request.auth.token.email.lower() == 'admin@trendkhabar.com';
+        && request.auth.token.email.lower() == 'admin@trendkhabar.com'
+      ) || (
+        isNonAnonymousSignedIn()
+        && request.auth.uid == '2Fpplj9OOMf9cpp3gg37DxU5xpF2'
+      );
     }
 
     function isValidId(id) {
@@ -541,7 +555,7 @@ service cloud.firestore {
       allow get: if isValidId(inquiryId) && (isAdmin() || (isSignedIn() && resource != null && existing().ownerId == request.auth.uid));
       allow list: if isAdmin();
 
-      allow create: if isVerifiedUser()
+      allow create: if (isVerifiedUser() || isAdmin())
         && isValidId(inquiryId)
         && isValidContactInquiry(incoming())
         && incoming().createdAt == request.time;

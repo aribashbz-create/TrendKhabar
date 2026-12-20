@@ -20,18 +20,24 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isNonAnonymousSignedIn() {
+      return isSignedIn()
+        && !(
+          'firebase' in request.auth.token
+          && 'sign_in_provider' in request.auth.token.firebase
+          && request.auth.token.firebase.sign_in_provider == 'anonymous'
+        );
+    }
+
     function isAdmin() {
       return (
         isVerifiedUser()
         && 'email' in request.auth.token
         && request.auth.token.email is string
-        && (
-          request.auth.token.email.lower() == 'aribashbz@gmail.com'
-          || request.auth.token.email.lower() == 'admin@trendkhabar.com'
-        )
+        && request.auth.token.email.lower() == 'admin@trendkhabar.com'
       ) || (
-        isSignedIn()
-        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        isNonAnonymousSignedIn()
+        && request.auth.uid == '2Fpplj9OOMf9cpp3gg37DxU5xpF2'
       );
     }
 
@@ -189,6 +195,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: UploadedImage
+    function isValidUploadedImage(data, imageId) {
+      return isValidSlug(imageId, 128)
+        && data.keys().hasAll([
+          'filename', 'mimeType', 'sizeBytes', 'dataBase64',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'filename', 'mimeType', 'sizeBytes', 'dataBase64',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 240
+        && data.mimeType is string && data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+        && data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 675000
+        && data.dataBase64 is string && data.dataBase64.size() >= 16 && data.dataBase64.size() <= 910000
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Validation Blueprint: ContactInquiry
     function isValidContactInquiry(data) {
       return data.keys().hasAll(['ownerId', 'senderName', 'senderEmail', 'subject', 'message', 'sentViaGmail', 'createdAt'])
@@ -249,8 +275,72 @@ service cloud.firestore {
         && isValidId(data.ownerId)
         && data.ownerId == subscriberId
         && data.ownerId == request.auth.uid
-      && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
-      && data.createdAt is timestamp;
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmailHashId(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
+    // Validation Blueprint: NewsletterSignup
+    function isValidNewsletterSignup(data, signupId) {
+      return isValidEmailHashId(signupId)
+        && data.keys().hasAll(['emailHash', 'email', 'source', 'createdAt'])
+        && data.keys().hasOnly(['emailHash', 'email', 'source', 'createdAt'])
+        && data.emailHash is string && data.emailHash == signupId
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 254
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.source is string && data.source in ['homepage', 'footer', 'article']
+        && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: SponsorBanner
+    function isValidSponsorBanner(data) {
+      return data.keys().hasAll([
+          'title', 'placement', 'imageUrl', 'altText', 'targetUrl',
+          'badgeText', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'placement', 'imageUrl', 'altText', 'targetUrl',
+          'badgeText', 'isActive', 'advertiserName', 'durationDays',
+          'startAtMs', 'endAtMs', 'priority', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.placement is string && data.placement in ['top-banner', 'leaderboard', 'sidebar-rect', 'sidebar-tall', 'in-article']
+        && data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 1000
+        && data.altText is string && data.altText.size() <= 240
+        && data.targetUrl is string && data.targetUrl.size() >= 8 && data.targetUrl.size() <= 1000
+        && data.targetUrl.matches('^https://.+')
+        && data.badgeText is string && data.badgeText.size() >= 1 && data.badgeText.size() <= 32
+        && data.isActive is bool
+        && (!('advertiserName' in data) || (data.advertiserName is string && data.advertiserName.size() <= 120))
+        && (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 3650))
+        && (!('startAtMs' in data) || (data.startAtMs is int && data.startAtMs >= 0))
+        && (!('endAtMs' in data) || (data.endAtMs is int && data.endAtMs >= 0))
+        && (!('priority' in data) || (data.priority is int && data.priority >= 1 && data.priority <= 100))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ArticleComment
+    function isValidArticleComment(data) {
+      return data.keys().hasAll([
+          'postSlug', 'postTitle', 'authorName', 'body', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'postSlug', 'postTitle', 'authorName', 'body', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidSlug(data.postSlug, 128)
+        && data.postTitle is string && data.postTitle.size() >= 1 && data.postTitle.size() <= 240
+        && data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80
+        && data.body is string && data.body.size() >= 3 && data.body.size() <= 2000
+        && data.status is string && data.status in ['pending', 'approved', 'rejected']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // Validation Blueprint: ActiveSession
@@ -416,7 +506,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Admin Media Library (Google Drive Picker + URL Assets)
+    // Admin Media Library (Direct Uploads + URL Assets)
     match /media/{mediaId} {
       allow get: if isAdmin() && isValidId(mediaId);
       allow list: if isAdmin();
@@ -438,12 +528,34 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(mediaId);
     }
 
-    // Reader Contact Inquiries (Delivered via Gmail API)
+    // Admin-Uploaded Compressed Blog Images (served publicly via /api/media/:id)
+    match /uploaded_images/{imageId} {
+      allow get: if isValidSlug(imageId, 128);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidSlug(imageId, 128)
+        && isValidUploadedImage(incoming(), imageId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidSlug(imageId, 128)
+        && isValidUploadedImage(incoming(), imageId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidSlug(imageId, 128);
+    }
+
+    // Reader Contact Inquiries (Stored directly in Firestore; automated email notifications optional)
     match /contactInquiries/{inquiryId} {
       allow get: if isValidId(inquiryId) && (isAdmin() || (isSignedIn() && resource != null && existing().ownerId == request.auth.uid));
       allow list: if isAdmin();
 
-      allow create: if isVerifiedUser()
+      allow create: if (isVerifiedUser() || isAdmin())
         && isValidId(inquiryId)
         && isValidContactInquiry(incoming())
         && incoming().createdAt == request.time;
@@ -465,6 +577,64 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isValidId(subscriberId) && (isAdmin() || (isVerifiedUser() && isOwner(subscriberId)));
+    }
+
+    // Email-Only Newsletter Signups (Create-only public write keyed by SHA-256 email hash, Admin read/delete only)
+    match /newsletterSignups/{signupId} {
+      allow get: if isAdmin() && isValidEmailHashId(signupId);
+      allow list: if isAdmin();
+
+      allow create: if isValidEmailHashId(signupId)
+        && isValidNewsletterSignup(incoming(), signupId)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidEmailHashId(signupId);
+    }
+
+    // Direct Sponsor Banners (Public read active banners only, Admin full CRUD)
+    match /sponsors/{sponsorId} {
+      allow get: if isValidId(sponsorId) && (isAdmin() || (resource != null && existing().isActive == true));
+      allow list: if existing().isActive == true;
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(sponsorId)
+        && isValidSponsorBanner(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(sponsorId)
+        && isValidSponsorBanner(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(sponsorId);
+    }
+
+    // Guest Article Comments (Public create held in pending, public read approved only, Admin moderates)
+    match /comments/{commentId} {
+      allow get: if isValidId(commentId) && (isAdmin() || (resource != null && existing().status == 'approved'));
+      allow list: if existing().status == 'approved';
+      allow list: if isAdmin();
+
+      allow create: if isValidId(commentId)
+        && isValidArticleComment(incoming())
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(commentId)
+        && isValidArticleComment(incoming())
+        && incoming().postSlug == existing().postSlug
+        && incoming().authorName == existing().authorName
+        && incoming().body == existing().body
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(commentId);
     }
 
     // Authorized Admin Profiles

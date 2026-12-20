@@ -4,10 +4,21 @@ service firebase.storage {
   match /b/{bucket}/o {
     function isAuthorizedAdmin() {
       return request.auth != null
-        && request.auth.token.email_verified == true
-        && 'email' in request.auth.token
-        && request.auth.token.email is string
-        && request.auth.token.email.lower() == 'admin@trendkhabar.com';
+        && (
+          (
+            request.auth.token.email_verified == true
+            && 'email' in request.auth.token
+            && request.auth.token.email is string
+            && request.auth.token.email.lower() == 'admin@trendkhabar.com'
+          ) || (
+            !(
+              'firebase' in request.auth.token
+              && 'sign_in_provider' in request.auth.token.firebase
+              && request.auth.token.firebase.sign_in_provider == 'anonymous'
+            )
+            && request.auth.uid == '2Fpplj9OOMf9cpp3gg37DxU5xpF2'
+          )
+        );
     }
 
     match /article-images/{adminUid}/{fileName} {
