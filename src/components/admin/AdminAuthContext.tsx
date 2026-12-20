@@ -250,7 +250,6 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       signInWithEmail,
       requestPasswordReset,
       resendVerificationEmail,
-      refreshVerificationStatus,
       logout,
       ensureAuthReady,
       clearAuthError,
