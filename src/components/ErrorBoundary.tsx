@@ -1,5 +1,10 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import {
+  isChunkLoadError,
+  reloadForFreshBuild,
+  tryReloadForChunkError,
+} from '../lib/chunkRecovery.ts';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -29,20 +34,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('ErrorBoundary caught error:', error, info);
-  }
-
-  private isStaleChunkError(message: string): boolean {
-    return (
-      message.includes('Failed to fetch dynamically imported module') ||
-      message.includes('Importing a module script failed') ||
-      message.includes('error loading dynamically imported module') ||
-      message.includes('ChunkLoadError')
-    );
+    if (isChunkLoadError(error)) {
+      tryReloadForChunkError();
+    }
   }
 
   private handleReset = () => {
-    if (this.isStaleChunkError(this.state.errorMessage)) {
-      window.location.reload();
+    if (isChunkLoadError(this.state.errorMessage)) {
+      reloadForFreshBuild();
       return;
     }
     this.setState({ hasError: false, errorMessage: '' });
@@ -50,7 +49,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   render() {
     if (this.state.hasError) {
-      const isStaleChunk = this.isStaleChunkError(this.state.errorMessage);
+      const isStaleChunk = isChunkLoadError(this.state.errorMessage);
       let friendlyMessage = isStaleChunk
         ? 'A newer version of Trend Khabar was just published. Reload the page to continue.'
         : this.state.errorMessage;

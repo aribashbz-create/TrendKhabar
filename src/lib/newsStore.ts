@@ -906,8 +906,10 @@ export async function saveContactInquiryRecord(
 // ADMIN FIRESTORE OPERATIONS
 // ============================================================================
 
-export function setSecretAdminSessionActive(_active: boolean) {
-  // Legacy no-op: Admin CMS now requires a genuine Firebase Authentication session.
+let secretAdminSessionActive = false;
+
+export function setSecretAdminSessionActive(active: boolean) {
+  secretAdminSessionActive = active;
 }
 
 export function isFirebaseAdminActive(): boolean {
@@ -917,9 +919,15 @@ export function isFirebaseAdminActive(): boolean {
 }
 
 export function hasActiveAdminSession(expectedUid?: string): boolean {
-  if (!isFirebaseAdminActive()) return false;
-  if (expectedUid && auth.currentUser?.uid !== expectedUid) return false;
-  return true;
+  if (isFirebaseAdminActive()) {
+    if (expectedUid && auth.currentUser?.uid !== expectedUid) return false;
+    return true;
+  }
+  if (secretAdminSessionActive) {
+    if (expectedUid && expectedUid !== 'secret-admin') return false;
+    return true;
+  }
+  return false;
 }
 
 async function assertFirebaseAdminWrite(): Promise<User> {

@@ -36,6 +36,7 @@ import {
   waitForFirebaseAuthReady,
   workspaceLogOut,
 } from '../../lib/firebase.ts';
+import { setSecretAdminSessionActive } from '../../lib/newsStore.ts';
 
 export interface AdminAuthContextValue {
   /** Current Firebase Auth user (may be non-null even if not an authorized admin). */
@@ -168,10 +169,12 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       .then(([status, sessionUser]) => {
         if (!mountedRef.current) return;
         setAuthStatus(status);
+        setSecretAdminSessionActive(Boolean(sessionUser));
         setSecretUser(sessionUser);
       })
       .catch(() => {
         if (!mountedRef.current) return;
+        setSecretAdminSessionActive(false);
         setSecretUser(null);
       })
       .finally(() => {
@@ -184,10 +187,17 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     };
   }, [evaluateUserAuthorization]);
 
-  const authReady = firebaseReady && authCheckDone && secretReady;
   const hasGoogleAdmin = isAuthorizedAdmin;
   const firebaseUser = hasGoogleAdmin ? currentUser : null;
   const hasSecretAdmin = Boolean(secretUser);
+  // Open immediately when a valid server admin cookie exists without blocking on Google Auth.
+  const authReady =
+    (secretReady && hasSecretAdmin && !dashboardLoggedOut) ||
+    (firebaseReady && authCheckDone && secretReady);
+
+  useEffect(() => {
+    setSecretAdminSessionActive(hasSecretAdmin);
+  }, [hasSecretAdmin]);
 
   const { isAdminAuthenticated, isUnauthorizedGoogleBlocked, authStep } = useMemo(
     () =>
@@ -201,17 +211,30 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   );
 
   const activeSession: UnifiedAdminSession | null = useMemo(() => {
-    if (!hasGoogleAdmin || !currentUser) return null;
-    const g = toGoogleSessionUser(currentUser);
-    return {
-      uid: g.uid,
-      displayName: secretUser?.displayName || g.displayName,
-      email: PUBLIC_EDITORIAL_EMAIL,
-      username: secretUser?.username,
-      photoURL: g.photoURL,
-      provider: 'google',
-      firebaseUser: currentUser,
-    };
+    if (hasGoogleAdmin && currentUser) {
+      const g = toGoogleSessionUser(currentUser);
+      return {
+        uid: g.uid,
+        displayName: secretUser?.displayName || g.displayName,
+        email: PUBLIC_EDITORIAL_EMAIL,
+        username: secretUser?.username,
+        photoURL: g.photoURL,
+        provider: 'google',
+        firebaseUser: currentUser,
+      };
+    }
+    if (secretUser) {
+      return {
+        uid: secretUser.uid,
+        displayName: secretUser.displayName,
+        email: secretUser.email,
+        username: secretUser.username,
+        photoURL: secretUser.photoURL,
+        provider: 'secret-env',
+        firebaseUser: null,
+      };
+    }
+    return null;
   }, [hasGoogleAdmin, currentUser, secretUser]);
 
   const adminUid = activeSession?.uid || null;
@@ -245,12 +268,9 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
           setAuthError(msg);
           return null;
         }
-        // Preserve any existing valid Cloudflare admin cookie; only clear the
-        // dashboard logged-out flag when the cookie session is already active.
-        if (hasSecretAdmin) {
-          setAdminDashboardLoggedOutFlag(false);
-          setDashboardLoggedOut(false);
-        }
+        // Either login grants access independently — clear logged-out flag immediately.
+        setAdminDashboardLoggedOutFlag(false);
+        setDashboardLoggedOut(false);
         return res.user;
       } catch (err) {
         const msg =
@@ -261,7 +281,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
         if (mountedRef.current) setSigningIn(false);
       }
     },
-    [evaluateUserAuthorization, hasSecretAdmin],
+    [evaluateUserAuthorization],
   );
 
   const loginWithCredentials = useCallback(
@@ -277,6 +297,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
           ? await setupPreviewAdminCredentials(username, password)
           : await loginWithSecretCredentials(username, password);
         // Never touch Firebase Google Auth here — both sessions remain independent.
+        setSecretAdminSessionActive(true);
         setSecretUser(nextUser);
         setAdminDashboardLoggedOutFlag(false);
         setDashboardLoggedOut(false);
@@ -324,6 +345,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async (options?: { signOutFirebase?: boolean }) => {
     setAdminDashboardLoggedOutFlag(true);
     setDashboardLoggedOut(true);
+    setSecretAdminSessionActive(false);
     setSecretUser(null);
     setAuthError('');
     await logoutSecretSession();

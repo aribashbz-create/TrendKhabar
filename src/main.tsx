@@ -1,21 +1,13 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { stripChunkReloadParam, tryReloadForChunkError } from './lib/chunkRecovery.ts';
 
-const CHUNK_RELOAD_KEY = 'tk_chunk_reload_ts';
-const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
+stripChunkReloadParam();
 
 window.addEventListener('vite:preloadError', (event) => {
-  try {
-    const lastAttempt = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) || '0');
-    if (!lastAttempt || Date.now() - lastAttempt > CHUNK_RELOAD_COOLDOWN_MS) {
-      event.preventDefault();
-      window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
-      window.location.reload();
-    }
-  } catch {
+  if (tryReloadForChunkError()) {
     event.preventDefault();
-    window.location.reload();
   }
 });
 

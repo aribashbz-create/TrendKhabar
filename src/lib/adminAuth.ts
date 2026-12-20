@@ -89,22 +89,20 @@ export function resolveAdminSessionState(input: {
   isUnauthorizedGoogleBlocked: boolean;
   authStep: AdminAuthStep;
 } {
-  if (input.hasAuthorizedGoogleAdmin && input.hasSecretAdmin && !input.dashboardLoggedOut) {
+  // OR authentication: either an authorized Google Firebase session OR a valid
+  // server-verified admin session cookie immediately grants Admin Dashboard access.
+  if ((input.hasAuthorizedGoogleAdmin || input.hasSecretAdmin) && !input.dashboardLoggedOut) {
     return {
       isAdminAuthenticated: true,
       isUnauthorizedGoogleBlocked: false,
       authStep: 'authenticated',
     };
   }
-  if (input.hasAuthorizedGoogleAdmin) {
-    return {
-      isAdminAuthenticated: false,
-      isUnauthorizedGoogleBlocked: false,
-      authStep: 'admin-password',
-    };
-  }
   const isUnauthorizedGoogleBlocked =
-    input.hasFirebaseUser && !input.hasAuthorizedGoogleAdmin;
+    input.hasFirebaseUser &&
+    !input.hasAuthorizedGoogleAdmin &&
+    !input.hasSecretAdmin &&
+    !input.dashboardLoggedOut;
   if (isUnauthorizedGoogleBlocked) {
     return {
       isAdminAuthenticated: false,
@@ -115,7 +113,7 @@ export function resolveAdminSessionState(input: {
   return {
     isAdminAuthenticated: false,
     isUnauthorizedGoogleBlocked: false,
-    authStep: 'connect-google',
+    authStep: input.hasAuthorizedGoogleAdmin ? 'admin-password' : 'connect-google',
   };
 }
 

@@ -3,24 +3,23 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { GoogleIntegrationsHead } from './components/GoogleIntegrationsHead.tsx';
 import { SiteChrome } from './components/SiteChrome.tsx';
 import { trackPublicPageView } from './lib/analyticsTracker.ts';
+import {
+  clearChunkReloadMarker,
+  isChunkLoadError,
+  tryReloadForChunkError,
+} from './lib/chunkRecovery.ts';
 import { resolveGoogleRedirectSignIn } from './lib/firebase.ts';
 import { getPublicBootstrap } from './lib/newsStore.ts';
 import { RouterProvider, useRouter } from './lib/router.tsx';
+import { ArticlePage } from './pages/ArticlePage.tsx';
+import { AuthorPage } from './pages/AuthorPage.tsx';
+import { CategoryPage } from './pages/CategoryPage.tsx';
 import { HomePage } from './pages/HomePage.tsx';
+import { NotFoundPage } from './pages/NotFoundPage.tsx';
+import { SearchPage } from './pages/SearchPage.tsx';
+import { StaticPage } from './pages/StaticPage.tsx';
+import { TrendingPage } from './pages/TrendingPage.tsx';
 import type { BootstrapData } from './types/news.ts';
-
-const CHUNK_RELOAD_KEY = 'tk_chunk_reload_ts';
-const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
-
-function isChunkLoadError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error || '');
-  return (
-    msg.includes('Failed to fetch dynamically imported module') ||
-    msg.includes('Importing a module script failed') ||
-    msg.includes('error loading dynamically imported module') ||
-    msg.includes('ChunkLoadError')
-  );
-}
 
 function lazyWithRetry<T extends ComponentType<any>>(
   importer: () => Promise<{ default: T }>,
@@ -28,25 +27,11 @@ function lazyWithRetry<T extends ComponentType<any>>(
   return lazy(async () => {
     try {
       const mod = await importer();
-      try {
-        window.sessionStorage.removeItem(CHUNK_RELOAD_KEY);
-      } catch {
-        // Ignore storage errors
-      }
+      clearChunkReloadMarker();
       return mod;
     } catch (err) {
-      if (typeof window !== 'undefined' && isChunkLoadError(err)) {
-        try {
-          const lastAttempt = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) || '0');
-          if (!lastAttempt || Date.now() - lastAttempt > CHUNK_RELOAD_COOLDOWN_MS) {
-            window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
-            window.location.reload();
-            return new Promise<{ default: T }>(() => {});
-          }
-        } catch {
-          window.location.reload();
-          return new Promise<{ default: T }>(() => {});
-        }
+      if (isChunkLoadError(err) && tryReloadForChunkError()) {
+        return new Promise<{ default: T }>(() => {});
       }
       throw err;
     }
@@ -55,27 +40,6 @@ function lazyWithRetry<T extends ComponentType<any>>(
 
 const AdminDashboardPage = lazyWithRetry(() =>
   import('./pages/AdminDashboardPage.tsx').then((m) => ({ default: m.AdminDashboardPage })),
-);
-const ArticlePage = lazyWithRetry(() =>
-  import('./pages/ArticlePage.tsx').then((m) => ({ default: m.ArticlePage })),
-);
-const AuthorPage = lazyWithRetry(() =>
-  import('./pages/AuthorPage.tsx').then((m) => ({ default: m.AuthorPage })),
-);
-const CategoryPage = lazyWithRetry(() =>
-  import('./pages/CategoryPage.tsx').then((m) => ({ default: m.CategoryPage })),
-);
-const NotFoundPage = lazyWithRetry(() =>
-  import('./pages/NotFoundPage.tsx').then((m) => ({ default: m.NotFoundPage })),
-);
-const SearchPage = lazyWithRetry(() =>
-  import('./pages/SearchPage.tsx').then((m) => ({ default: m.SearchPage })),
-);
-const StaticPage = lazyWithRetry(() =>
-  import('./pages/StaticPage.tsx').then((m) => ({ default: m.StaticPage })),
-);
-const TrendingPage = lazyWithRetry(() =>
-  import('./pages/TrendingPage.tsx').then((m) => ({ default: m.TrendingPage })),
 );
 
 function RouteLoadingFallback({ dark = false }: { dark?: boolean }) {
