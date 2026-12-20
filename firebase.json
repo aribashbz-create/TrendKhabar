@@ -44,5 +44,9 @@
   },
   "storage": {
     "rules": "storage.rules"
+  },
+  "firestore": {
+    "database": "ai-studio-themeridiandispa-39acd049-b5b5-415e-a0da-84b0ea9e4b33",
+    "rules": "firestore.rules"
   }
 }
