@@ -95,7 +95,7 @@ export default {
         });
       }
 
-      const baseUrl = (env.APP_URL || 'https://www.trendkhabar.com').replace(/\\/+$/, '');
+      const baseUrl = (env.APP_URL || 'https://www.trendkhabar.com').replace(/\/+$/, '');
       const syncRes = await fetch(`${baseUrl}/api/cron/seo-sync`, {
         method: 'POST',
         headers: {
