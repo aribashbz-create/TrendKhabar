@@ -408,8 +408,7 @@ app.post('/api/auth/login', (req, res) => {
   }
 
   res.status(401).json({
-    error:
-      'No secret admin credentials configured yet. Use "Configure Preview Credentials" below or add ADMIN_USERNAME and ADMIN_PASSWORD in AI Studio Secrets.',
+    error: 'Admin login is not configured for this environment.',
     needsSetup: true,
   });
 });

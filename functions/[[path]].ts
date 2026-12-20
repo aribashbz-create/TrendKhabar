@@ -243,7 +243,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
     }
     const configured = getConfiguredEnv(env);
     if (!configured) {
-      return json({ error: 'Admin login is not configured. Set ADMIN_USERNAME, ADMIN_PASSWORD, and SESSION_SECRET in Cloudflare Pages settings.' }, 503);
+      return json({ error: 'Admin login is temporarily unavailable.' }, 503);
     }
     const body = await request.json().catch(() => ({})) as { username?: unknown; password?: unknown };
     const username = typeof body.username === 'string' ? body.username.trim() : '';
