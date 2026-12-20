@@ -504,7 +504,7 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
             {/* Col 4: Connect & Admin */}
             <div className="md:col-span-2">
               <h3 className="text-xs font-bold uppercase tracking-[0.16em] text-[#F62970] mb-5">
-                Connect
+                Connect & Admin
               </h3>
               <ul className="space-y-3 text-sm">
                 {socialXUrl && (
@@ -543,6 +543,11 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
                     </a>
                   </li>
                 )}
+                <li>
+                  <Link to="/admin" className="text-white/70 hover:text-white transition-colors">
+                    Admin Login
+                  </Link>
+                </li>
               </ul>
             </div>
           </div>
