@@ -39,6 +39,19 @@ const securityHeaders = {
   'Content-Security-Policy-Report-Only': "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://firebasestorage.googleapis.com; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://firebasestorage.googleapis.com https://www.googleapis.com https://oauth2.googleapis.com https://analyticsdata.googleapis.com https://www.google-analytics.com https://region1.google-analytics.com https://searchconsole.googleapis.com; frame-src 'self' https://www.googletagmanager.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://accounts.google.com; frame-ancestors 'self'; form-action 'self' https://accounts.google.com; media-src 'self' blob: data:; worker-src 'self' blob:; upgrade-insecure-requests",
 };
 
+function applySecurityHeaders(response: Response, pathname: string): Response {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
+  if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+    headers.set('X-Frame-Options', 'DENY');
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
   const result = new Headers(headers);
   result.set('Content-Type', 'application/json; charset=utf-8');
@@ -467,16 +480,16 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
 
   const assetResponse = await context.next();
-  if (assetResponse.status >= 500) return assetResponse;
+  if (assetResponse.status >= 500) return applySecurityHeaders(assetResponse, pathname);
   const contentType = assetResponse.headers.get('Content-Type') || '';
-  if (!contentType.includes('text/html')) return assetResponse;
+  if (!contentType.includes('text/html')) return applySecurityHeaders(assetResponse, pathname);
 
   const snapshot = await getPublicSeoSnapshot().catch(() => null);
   if (pathname.toLowerCase() === '/author/admin') {
     const targetAuthorSlug = authorToSlug(snapshot?.settings.defaultAuthorName || '');
     return Response.redirect(`${baseUrl}/author/${targetAuthorSlug}${url.search}`, 301);
   }
-  if (!snapshot) return assetResponse;
+  if (!snapshot) return applySecurityHeaders(assetResponse, pathname);
 
   const rawHtml = await assetResponse.text();
   try {
@@ -485,15 +498,10 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
     headers.set('Cache-Control', 'no-store');
-    for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
-    if (pathname === '/admin' || pathname.startsWith('/admin/')) {
-      headers.set('X-Frame-Options', 'DENY');
-    }
-    return new Response(html, { status: exists ? 200 : 404, headers });
+    return applySecurityHeaders(new Response(html, { status: exists ? 200 : 404, headers }), pathname);
   } catch {
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
-    for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
-    return new Response(rawHtml, { status: assetResponse.status, headers });
+    return applySecurityHeaders(new Response(rawHtml, { status: assetResponse.status, headers }), pathname);
   }
 }
