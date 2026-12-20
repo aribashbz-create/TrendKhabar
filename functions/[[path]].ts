@@ -35,7 +35,22 @@ const securityHeaders = {
   'Strict-Transport-Security': 'max-age=31536000',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'accelerometer=(), autoplay=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()',
+  'Content-Security-Policy-Report-Only': "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://firebasestorage.googleapis.com; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://firebasestorage.googleapis.com https://www.googleapis.com https://oauth2.googleapis.com https://analyticsdata.googleapis.com https://www.google-analytics.com https://region1.google-analytics.com https://searchconsole.googleapis.com; frame-src 'self' https://www.googletagmanager.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://accounts.google.com; frame-ancestors 'self'; form-action 'self' https://accounts.google.com; media-src 'self' blob: data:; worker-src 'self' blob:; upgrade-insecure-requests",
 };
+
+function applySecurityHeaders(response: Response, pathname: string): Response {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
+  if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+    headers.set('X-Frame-Options', 'DENY');
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
 
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
   const result = new Headers(headers);
@@ -70,13 +85,37 @@ async function requireAdmin(request: Request): Promise<boolean> {
   return Boolean(await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined));
 }
 
-async function isAuthorizedCronCaller(request: Request, env: Record<string, string | undefined>): Promise<boolean> {
+async function timingSafeSecretMatch(actual: string, expected: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode('TrendKhabar-Cron-Secret-Comparison-v1'),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify'],
+  );
+  const expectedSignature = await crypto.subtle.sign('HMAC', key, encoder.encode(expected));
+  return crypto.subtle.verify('HMAC', key, expectedSignature, encoder.encode(actual));
+}
+
+type CronCaller = 'cron' | 'admin' | null;
+
+async function isAuthorizedCronCaller(
+  request: Request,
+  env: Record<string, string | undefined>,
+): Promise<CronCaller> {
   const cronSecret = (env.CRON_SECRET || '').trim();
   const authHeader = request.headers.get('Authorization') || '';
-  if (cronSecret && authHeader === `Bearer ${cronSecret}`) {
-    return true;
+  const suppliedSecret = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+  if (cronSecret && suppliedSecret && await timingSafeSecretMatch(suppliedSecret, cronSecret)) {
+    return 'cron';
   }
-  return requireAdmin(request);
+
+  // A missing CRON_SECRET disables shared-secret auth; a verified Firebase admin
+  // ID token remains the only permitted caller in that configuration.
+  const verifiedAdmin = await verifyAuthorizedFirebaseAdminBearer(authHeader);
+  return verifiedAdmin ? 'admin' : null;
 }
 
 async function handleApi(context: PagesContext): Promise<Response> {
@@ -100,6 +139,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
         const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
         await appendSitemapSubmissionLog(entry, {
           adminBearerHeader: request.headers.get('Authorization') || undefined,
+          adminBearerIsVerified: true,
           env,
         });
         gscResult = entry;
@@ -129,6 +169,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
         env,
         settingsFallback: snap?.settings,
         adminBearerHeader: request.headers.get('Authorization') || undefined,
+        adminBearerIsVerified: true,
       });
       return json(report);
     } catch (err) {
@@ -147,6 +188,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
         settingsFallback: snap.settings,
         env,
         adminBearerHeader: request.headers.get('Authorization') || undefined,
+        adminBearerIsVerified: true,
       });
       return json(report);
     } catch (err) {
@@ -187,6 +229,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
       const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
       await appendSitemapSubmissionLog(entry, {
         adminBearerHeader: request.headers.get('Authorization') || undefined,
+        adminBearerIsVerified: true,
         env,
       });
       return json({ ok: true, entry });
@@ -199,9 +242,15 @@ async function handleApi(context: PagesContext): Promise<Response> {
     if (request.method !== 'POST' && request.method !== 'GET') {
       return json({ error: 'Method not allowed.' }, 405);
     }
-    if (!(await isAuthorizedCronCaller(request, env))) {
+    const cronCaller = await isAuthorizedCronCaller(request, env);
+    if (!cronCaller) {
       return json({ error: 'Unauthorized: invalid or missing CRON_SECRET / admin token.' }, 401);
     }
+    // Never forward CRON_SECRET to Google's APIs. Only a verified Firebase
+    // admin token may be used for the Firestore REST report helpers.
+    const verifiedAdminOptions = cronCaller === 'admin'
+      ? { adminBearerHeader: request.headers.get('Authorization') || undefined, adminBearerIsVerified: true }
+      : {};
     try {
       invalidateSeoSnapshotCache();
       const snap = await getPublicSeoSnapshot();
@@ -211,12 +260,12 @@ async function handleApi(context: PagesContext): Promise<Response> {
           articles: snap.posts,
           settingsFallback: snap.settings,
           env,
-          adminBearerHeader: request.headers.get('Authorization') || undefined,
+          ...verifiedAdminOptions,
         }),
         submitSitemapsToGsc(baseUrl, 'daily-cron', env, snap.settings),
       ]);
       await appendSitemapSubmissionLog(sitemapEntry, {
-        adminBearerHeader: request.headers.get('Authorization') || undefined,
+        ...verifiedAdminOptions,
         env,
       });
       return json({
@@ -431,16 +480,16 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
 
   const assetResponse = await context.next();
-  if (assetResponse.status >= 500) return assetResponse;
+  if (assetResponse.status >= 500) return applySecurityHeaders(assetResponse, pathname);
   const contentType = assetResponse.headers.get('Content-Type') || '';
-  if (!contentType.includes('text/html')) return assetResponse;
+  if (!contentType.includes('text/html')) return applySecurityHeaders(assetResponse, pathname);
 
   const snapshot = await getPublicSeoSnapshot().catch(() => null);
   if (pathname.toLowerCase() === '/author/admin') {
     const targetAuthorSlug = authorToSlug(snapshot?.settings.defaultAuthorName || '');
     return Response.redirect(`${baseUrl}/author/${targetAuthorSlug}${url.search}`, 301);
   }
-  if (!snapshot) return assetResponse;
+  if (!snapshot) return applySecurityHeaders(assetResponse, pathname);
 
   const rawHtml = await assetResponse.text();
   try {
@@ -449,12 +498,10 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
     headers.set('Cache-Control', 'no-store');
-    for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
-    return new Response(html, { status: exists ? 200 : 404, headers });
+    return applySecurityHeaders(new Response(html, { status: exists ? 200 : 404, headers }), pathname);
   } catch {
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
-    for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
-    return new Response(rawHtml, { status: assetResponse.status, headers });
+    return applySecurityHeaders(new Response(rawHtml, { status: assetResponse.status, headers }), pathname);
   }
 }

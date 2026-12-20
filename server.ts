@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import http from 'http';
 import path from 'path';
@@ -79,13 +80,26 @@ async function requireAdminAuth(req: express.Request): Promise<boolean> {
   return Boolean(firebaseAdmin);
 }
 
-async function isAuthorizedCronCaller(req: express.Request): Promise<boolean> {
+function timingSafeTextEqual(actual: string, expected: string): boolean {
+  const actualBytes = Buffer.from(actual, 'utf8');
+  const expectedBytes = Buffer.from(expected, 'utf8');
+  return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
+}
+
+type CronCaller = 'cron' | 'admin' | null;
+
+async function isAuthorizedCronCaller(req: express.Request): Promise<CronCaller> {
   const cronSecret = (process.env['CRON_SECRET'] || '').trim();
   const authHeader = req.headers.authorization || '';
-  if (cronSecret && authHeader === `Bearer ${cronSecret}`) {
-    return true;
+  const suppliedSecret = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+  if (cronSecret && suppliedSecret && timingSafeTextEqual(suppliedSecret, cronSecret)) {
+    return 'cron';
   }
-  return requireAdminAuth(req);
+
+  // With no configured CRON_SECRET, only a verified Firebase admin ID token is allowed.
+  const verifiedAdmin = await verifyAuthorizedFirebaseAdminBearer(authHeader);
+  return verifiedAdmin ? 'admin' : null;
 }
 
 app.all('/api/admin/indexing-config', (_req, res) =>
@@ -120,6 +134,7 @@ app.post('/api/seo/invalidate-cache', async (req, res) => {
       const entry = await submitSitemapsToGsc(getBaseUrl(req), trigger, process.env, snap?.settings);
       await appendSitemapSubmissionLog(entry, {
         adminBearerHeader: req.headers.authorization,
+        adminBearerIsVerified: true,
         env: process.env,
       });
       gscResult = entry;
@@ -156,6 +171,7 @@ app.get('/api/admin/seo-reports', async (req, res) => {
       env: process.env,
       settingsFallback: snap?.settings,
       adminBearerHeader: req.headers.authorization,
+        adminBearerIsVerified: true,
     });
     res.json(report);
   } catch (err) {
@@ -180,6 +196,7 @@ app.post('/api/admin/seo-reports/sync', async (req, res) => {
       settingsFallback: snap.settings,
       env: process.env,
       adminBearerHeader: req.headers.authorization,
+        adminBearerIsVerified: true,
     });
     res.json(report);
   } catch (err) {
@@ -231,6 +248,7 @@ app.post('/api/admin/gsc/submit-sitemaps', async (req, res) => {
     const entry = await submitSitemapsToGsc(getBaseUrl(req), trigger, process.env, snap?.settings);
     await appendSitemapSubmissionLog(entry, {
       adminBearerHeader: req.headers.authorization,
+        adminBearerIsVerified: true,
       env: process.env,
     });
     res.json({ ok: true, entry });
@@ -244,10 +262,16 @@ app.all('/api/cron/seo-sync', async (req, res) => {
     res.status(405).json({ error: 'Method not allowed.' });
     return;
   }
-  if (!(await isAuthorizedCronCaller(req))) {
+  const cronCaller = await isAuthorizedCronCaller(req);
+  if (!cronCaller) {
     res.status(401).json({ error: 'Unauthorized: invalid or missing CRON_SECRET / admin token.' });
     return;
   }
+  // Never pass a cron credential to Google. A verified Firebase admin ID token
+  // is forwarded only for dashboard/admin-triggered runs; cron uses service-account OAuth.
+  const verifiedAdminOptions = cronCaller === 'admin'
+    ? { adminBearerHeader: req.headers.authorization, adminBearerIsVerified: true }
+    : {};
   try {
     invalidateSeoSnapshotCache();
     const snap = await getPublicSeoSnapshot();
@@ -257,12 +281,12 @@ app.all('/api/cron/seo-sync', async (req, res) => {
         articles: snap.posts,
         settingsFallback: snap.settings,
         env: process.env,
-        adminBearerHeader: req.headers.authorization,
+        ...verifiedAdminOptions,
       }),
       submitSitemapsToGsc(getBaseUrl(req), 'daily-cron', process.env, snap.settings),
     ]);
     await appendSitemapSubmissionLog(sitemapEntry, {
-      adminBearerHeader: req.headers.authorization,
+      ...verifiedAdminOptions,
       env: process.env,
     });
     res.json({
