@@ -32,6 +32,9 @@ jobs:
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
 
+      - name: Firestore rules static security checks
+        run: bun run test:rules
+
       - name: TypeScript check
         run: bun run typecheck
 
