@@ -175,6 +175,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
         settingsFallback: snap.settings,
         env,
         adminBearerHeader: request.headers.get('Authorization') || undefined,
+        adminBearerIsVerified: true,
       });
       return json(report);
     } catch (err) {
