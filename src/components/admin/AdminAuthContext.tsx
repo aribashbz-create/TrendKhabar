@@ -14,11 +14,13 @@ import {
   clearAdminAuthCache,
   describeAdminAuthRequirement,
   firebaseAdminEmailSignIn,
-  initWorkspaceAuth,
+  initAdminAuthListener,
+  isAllowedAdminLoginEmail,
   isAuthorizedAdminUser,
   PUBLIC_EDITORIAL_EMAIL,
   sendAdminPasswordReset,
   toGoogleSessionUser,
+  UNAUTHORIZED_ADMIN_EMAIL_MESSAGE,
   waitForFirebaseAuthReady,
   workspaceLogOut,
 } from '../../lib/firebase.ts';
@@ -103,14 +105,10 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     mountedRef.current = true;
 
-    const unsub = initWorkspaceAuth(
+    const unsub = initAdminAuthListener(
       (user) => {
         if (!mountedRef.current) return;
         void evaluateUserAuthorization(user);
-      },
-      () => {
-        if (!mountedRef.current) return;
-        void evaluateUserAuthorization(null);
       },
       (errMessage) => {
         if (!mountedRef.current) return;
@@ -152,10 +150,15 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
 
   const signInWithEmail = useCallback(
     async (email: string, password: string): Promise<User | null> => {
+      const normalizedEmail = email.trim().toLowerCase();
+      if (!isAllowedAdminLoginEmail(normalizedEmail)) {
+        setAuthError(UNAUTHORIZED_ADMIN_EMAIL_MESSAGE);
+        return null;
+      }
       setSigningIn(true);
       setAuthError('');
       try {
-        const user = await firebaseAdminEmailSignIn(email, password);
+        const user = await firebaseAdminEmailSignIn(normalizedEmail, password);
         clearAdminAuthCache();
         const allowed = await evaluateUserAuthorization(user);
         if (!allowed || !isAuthorizedAdminUser(user)) {

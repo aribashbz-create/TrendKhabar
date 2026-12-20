@@ -41,7 +41,9 @@ import {
 import {
   AUTHORIZED_ADMIN_UID,
   checkIsAuthorizedFirebaseAdmin,
+  isAllowedAdminLoginEmail,
   PUBLIC_EDITORIAL_EMAIL,
+  UNAUTHORIZED_ADMIN_EMAIL_MESSAGE,
 } from '../lib/firebase.ts';
 import {
   deleteAdminContactInquiry,
@@ -298,9 +300,13 @@ function AdminDashboardContent({
 
   const handleEmailSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanEmail = email.trim();
+    const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !password) {
       setAuthError('Please enter both email and password.');
+      return;
+    }
+    if (!isAllowedAdminLoginEmail(cleanEmail)) {
+      setAuthError(UNAUTHORIZED_ADMIN_EMAIL_MESSAGE);
       return;
     }
     try {

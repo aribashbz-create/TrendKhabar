@@ -40,6 +40,12 @@ const FIRESTORE_DATABASE_ID =
 
 export const AUTHORIZED_ADMIN_UID = 'UlaUKtUV2NRvu2FxtdvG8rjCXGB3' as const;
 export const AUTHORIZED_ADMIN_EMAIL = 'admin@trendkhabar.com' as const;
+export const UNAUTHORIZED_ADMIN_EMAIL_MESSAGE =
+  'This email address is not authorized to access the Admin Panel.';
+
+export function isAllowedAdminLoginEmail(email: string): boolean {
+  return email.trim().toLowerCase() === AUTHORIZED_ADMIN_EMAIL;
+}
 
 export const PUBLIC_EDITORIAL_EMAIL = 'Admin@trendkhabar.com';
 
@@ -389,10 +395,14 @@ export async function firebaseAdminEmailSignIn(
   email: string,
   password: string,
 ): Promise<User> {
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!isAllowedAdminLoginEmail(normalizedEmail)) {
+    throw new Error(UNAUTHORIZED_ADMIN_EMAIL_MESSAGE);
+  }
   await persistenceReady;
   try {
     isSigningIn = true;
-    const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+    const result = await signInWithEmailAndPassword(auth, normalizedEmail, password);
     return result.user;
   } catch (err) {
     throw new Error(formatEmailPasswordAuthError(err));
@@ -406,11 +416,11 @@ export async function sendAdminPasswordReset(email: string): Promise<void> {
   if (!trimmed || !trimmed.includes('@')) {
     throw new Error('Please enter a valid email address.');
   }
-  await persistenceReady;
-  // Avoid leaking whether any arbitrary email exists or is authorized.
-  if (trimmed !== AUTHORIZED_ADMIN_EMAIL) {
+  // Avoid leaking whether any arbitrary email exists or is authorized, and never call Firebase for other emails.
+  if (!isAllowedAdminLoginEmail(trimmed)) {
     return;
   }
+  await persistenceReady;
   try {
     await sendPasswordResetEmail(auth, trimmed);
   } catch (err) {
@@ -425,6 +435,39 @@ export async function sendAdminPasswordReset(email: string): Promise<void> {
       throw new Error('Network error. Please check your connection and try again.');
     }
   }
+}
+
+export function initAdminAuthListener(
+  onUserChange: (user: User | null) => void,
+  onAuthError?: (message: string) => void,
+) {
+  let active = true;
+  let unsubscribe: (() => void) | null = null;
+
+  void persistenceReady
+    .then(() => {
+      if (!active) return;
+      unsubscribe = onAuthStateChanged(
+        auth,
+        (user: User | null) => {
+          if (!active) return;
+          onUserChange(user);
+        },
+        (err) => {
+          if (!active) return;
+          onAuthError?.(err instanceof Error ? err.message : 'Unable to check authentication session.');
+        },
+      );
+    })
+    .catch((err) => {
+      if (!active) return;
+      onAuthError?.(err instanceof Error ? err.message : 'Unable to initialize authentication.');
+    });
+
+  return () => {
+    active = false;
+    unsubscribe?.();
+  };
 }
 
 export function resolveGoogleRedirectSignIn(): Promise<{
