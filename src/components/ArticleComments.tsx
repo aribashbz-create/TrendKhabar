@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Check, MessageSquare, Send } from 'lucide-react';
-import { getApprovedArticleComments } from '../lib/newsStore.ts';
+import { usePublicRuntime } from '../lib/publicRuntime.tsx';
+import { formatEditorialDate } from '../lib/sharedUtils.ts';
 import type { ArticleComment } from '../types/news.ts';
-import { formatEditorialDate } from './ArticleCard.tsx';
 
 interface ArticleCommentsProps {
   postSlug: string;
@@ -15,8 +15,9 @@ export function ArticleComments({
   postTitle,
   commentsEnabled = true,
 }: ArticleCommentsProps) {
+  const { getApprovedArticleComments } = usePublicRuntime();
   const [comments, setComments] = useState<ArticleComment[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [authorName, setAuthorName] = useState('');
   const [body, setBody] = useState('');
   const [honeypot, setHoneypot] = useState('');
@@ -26,6 +27,7 @@ export function ArticleComments({
   });
 
   useEffect(() => {
+    if (!getApprovedArticleComments) return;
     let active = true;
     setLoading(true);
     void getApprovedArticleComments(postSlug)
@@ -38,7 +40,7 @@ export function ArticleComments({
     return () => {
       active = false;
     };
-  }, [postSlug]);
+  }, [postSlug, getApprovedArticleComments]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -117,7 +119,6 @@ export function ArticleComments({
           onSubmit={handleSubmit}
           className="aurora-card p-5 sm:p-6 space-y-4 border border-black/8"
         >
-          {/* Hidden honeypot against automated spam */}
           <input
             type="text"
             name="website"

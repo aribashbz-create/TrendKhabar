@@ -44,6 +44,7 @@ import {
   toTimestampMs,
   waitForFirebaseAuthReady,
 } from './firebase.ts';
+import { normalizeSingleSpaces } from './sharedUtils.ts';
 import type {
   ActiveSessionRecord,
   AdminOverviewData,
@@ -391,7 +392,7 @@ function hydrateArticle(
 
   return {
     id,
-    title: raw.title,
+    title: normalizeSingleSpaces(raw.title),
     slug: raw.slug,
     excerpt: raw.excerpt,
     content: raw.content,
@@ -399,9 +400,9 @@ function hydrateArticle(
     featuredImageAlt: raw.featuredImageAlt,
     categoryId: raw.categorySlug || null,
     categorySlug: raw.categorySlug || '',
-    categoryName: raw.categoryName || '',
+    categoryName: normalizeSingleSpaces(raw.categoryName || ''),
     authorUid: raw.authorUid,
-    authorName: raw.authorName,
+    authorName: normalizeSingleSpaces(raw.authorName) || 'Editorial Desk',
     authorEmail: raw.authorEmail,
     status: raw.status,
     isTrending: raw.isTrending,
@@ -415,8 +416,8 @@ function hydrateArticle(
     isBreaking: raw.isBreaking,
     isFeatured: raw.isFeatured,
     editorsChoice: raw.editorsChoice,
-    seoTitle: raw.seoTitle,
-    seoDescription: raw.seoDescription,
+    seoTitle: normalizeSingleSpaces(raw.seoTitle),
+    seoDescription: normalizeSingleSpaces(raw.seoDescription),
     readingTimeMinutes: raw.readingTimeMinutes || 3,
     viewsCount: hasViewData ? Math.floor(raw.viewsCount as number) : 0,
     hasViewData,
@@ -498,6 +499,13 @@ export async function getPublicBootstrap(options?: {
       ...DEFAULT_SITE_SETTINGS,
       ...raw,
       id: settingsResult.value.id,
+      siteName: normalizeSingleSpaces(raw.siteName) || DEFAULT_SITE_SETTINGS.siteName,
+      logoText: normalizeSingleSpaces(raw.logoText) || DEFAULT_SITE_SETTINGS.logoText,
+      tagline: normalizeSingleSpaces(raw.tagline) || DEFAULT_SITE_SETTINGS.tagline,
+      defaultSeoTitle: normalizeSingleSpaces(raw.defaultSeoTitle) || DEFAULT_SITE_SETTINGS.defaultSeoTitle,
+      defaultSeoDescription:
+        normalizeSingleSpaces(raw.defaultSeoDescription) ||
+        DEFAULT_SITE_SETTINGS.defaultSeoDescription,
       contactEmail: sanitizePublicEmail(raw.contactEmail),
       ga4MeasurementId: raw.ga4MeasurementId || '',
       gscVerificationTag: raw.gscVerificationTag || '',
@@ -618,6 +626,20 @@ export async function getTrendingArticles(opts: {
   return { items, total, page, totalPages };
 }
 
+export async function getLatestArticles(opts?: {
+  page?: number;
+  limit?: number;
+}) {
+  const published = await fetchPublishedPosts();
+  const pageSize = opts?.limit || 24;
+  const page = Math.max(1, opts?.page || 1);
+  const total = published.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const items = published.slice((page - 1) * pageSize, page * pageSize);
+
+  return { items, total, page, totalPages };
+}
+
 export async function getCategoryArticles(opts: {
   slug: string;
   page?: number;
@@ -711,9 +733,14 @@ export async function getArticleBySlug(slug: string): Promise<{
   }
   if (!targetDoc) return null;
 
-  const related = published
-    .filter((a) => a.id !== targetDoc!.id && a.categorySlug === targetDoc!.categorySlug)
-    .slice(0, 4);
+  const sameCategoryRelated = published.filter(
+    (a) => a.id !== targetDoc!.id && a.categorySlug === targetDoc!.categorySlug,
+  );
+  const sameCategoryIds = new Set(sameCategoryRelated.map((a) => a.id));
+  const fallbackRelated = published.filter(
+    (a) => a.id !== targetDoc!.id && !sameCategoryIds.has(a.id),
+  );
+  const related = [...sameCategoryRelated, ...fallbackRelated].slice(0, 4);
 
   const trending = published
     .filter((a) => a.isTrendingActive && a.id !== targetDoc!.id)

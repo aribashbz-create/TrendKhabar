@@ -2,25 +2,56 @@ import { useEffect, useState } from 'react';
 import { Clock, Flame } from 'lucide-react';
 import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard } from '../components/ArticleCard.tsx';
+import { PaginationNav } from '../components/PaginationNav.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
-import { getTrendingArticles } from '../lib/newsStore.ts';
-import { Link } from '../lib/router.tsx';
+import { usePublicRuntime } from '../lib/publicRuntime.tsx';
+import { Link, useRouter } from '../lib/router.tsx';
+import { formatMetaTitle, normalizeSingleSpaces } from '../lib/sharedUtils.ts';
+import { useSsrData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData } from '../types/news.ts';
 
 type SortOption = 'newest' | 'most_viewed' | 'editors_choice';
 
+function parseTrendingParams(search: string): { sort: SortOption; page: number } {
+  const params = new URLSearchParams(search);
+  const rawSort = params.get('sort');
+  const sort: SortOption =
+    rawSort === 'most_viewed' || rawSort === 'editors_choice' ? rawSort : 'newest';
+  const rawPage = Number(params.get('page') || '1');
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+  return { sort, page };
+}
+
 export function TrendingPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
-  const [sort, setSort] = useState<SortOption>('newest');
-  const [page, setPage] = useState(1);
-  const [items, setItems] = useState<Article[]>([]);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-  const [loading, setLoading] = useState(true);
+  const { search } = useRouter();
+  const ssrData = useSsrData();
+  const { getTrendingArticles } = usePublicRuntime();
+  const { sort, page } = parseTrendingParams(search);
+
+  const ssrTrending =
+    ssrData?.route.kind === 'trending' &&
+    ssrData.route.sort === sort &&
+    ssrData.route.page === page
+      ? ssrData.route.data
+      : undefined;
+
+  const [items, setItems] = useState<Article[]>(ssrTrending?.items ?? []);
+  const [total, setTotal] = useState(ssrTrending?.total ?? 0);
+  const [totalPages, setTotalPages] = useState(ssrTrending?.totalPages ?? 1);
+  const [loading, setLoading] = useState(ssrTrending === undefined);
   const [showCountdown, setShowCountdown] = useState(true);
 
   useEffect(() => {
+    if (!getTrendingArticles) return;
     let active = true;
-    setLoading(true);
+    const hasMatchingSsr =
+      ssrData?.route.kind === 'trending' &&
+      ssrData.route.sort === sort &&
+      ssrData.route.page === page;
+
+    if (!hasMatchingSsr) {
+      setLoading(true);
+    }
     getTrendingArticles({ sort, page, limit: 10 })
       .then((res) => {
         if (active) {
@@ -30,7 +61,7 @@ export function TrendingPage({ bootstrap }: { bootstrap: BootstrapData | null })
         }
       })
       .catch(() => {
-        if (active) {
+        if (active && !hasMatchingSsr) {
           setItems([]);
           setTotal(0);
           setTotalPages(1);
@@ -42,22 +73,30 @@ export function TrendingPage({ bootstrap }: { bootstrap: BootstrapData | null })
     return () => {
       active = false;
     };
-  }, [sort, page]);
+  }, [sort, page, getTrendingArticles, ssrData]);
 
   const leadStory = page === 1 && items.length > 0 ? items[0] : null;
   const gridStories = leadStory ? items.slice(1) : items;
-  const siteName = bootstrap?.settings?.siteName || 'Trend Khabar';
+  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
+
+  const buildHref = (targetPage: number, targetSort: SortOption = sort) => {
+    const qs = new URLSearchParams();
+    if (targetSort !== 'newest') qs.set('sort', targetSort);
+    if (targetPage > 1) qs.set('page', String(targetPage));
+    const qStr = qs.toString();
+    return `/trending${qStr ? `?${qStr}` : ''}`;
+  };
 
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] pb-20">
       <SeoHead
-        title={`Trending News — ${siteName}`}
+        title={formatMetaTitle(page > 1 ? `Trending News — Page ${page}` : 'Trending News', siteName, 60)}
         description="Active trending investigations and high-impact dispatches curated for a rolling 10-day editorial window."
-        canonicalPath="/trending"
+        canonicalPath={page > 1 ? `/trending?page=${page}` : '/trending'}
         image={leadStory?.featuredImage}
+        siteName={siteName}
       />
 
-      {/* Aurora Trending Header Banner */}
       <section className="aurora-hero-backdrop text-white pt-12 pb-16 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
         <div className="max-w-[1400px] mx-auto relative z-10 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
           <div>
@@ -82,13 +121,9 @@ export function TrendingPage({ bootstrap }: { bootstrap: BootstrapData | null })
                   { id: 'editors_choice', label: "Editor's Choice" },
                 ] as const
               ).map((opt) => (
-                <button
+                <Link
                   key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    setSort(opt.id);
-                    setPage(1);
-                  }}
+                  to={buildHref(1, opt.id)}
                   className={`px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider transition-all cursor-pointer ${
                     sort === opt.id
                       ? 'aurora-cta-btn text-white shadow-sm'
@@ -96,7 +131,7 @@ export function TrendingPage({ bootstrap }: { bootstrap: BootstrapData | null })
                   }`}
                 >
                   {opt.label}
-                </button>
+                </Link>
               ))}
             </div>
 
@@ -112,7 +147,6 @@ export function TrendingPage({ bootstrap }: { bootstrap: BootstrapData | null })
         </div>
       </section>
 
-      {/* Main Content Area */}
       <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 pt-10">
         {loading ? (
           <div className="space-y-8">
@@ -167,33 +201,14 @@ export function TrendingPage({ bootstrap }: { bootstrap: BootstrapData | null })
               </div>
             )}
 
-            {/* Pagination Controls */}
-            {totalPages > 1 && (
-              <div className="mt-14 pt-8 border-t border-black/8 flex flex-wrap items-center justify-between gap-4">
-                <span className="text-sm font-medium text-[#777489]">
-                  Page <strong className="text-[#17152B]">{page}</strong> of{' '}
-                  <strong className="text-[#17152B]">{totalPages}</strong> ({total} total dispatches)
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={page <= 1}
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
-                    className="px-5 py-2 text-xs font-bold uppercase tracking-wider rounded-full bg-white border border-black/8 text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] disabled:opacity-40 cursor-pointer shadow-xs"
-                  >
-                    Previous
-                  </button>
-                  <button
-                    type="button"
-                    disabled={page >= totalPages}
-                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                    className="px-5 py-2 text-xs font-bold uppercase tracking-wider rounded-full bg-white border border-black/8 text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] disabled:opacity-40 cursor-pointer shadow-xs"
-                  >
-                    Next
-                  </button>
-                </div>
-              </div>
-            )}
+            <div className="mt-6">
+              <PaginationNav
+                page={page}
+                totalPages={totalPages}
+                totalItems={total}
+                buildHref={(p) => buildHref(p)}
+              />
+            </div>
           </>
         )}
       </div>

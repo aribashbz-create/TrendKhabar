@@ -27,6 +27,8 @@ export function BrandLogo({
     <img
       src="/Khabar-01.png"
       alt={alt}
+      width={1200}
+      height={321}
       loading="eager"
       decoding="async"
       className={`${sizeClass} ${className}`.trim()}

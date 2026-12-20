@@ -10,6 +10,7 @@ import {
   getPublicSeoSnapshot,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
+  routeExistsInSnapshot,
   verifyAuthorizedFirebaseAdminBearer,
 } from '../server/seoService.ts';
 
@@ -183,24 +184,6 @@ function getBaseUrl(request: Request, env: Record<string, string | undefined>): 
   return requestUrl.origin;
 }
 
-function routeExists(pathname: string, snapshot: Awaited<ReturnType<typeof getPublicSeoSnapshot>>): boolean {
-  if (['/', '/admin', '/trending', '/search', '/about', '/contact', '/privacy-policy', '/terms', '/editorial-policy', '/disclaimer'].includes(pathname)) return true;
-  try {
-    const article = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
-    if (article) return snapshot.posts.some((post) => post.slug === decodeURIComponent(article[1] || '').toLowerCase());
-    const category = pathname.match(/^\/category\/([^/]+)$/);
-    if (category) return snapshot.categories.some((item) => item.slug === decodeURIComponent(category[1] || '').toLowerCase());
-    const author = pathname.match(/^\/author\/([^/]+)$/);
-    if (author) {
-      const slug = decodeURIComponent(author[1] || '').toLowerCase();
-      return snapshot.posts.some((post) => post.authorName.toLowerCase().replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-').replace(/-+/g, '-') === slug);
-    }
-  } catch {
-    // Invalid percent-encoding is not a valid application route.
-  }
-  return false;
-}
-
 export async function onRequest(context: PagesContext): Promise<Response> {
   const { request } = context;
   const url = new URL(request.url);
@@ -209,12 +192,12 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   if (url.hostname.toLowerCase() === 'trendkhabar.com') {
     url.protocol = 'https:';
     url.hostname = 'www.trendkhabar.com';
-    return Response.redirect(url.toString(), 308);
+    return Response.redirect(url.toString(), 301);
   }
 
   if (url.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(url.hostname)) {
     url.protocol = 'https:';
-    return Response.redirect(url.toString(), 308);
+    return Response.redirect(url.toString(), 301);
   }
 
   if (pathname === '/api' || pathname.startsWith('/api/')) return handleApi(context);
@@ -289,8 +272,8 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
   const rawHtml = await assetResponse.text();
   try {
-    const exists = routeExists(pathname, snapshot);
-    const html = injectSeoIntoHtml(rawHtml, exists ? `${pathname}${url.search}` : '/404', baseUrl, snapshot);
+    const exists = routeExistsInSnapshot(pathname, snapshot);
+    const html = injectSeoIntoHtml(rawHtml, `${pathname}${url.search}`, baseUrl, snapshot, !exists);
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
     headers.set('Cache-Control', 'no-store');

@@ -1,11 +1,20 @@
 import { useEffect, useState } from 'react';
 import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard } from '../components/ArticleCard.tsx';
+import { PaginationNav } from '../components/PaginationNav.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { usePublicRuntime } from '../lib/publicRuntime.tsx';
+import { Link, useRouter } from '../lib/router.tsx';
 import { getCanonicalOrigin } from '../lib/seo.ts';
-import { getCategoryArticles } from '../lib/newsStore.ts';
-import { Link } from '../lib/router.tsx';
+import { formatMetaDescription, formatMetaTitle, normalizeSingleSpaces } from '../lib/sharedUtils.ts';
+import { useSsrData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData, Category } from '../types/news.ts';
+
+function parsePageFromSearch(search: string): number {
+  const raw = new URLSearchParams(search).get('page');
+  const num = Number(raw || '1');
+  return Number.isFinite(num) && num >= 1 ? Math.floor(num) : 1;
+}
 
 export function CategoryPage({
   slug,
@@ -14,23 +23,40 @@ export function CategoryPage({
   slug: string;
   bootstrap: BootstrapData | null;
 }) {
-  const [page, setPage] = useState(1);
-  const [category, setCategory] = useState<Category | null>(null);
-  const [items, setItems] = useState<Article[]>([]);
-  const [popular, setPopular] = useState<Article[]>([]);
-  const [totalPages, setTotalPages] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [notFound, setNotFound] = useState(false);
+  const { search } = useRouter();
+  const ssrData = useSsrData();
+  const { getCategoryArticles } = usePublicRuntime();
+  const page = parsePageFromSearch(search);
+
+  const ssrCategory =
+    ssrData?.route.kind === 'category' &&
+    ssrData.route.slug === slug &&
+    ssrData.route.page === page
+      ? ssrData.route.data
+      : undefined;
+
+  const [category, setCategory] = useState<Category | null>(ssrCategory?.category ?? null);
+  const [items, setItems] = useState<Article[]>(ssrCategory?.items ?? []);
+  const [popular, setPopular] = useState<Article[]>(ssrCategory?.popular ?? []);
+  const [totalPages, setTotalPages] = useState(ssrCategory?.totalPages ?? 1);
+  const [total, setTotal] = useState(ssrCategory?.total ?? 0);
+  const [loading, setLoading] = useState(ssrCategory === undefined);
+  const [notFound, setNotFound] = useState(ssrCategory === null);
 
   useEffect(() => {
-    setPage(1);
-  }, [slug]);
-
-  useEffect(() => {
+    if (!getCategoryArticles) return;
     let active = true;
-    setLoading(true);
-    setNotFound(false);
+    const hasMatchingSsr =
+      ssrData?.route.kind === 'category' &&
+      ssrData.route.slug === slug &&
+      ssrData.route.page === page &&
+      ssrData.route.data !== undefined;
+
+    if (!hasMatchingSsr) {
+      setLoading(true);
+      setNotFound(false);
+    }
+
     getCategoryArticles({ slug, page, limit: 9 })
       .then((res) => {
         if (!active) return;
@@ -45,7 +71,7 @@ export function CategoryPage({
         setTotal(res.total);
       })
       .catch(() => {
-        if (active) setNotFound(false);
+        if (active && !hasMatchingSsr) setNotFound(false);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -53,13 +79,20 @@ export function CategoryPage({
     return () => {
       active = false;
     };
-  }, [slug, page]);
+  }, [slug, page, getCategoryArticles, ssrData]);
 
-  const siteName = bootstrap?.settings?.siteName || 'Trend Khabar';
+  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
 
   if (notFound) {
     return (
       <div className="max-w-[1400px] mx-auto px-4 py-24 text-center">
+        <SeoHead
+          title={formatMetaTitle('Section Not Found', siteName)}
+          description="The requested news category does not exist or has been relocated."
+          canonicalPath={`/category/${slug}`}
+          noIndex
+          siteName={siteName}
+        />
         <h1 className="font-headline text-[36px] font-black text-[#17152B] mb-3">
           Section Not Found
         </h1>
@@ -78,18 +111,27 @@ export function CategoryPage({
 
   const featured = page === 1 && items.length > 0 ? items[0] : null;
   const rest = featured ? items.slice(1) : items;
-  const origin = getCanonicalOrigin();
-  const canonicalPath = `/category/${slug}`;
+  const origin = getCanonicalOrigin(ssrData?.origin);
+  const canonicalPath = page > 1 ? `/category/${slug}?page=${page}` : `/category/${slug}`;
   const canonicalUrl = `${origin}${canonicalPath}`;
   const catDisplayName = category?.name || slug;
+  const seoTitle = formatMetaTitle(
+    page > 1 ? `${catDisplayName} News — Page ${page}` : `${catDisplayName} News`,
+    siteName,
+    60,
+  );
+  const seoDesc = formatMetaDescription(
+    category?.description,
+    `Latest reporting, features, and analysis from the ${catDisplayName} desk at ${siteName}.`,
+    160,
+  );
+
   const categorySchema = [
     {
       '@context': 'https://schema.org',
       '@type': 'CollectionPage',
-      name: `${catDisplayName} News — ${siteName}`,
-      description:
-        category?.description ||
-        `Latest reporting, features, and analysis from the ${catDisplayName} desk.`,
+      name: seoTitle,
+      description: seoDesc,
       url: canonicalUrl,
       isPartOf: {
         '@type': 'WebSite',
@@ -102,7 +144,7 @@ export function CategoryPage({
       '@type': 'BreadcrumbList',
       itemListElement: [
         { '@type': 'ListItem', position: 1, name: 'Home', item: origin },
-        { '@type': 'ListItem', position: 2, name: catDisplayName, item: canonicalUrl },
+        { '@type': 'ListItem', position: 2, name: catDisplayName, item: `${origin}/category/${slug}` },
       ],
     },
   ];
@@ -110,11 +152,8 @@ export function CategoryPage({
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] pb-20">
       <SeoHead
-        title={`${catDisplayName} News — ${siteName}`}
-        description={
-          category?.description ||
-          `Latest reporting, features, and analysis from the ${catDisplayName} desk.`
-        }
+        title={seoTitle}
+        description={seoDesc}
         canonicalPath={canonicalPath}
         image={featured?.featuredImage}
         siteName={siteName}
@@ -122,7 +161,6 @@ export function CategoryPage({
         schemaData={categorySchema}
       />
 
-      {/* Aurora Category Hero Banner */}
       <section className="aurora-hero-backdrop text-white pt-12 pb-14 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
         <div className="max-w-[1400px] mx-auto relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
@@ -145,7 +183,6 @@ export function CategoryPage({
         </div>
       </section>
 
-      {/* Category Feed Content */}
       <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 pt-10">
         {loading ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -181,36 +218,13 @@ export function CategoryPage({
                 <AdSlot variant="leaderboard" />
               </div>
 
-              {/* Pagination */}
-              {totalPages > 1 && (
-                <div className="pt-8 border-t border-black/8 flex flex-wrap items-center justify-between gap-4">
-                  <span className="text-sm font-medium text-[#777489]">
-                    Page <strong className="text-[#17152B]">{page}</strong> of{' '}
-                    <strong className="text-[#17152B]">{totalPages}</strong>
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={page <= 1}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      className="px-5 py-2 text-xs font-bold uppercase tracking-wider rounded-full bg-white border border-black/8 text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] disabled:opacity-40 cursor-pointer shadow-xs"
-                    >
-                      Previous
-                    </button>
-                    <button
-                      type="button"
-                      disabled={page >= totalPages}
-                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                      className="px-5 py-2 text-xs font-bold uppercase tracking-wider rounded-full bg-white border border-black/8 text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] disabled:opacity-40 cursor-pointer shadow-xs"
-                    >
-                      Next
-                    </button>
-                  </div>
-                </div>
-              )}
+              <PaginationNav
+                page={page}
+                totalPages={totalPages}
+                buildHref={(p) => (p <= 1 ? `/category/${slug}` : `/category/${slug}?page=${p}`)}
+              />
             </div>
 
-            {/* Sidebar */}
             <aside className="lg:col-span-4 space-y-6">
               <div className="aurora-card p-6 shadow-md">
                 <div className="flex items-center justify-between pb-3.5 border-b border-black/8 mb-3">

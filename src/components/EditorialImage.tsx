@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Newspaper } from 'lucide-react';
-import { normalizeAssetUrl } from '../lib/newsStore.ts';
+import { normalizeAssetUrl } from '../lib/sharedUtils.ts';
 
 interface EditorialImageProps {
   src?: string | null;
@@ -9,6 +9,8 @@ interface EditorialImageProps {
   aspectClass?: string;
   priority?: boolean;
   surface?: 'light' | 'dark';
+  width?: number;
+  height?: number;
 }
 
 export function EditorialImage({
@@ -17,11 +19,11 @@ export function EditorialImage({
   className = '',
   aspectClass = 'aspect-[4/3]',
   priority = false,
-  surface = 'light',
+  width = 1200,
+  height = 675,
 }: EditorialImageProps) {
   const [failed, setFailed] = useState(false);
   const resolvedSrc = normalizeAssetUrl(src);
-  const isDark = surface === 'dark';
 
   if (!resolvedSrc || failed) {
     return (
@@ -46,6 +48,8 @@ export function EditorialImage({
       <img
         src={resolvedSrc}
         alt={alt}
+        width={width}
+        height={height}
         referrerPolicy="no-referrer"
         loading={priority ? 'eager' : 'lazy'}
         decoding={priority ? 'sync' : 'async'}

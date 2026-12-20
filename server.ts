@@ -16,14 +16,37 @@ import {
   getPublicSeoSnapshot,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
+  routeExistsInSnapshot,
   verifyAuthorizedFirebaseAdminBearer,
 } from './server/seoService.ts';
 
 const app = express();
 const PORT = Number(process.env['PORT'] || 3000);
 const isProduction = process.env['NODE_ENV'] === 'production';
+const CANONICAL_ORIGIN = 'https://www.trendkhabar.com';
 
 app.set('trust proxy', true);
+app.use((req, res, next) => {
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const hostname = rawHost.replace(/:\d+$/, '');
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+
+  if (hostname === 'trendkhabar.com') {
+    res.redirect(301, `${CANONICAL_ORIGIN}${req.originalUrl}`);
+    return;
+  }
+  if (hostname === 'www.trendkhabar.com' && proto === 'http') {
+    res.redirect(301, `${CANONICAL_ORIGIN}${req.originalUrl}`);
+    return;
+  }
+  next();
+});
 app.use('/api', express.json({ limit: '128kb' }));
 
 function isTrustedRequest(req: express.Request): boolean {
@@ -230,6 +253,13 @@ app.all('/api/*', (_req, res) => {
 });
 
 function getBaseUrl(req: express.Request): string {
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000')
+    .split(',')[0]
+    .trim() || 'localhost:3000';
+  const hostname = rawHost.replace(/:\d+$/, '').toLowerCase();
+  if (hostname === 'trendkhabar.com' || hostname === 'www.trendkhabar.com') {
+    return CANONICAL_ORIGIN;
+  }
   const configured = process.env['APP_URL'];
   if (configured && configured.startsWith('http')) {
     return configured.replace(/\/+$/, '');
@@ -238,11 +268,7 @@ function getBaseUrl(req: express.Request): string {
     String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
       .split(',')[0]
       .trim() || 'https';
-  const host =
-    String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000')
-      .split(',')[0]
-      .trim() || 'localhost:3000';
-  return `${proto}://${host}`;
+  return `${proto}://${rawHost}`;
 }
 
 app.get('/robots.txt', (req, res) => {
@@ -371,10 +397,14 @@ async function startServer() {
           vite.transformIndexHtml(req.originalUrl, template),
           getPublicSeoSnapshot().catch(() => null),
         ]);
+        const exists = snap ? routeExistsInSnapshot(cleanPath, snap) : true;
         const finalHtml = snap
-          ? injectSeoIntoHtml(transformed, req.originalUrl, getBaseUrl(req), snap)
+          ? injectSeoIntoHtml(transformed, req.originalUrl, getBaseUrl(req), snap, !exists)
           : transformed;
-        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(finalHtml);
+        res
+          .status(exists ? 200 : 404)
+          .set({ 'Content-Type': 'text/html; charset=utf-8' })
+          .end(finalHtml);
       } catch (e) {
         vite.ssrFixStacktrace(e as Error);
         next(e);
@@ -400,10 +430,14 @@ async function startServer() {
       try {
         const rawHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
         const snap = await getPublicSeoSnapshot().catch(() => null);
+        const exists = snap ? routeExistsInSnapshot(cleanPath, snap) : true;
         const finalHtml = snap
-          ? injectSeoIntoHtml(rawHtml, req.originalUrl, getBaseUrl(req), snap)
+          ? injectSeoIntoHtml(rawHtml, req.originalUrl, getBaseUrl(req), snap, !exists)
           : rawHtml;
-        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(finalHtml);
+        res
+          .status(exists ? 200 : 404)
+          .set({ 'Content-Type': 'text/html; charset=utf-8' })
+          .end(finalHtml);
       } catch {
         res.sendFile(indexHtmlPath);
       }

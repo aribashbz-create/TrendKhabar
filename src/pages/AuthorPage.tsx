@@ -2,11 +2,20 @@ import { useEffect, useState } from 'react';
 import { UserCheck } from 'lucide-react';
 import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard } from '../components/ArticleCard.tsx';
+import { PaginationNav } from '../components/PaginationNav.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { usePublicRuntime } from '../lib/publicRuntime.tsx';
+import { Link, useRouter } from '../lib/router.tsx';
 import { getCanonicalOrigin } from '../lib/seo.ts';
-import { getAuthorArticles } from '../lib/newsStore.ts';
-import { Link } from '../lib/router.tsx';
+import { formatMetaDescription, formatMetaTitle, normalizeSingleSpaces } from '../lib/sharedUtils.ts';
+import { useSsrData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData } from '../types/news.ts';
+
+function parsePageFromSearch(search: string): number {
+  const raw = new URLSearchParams(search).get('page');
+  const num = Number(raw || '1');
+  return Number.isFinite(num) && num >= 1 ? Math.floor(num) : 1;
+}
 
 export function AuthorPage({
   slug,
@@ -15,22 +24,39 @@ export function AuthorPage({
   slug: string;
   bootstrap: BootstrapData | null;
 }) {
-  const [page, setPage] = useState(1);
-  const [authorName, setAuthorName] = useState('');
-  const [items, setItems] = useState<Article[]>([]);
-  const [totalPages, setTotalPages] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [notFound, setNotFound] = useState(false);
+  const { search } = useRouter();
+  const ssrData = useSsrData();
+  const { getAuthorArticles } = usePublicRuntime();
+  const page = parsePageFromSearch(search);
+
+  const ssrAuthor =
+    ssrData?.route.kind === 'author' &&
+    ssrData.route.slug === slug &&
+    ssrData.route.page === page
+      ? ssrData.route.data
+      : undefined;
+
+  const [authorName, setAuthorName] = useState(ssrAuthor?.authorName ?? '');
+  const [items, setItems] = useState<Article[]>(ssrAuthor?.items ?? []);
+  const [totalPages, setTotalPages] = useState(ssrAuthor?.totalPages ?? 1);
+  const [total, setTotal] = useState(ssrAuthor?.total ?? 0);
+  const [loading, setLoading] = useState(ssrAuthor === undefined);
+  const [notFound, setNotFound] = useState(ssrAuthor === null);
 
   useEffect(() => {
-    setPage(1);
-  }, [slug]);
-
-  useEffect(() => {
+    if (!getAuthorArticles) return;
     let active = true;
-    setLoading(true);
-    setNotFound(false);
+    const hasMatchingSsr =
+      ssrData?.route.kind === 'author' &&
+      ssrData.route.slug === slug &&
+      ssrData.route.page === page &&
+      ssrData.route.data !== undefined;
+
+    if (!hasMatchingSsr) {
+      setLoading(true);
+      setNotFound(false);
+    }
+
     getAuthorArticles({ slug, page, limit: 9 })
       .then((res) => {
         if (!active) return;
@@ -44,7 +70,7 @@ export function AuthorPage({
         setTotal(res.total);
       })
       .catch(() => {
-        if (active) setNotFound(true);
+        if (active && !hasMatchingSsr) setNotFound(true);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -52,21 +78,21 @@ export function AuthorPage({
     return () => {
       active = false;
     };
-  }, [slug, page]);
+  }, [slug, page, getAuthorArticles, ssrData]);
 
-  const siteName = bootstrap?.settings?.siteName || 'Trend Khabar';
-  const origin = getCanonicalOrigin();
-  const canonicalPath = `/author/${slug}`;
+  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
+  const origin = getCanonicalOrigin(ssrData?.origin);
+  const canonicalPath = page > 1 ? `/author/${slug}?page=${page}` : `/author/${slug}`;
   const canonicalUrl = `${origin}${canonicalPath}`;
-  const displayAuthor = authorName || slug.replace(/-/g, ' ');
+  const displayAuthor = normalizeSingleSpaces(authorName) || slug.replace(/-/g, ' ');
 
   if (notFound) {
     return (
       <div className="max-w-[1400px] mx-auto px-4 py-24 text-center">
         <SeoHead
-          title={`Author Archive Not Found — ${siteName}`}
+          title={formatMetaTitle('Author Archive Not Found', siteName)}
           description={`No published articles were found for this author archive on ${siteName}.`}
-          canonicalPath={canonicalPath}
+          canonicalPath={`/author/${slug}`}
           noIndex
           siteName={siteName}
           twitterSite={bootstrap?.settings?.twitterHandle}
@@ -95,7 +121,7 @@ export function AuthorPage({
       mainEntity: {
         '@type': 'Person',
         name: displayAuthor,
-        url: canonicalUrl,
+        url: `${origin}/author/${slug}`,
         worksFor: {
           '@type': 'NewsMediaOrganization',
           name: siteName,
@@ -108,7 +134,7 @@ export function AuthorPage({
       '@type': 'BreadcrumbList',
       itemListElement: [
         { '@type': 'ListItem', position: 1, name: 'Home', item: origin },
-        { '@type': 'ListItem', position: 2, name: displayAuthor, item: canonicalUrl },
+        { '@type': 'ListItem', position: 2, name: displayAuthor, item: `${origin}/author/${slug}` },
       ],
     },
   ];
@@ -116,8 +142,12 @@ export function AuthorPage({
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] pb-20">
       <SeoHead
-        title={`Articles by ${displayAuthor} — ${siteName}`}
-        description={`Published articles attributed to ${displayAuthor} at ${siteName}.`}
+        title={formatMetaTitle(`Articles by ${displayAuthor}`, siteName, 60)}
+        description={formatMetaDescription(
+          `Published articles and investigations attributed to ${displayAuthor} at ${siteName}.`,
+          '',
+          160,
+        )}
         canonicalPath={canonicalPath}
         image={items[0]?.featuredImage}
         siteName={siteName}
@@ -170,32 +200,11 @@ export function AuthorPage({
               <AdSlot variant="leaderboard" />
             </div>
 
-            {totalPages > 1 && (
-              <div className="pt-8 border-t border-black/8 flex flex-wrap items-center justify-between gap-4">
-                <span className="text-sm font-medium text-[#777489]">
-                  Page <strong className="text-[#17152B]">{page}</strong> of{' '}
-                  <strong className="text-[#17152B]">{totalPages}</strong>
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={page <= 1}
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
-                    className="px-5 py-2 text-xs font-bold uppercase tracking-wider rounded-full bg-white border border-black/8 text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] disabled:opacity-40 cursor-pointer shadow-xs"
-                  >
-                    Previous
-                  </button>
-                  <button
-                    type="button"
-                    disabled={page >= totalPages}
-                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                    className="px-5 py-2 text-xs font-bold uppercase tracking-wider rounded-full bg-white border border-black/8 text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] disabled:opacity-40 cursor-pointer shadow-xs"
-                  >
-                    Next
-                  </button>
-                </div>
-              </div>
-            )}
+            <PaginationNav
+              page={page}
+              totalPages={totalPages}
+              buildHref={(p) => (p <= 1 ? `/author/${slug}` : `/author/${slug}?page=${p}`)}
+            />
           </>
         )}
       </div>

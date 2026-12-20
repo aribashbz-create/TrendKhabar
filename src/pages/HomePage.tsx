@@ -19,12 +19,13 @@ import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard } from '../components/ArticleCard.tsx';
 import { EditorialImage } from '../components/EditorialImage.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
-import { getCanonicalOrigin } from '../lib/seo.ts';
-import { getHomeData } from '../lib/newsStore.ts';
+import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { Link } from '../lib/router.tsx';
+import { getCanonicalOrigin } from '../lib/seo.ts';
+import { normalizeSingleSpaces } from '../lib/sharedUtils.ts';
+import { useSsrData } from '../lib/ssrContext.tsx';
 import type { BootstrapData, HomeData } from '../types/news.ts';
 
-// Dynamic category icon and squircle tint configuration matching reference mockup
 const CATEGORY_STYLE_MAP: Record<
   string,
   { icon: typeof Globe; bg: string; text: string; label: string }
@@ -40,8 +41,12 @@ const CATEGORY_STYLE_MAP: Record<
 };
 
 export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
-  const [data, setData] = useState<HomeData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const ssrData = useSsrData();
+  const { getHomeData } = usePublicRuntime();
+  const initialHomeData = ssrData?.route.kind === 'home' ? ssrData.route.data : null;
+
+  const [data, setData] = useState<HomeData | null>(initialHomeData);
+  const [loading, setLoading] = useState(!initialHomeData);
   const [error, setError] = useState('');
   const [activeFeedTab, setActiveFeedTab] = useState<'latest' | 'trending' | 'popular'>('latest');
 
@@ -52,26 +57,29 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     message?: string;
   }>({ type: 'idle' });
 
-  const loadFrontPage = useCallback(async () => {
-    setLoading(true);
+  const loadFrontPage = useCallback(async (background = false) => {
+    if (!getHomeData) return;
+    if (!background) setLoading(true);
     setError('');
     try {
       const homeData = await getHomeData();
       setData(homeData);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? 'Unable to load articles right now. Please try again.'
-          : 'Failed to load front page.',
-      );
+      if (!background) {
+        setError(
+          err instanceof Error
+            ? 'Unable to load articles right now. Please try again.'
+            : 'Failed to load front page.',
+        );
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [getHomeData]);
 
   useEffect(() => {
-    void loadFrontPage();
-  }, [loadFrontPage]);
+    void loadFrontPage(Boolean(initialHomeData));
+  }, [loadFrontPage, initialHomeData]);
 
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -120,10 +128,12 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   };
 
   const settings = bootstrap?.settings;
-  const siteName = settings?.siteName || 'Trend Khabar';
-  const seoTitle = settings?.defaultSeoTitle || `${siteName} — Global News & Trending Reporting`;
+  const siteName = normalizeSingleSpaces(settings?.siteName) || 'Trend Khabar';
+  const seoTitle =
+    normalizeSingleSpaces(settings?.defaultSeoTitle) ||
+    `${siteName} — Global News & Trending Reporting`;
   const seoDescription =
-    settings?.defaultSeoDescription ||
+    normalizeSingleSpaces(settings?.defaultSeoDescription) ||
     'Independent global news platform featuring trending investigations, breaking dispatches, and in-depth reporting.';
   const categories = bootstrap?.categories ?? [];
 
@@ -150,7 +160,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     }
   }
 
-  const homeOrigin = getCanonicalOrigin();
+  const homeOrigin = getCanonicalOrigin(ssrData?.origin);
   const orgSchema = [
     {
       '@context': 'https://schema.org',
@@ -178,7 +188,6 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     },
   ];
 
-  // Luxury Newsletter Section
   const newsletterSection = (
     <section id="newsletter" className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 pt-16 pb-8">
       <div className="relative rounded-3xl overflow-hidden bg-gradient-to-br from-[#1A1238] via-[#24134A] to-[#130D2B] text-white p-8 sm:p-14 border border-white/15 shadow-2xl">
@@ -207,7 +216,6 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
 
           <div className="lg:col-span-5">
             <form onSubmit={handleSubscribe} className="flex flex-col sm:flex-row gap-3">
-              {/* Hidden honeypot field to deter automated spam */}
               <input
                 type="text"
                 name="website"
@@ -259,7 +267,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     </section>
   );
 
-  if (loading) {
+  if (loading && !data) {
     return (
       <div className="min-h-screen bg-[#F5F4FA]">
         <SeoHead
@@ -305,29 +313,6 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
             </div>
           </div>
         </section>
-        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 -mt-10 sm:-mt-12 relative z-30 mb-14">
-          <div className="bg-white/95 rounded-2xl sm:rounded-3xl shadow-xl border border-white/80 p-4 h-[96px] animate-pulse" />
-        </div>
-        <section className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 mb-16">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-            <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
-              {[0, 1, 2].map((idx) => (
-                <div key={idx} className="aurora-card overflow-hidden">
-                  <div className="aspect-[16/10] bg-black/[0.06] animate-pulse" />
-                  <div className="p-5 space-y-2.5">
-                    <div className="h-3 w-16 rounded bg-black/[0.06] animate-pulse" />
-                    <div className="h-5 w-full rounded bg-black/[0.06] animate-pulse" />
-                    <div className="h-4 w-3/4 rounded bg-black/[0.05] animate-pulse" />
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div className="lg:col-span-4 space-y-4">
-              <div className="h-14 rounded-2xl bg-black/[0.06] animate-pulse" />
-              <div className="aurora-card p-4 space-y-3 h-72 animate-pulse" />
-            </div>
-          </div>
-        </section>
       </div>
     );
   }
@@ -355,18 +340,15 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     entertainmentSports,
   } = safeData;
 
-  // Editor's picks fallback: use secondaryFeatured or popular
   const editorsPicks = (secondaryFeatured.length > 0 ? secondaryFeatured : popular).slice(0, 3);
 
-  // Active feed items based on selected tab: Latest, Trending, or Most Read
   const activeFeedStories =
     activeFeedTab === 'trending'
-      ? trending.slice(0, 6)
+      ? trending.slice(0, 9)
       : activeFeedTab === 'popular'
-        ? popular.slice(0, 6)
-        : latest.slice(0, 6);
+        ? popular.slice(0, 9)
+        : latest.slice(0, 9);
 
-  // Breaking news items on the right side of the Top Stories feed
   const breakingList = (safeData.trending.length > 0 ? safeData.trending : latest).slice(0, 4);
 
   return (
@@ -381,11 +363,8 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         schemaData={orgSchema}
       />
 
-      {/* =========================================================================
-          1. AURORA PULSE HERO SECTION (Matching User Attached Inspiration Mockup)
-      ========================================================================= */}
+      {/* 1. AURORA PULSE HERO SECTION */}
       <section className="relative aurora-hero-backdrop text-white pt-8 pb-20 sm:pb-24 px-4 sm:px-6 lg:px-10 overflow-hidden">
-        {/* Subtle background ambient orbs */}
         <div
           aria-hidden="true"
           className="absolute -top-40 -left-40 w-96 h-96 bg-[#F62970]/20 rounded-full blur-3xl pointer-events-none"
@@ -398,7 +377,6 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         <div className="max-w-[1400px] mx-auto relative z-10">
           {heroArticle ? (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
-              {/* Left: Headline, Category, Read Time, Excerpt, Gradient CTA */}
               <div className="lg:col-span-5 space-y-5">
                 <div className="flex items-center gap-3">
                   <span className="px-3 py-1 rounded-full bg-white/10 text-white text-xs font-bold uppercase tracking-wider backdrop-blur-md border border-white/15">
@@ -411,7 +389,9 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                 </div>
 
                 <h1 className="font-headline text-[32px] sm:text-[44px] lg:text-[48px] font-black leading-[1.08] text-white tracking-[-0.03em]">
-                  {heroArticle.title}
+                  <Link to={`/post/${heroArticle.slug}`} className="hover:text-[#FF9138] transition-colors">
+                    {heroArticle.title}
+                  </Link>
                 </h1>
 
                 {heroArticle.excerpt && (
@@ -441,13 +421,17 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                 </div>
               </div>
 
-              {/* Center: Featured Image */}
               <div className="lg:col-span-4 relative flex items-center justify-center">
-                <div className="w-full rounded-3xl overflow-hidden relative shadow-2xl border border-white/20 group">
+                <Link
+                  to={`/post/${heroArticle.slug}`}
+                  className="block w-full rounded-3xl overflow-hidden relative shadow-2xl border border-white/20 group"
+                >
                   <EditorialImage
                     src={heroArticle.featuredImage}
                     alt={heroArticle.featuredImageAlt || heroArticle.title}
                     aspectClass="aspect-[4/3] sm:aspect-[16/11]"
+                    width={1200}
+                    height={825}
                     priority
                     surface="dark"
                     className="border-0 rounded-3xl"
@@ -456,10 +440,9 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                     aria-hidden="true"
                     className="absolute inset-0 bg-gradient-to-t from-[#130D2B]/80 via-transparent to-transparent pointer-events-none"
                   />
-                </div>
+                </Link>
               </div>
 
-              {/* Right: Floating Editor's Picks Glass Panel */}
               {editorsPicks.length > 0 && (
                 <div className="lg:col-span-3">
                   <aside className="glass-panel-dark rounded-3xl p-5 shadow-2xl border border-white/15 space-y-4">
@@ -494,7 +477,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                 {error && (
                   <button
                     type="button"
-                    onClick={() => void loadFrontPage()}
+                    onClick={() => void loadFrontPage(false)}
                     className="aurora-cta-btn px-7 py-3.5 rounded-full font-bold text-sm inline-flex items-center gap-2 cursor-pointer shadow-lg"
                   >
                     <span>Retry Loading</span>
@@ -513,9 +496,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         </div>
       </section>
 
-      {/* =========================================================================
-          2. FLOATING CATEGORY GLASS RIBBON (Synced to live Firestore categories)
-      ========================================================================= */}
+      {/* 2. FLOATING CATEGORY GLASS RIBBON */}
       {categories.length > 0 && (
         <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 -mt-10 sm:-mt-12 relative z-30 mb-14">
           <nav
@@ -551,17 +532,12 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         </div>
       )}
 
-      {/* =========================================================================
-          3. TOP STORIES SECTION (Matching Reference Section with Breaking Widget)
-      ========================================================================= */}
+      {/* 3. TOP STORIES / LATEST SECTION */}
       <section className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 mb-16">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Main Top Stories (Left Column) */}
           <div className="lg:col-span-8 space-y-6">
-            {/* Section Header + Filter Tabs */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-black/8">
-              <div className="flex items-center gap-2.5">
-                {/* Twin slanted magenta accent marks */}
+              <div className="flex items-center gap-3">
                 <div className="flex items-center gap-1 shrink-0" aria-hidden="true">
                   <span className="w-1.5 h-6 bg-[#F62970] rounded-xs -skew-x-12 transform inline-block" />
                   <span className="w-1.5 h-6 bg-[#F62970] rounded-xs -skew-x-12 transform inline-block" />
@@ -569,9 +545,14 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                 <h2 className="font-headline text-2xl sm:text-3xl font-extrabold text-[#17152B]">
                   Top Stories
                 </h2>
+                <Link
+                  to="/latest"
+                  className="text-xs font-bold uppercase tracking-wider text-[#F62970] hover:underline ml-2"
+                >
+                  All Latest →
+                </Link>
               </div>
 
-              {/* Filter Pills: Latest, Trending, Most Read */}
               <div className="flex items-center gap-1.5 bg-black/[0.04] p-1 rounded-full text-xs font-bold">
                 <button
                   type="button"
@@ -609,13 +590,12 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
               </div>
             </div>
 
-            {/* Grid of Top Stories */}
             {error ? (
               <div className="aurora-card p-8 text-center space-y-3 border border-[#F62970]/20">
                 <p className="text-sm font-semibold text-[#17152B]">{error}</p>
                 <button
                   type="button"
-                  onClick={() => void loadFrontPage()}
+                  onClick={() => void loadFrontPage(false)}
                   className="px-6 py-2.5 text-xs font-bold uppercase tracking-wider aurora-cta-btn rounded-full cursor-pointer"
                 >
                   Retry Loading Edition
@@ -634,20 +614,17 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
             )}
           </div>
 
-          {/* Right Column: Breaking News Widget Banner & List */}
           <aside className="lg:col-span-4 space-y-4">
-            {/* Vivid Electric Magenta Breaking News Banner (Reference UI) */}
             <div className="bg-gradient-to-r from-[#E11D48] to-[#F62970] text-white rounded-2xl p-4 flex items-center justify-between font-headline font-bold shadow-md shadow-[#F62970]/25">
               <div className="flex items-center gap-2 text-sm sm:text-base">
                 <Radio className="w-4 h-4 animate-pulse" />
                 <span>Breaking News</span>
               </div>
-              <Link to="/trending" className="text-white/80 hover:text-white transition-colors">
+              <Link to="/trending" ariaLabel="View Trending News" className="text-white/80 hover:text-white transition-colors">
                 <ArrowRight className="w-4 h-4" />
               </Link>
             </div>
 
-            {/* Stacked Breaking News Cards */}
             <div className="aurora-card p-4 space-y-3">
               {breakingList.length === 0 ? (
                 <p className="text-xs text-[#777489] text-center py-4">
@@ -662,8 +639,10 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                   >
                     <EditorialImage
                       src={item.featuredImage}
-                      alt={item.title}
+                      alt={item.featuredImageAlt || item.title}
                       aspectClass="w-18 h-14"
+                      width={72}
+                      height={56}
                       className="rounded-xl border-0 shrink-0"
                     />
                     <div className="min-w-0 flex-1">
@@ -684,14 +663,10 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         </div>
       </section>
 
-      {/* Leaderboard Advertisement Slot */}
       <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 mb-16">
         <AdSlot variant="leaderboard" />
       </div>
 
-      {/* =========================================================================
-          4. TECHNOLOGY & BUSINESS SECTION (Editorial Split Layout)
-      ========================================================================= */}
       {techBusiness.length > 0 && (
         <section className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 mb-16">
           <div className="flex items-center justify-between pb-4 border-b border-black/8 mb-8">
@@ -728,9 +703,6 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         </section>
       )}
 
-      {/* =========================================================================
-          5. WORLD NEWS & GEOPOLITICS TRIPTYCH
-      ========================================================================= */}
       {worldNews.length > 0 && (
         <section className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 mb-16">
           <div className="flex items-center justify-between pb-4 border-b border-black/8 mb-8">
@@ -759,9 +731,6 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         </section>
       )}
 
-      {/* =========================================================================
-          6. CULTURE, SPORTS & ENTERTAINMENT
-      ========================================================================= */}
       {entertainmentSports.length > 0 && (
         <section className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 mb-16">
           <div className="flex items-center justify-between pb-4 border-b border-black/8 mb-8">
@@ -792,7 +761,6 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         </section>
       )}
 
-      {/* 7. Letterpress / Aurora Newsletter Subscription Box */}
       {newsletterSection}
     </div>
   );

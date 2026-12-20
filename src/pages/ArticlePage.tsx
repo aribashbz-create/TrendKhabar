@@ -1,37 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, Bookmark, Check, Clock, Copy, Flame, Share2 } from 'lucide-react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard, formatEditorialDate } from '../components/ArticleCard.tsx';
 import { ArticleComments } from '../components/ArticleComments.tsx';
 import { EditorialImage } from '../components/EditorialImage.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { usePublicRuntime, type PublicAuthUser } from '../lib/publicRuntime.tsx';
+import { Link } from '../lib/router.tsx';
+import { sanitizeClientHtml } from '../lib/safeHtml.ts';
 import { getCanonicalOrigin } from '../lib/seo.ts';
 import {
-  auth,
-  deleteSavedBookmark,
-  fetchSavedBookmarks,
-  googleFirebaseSignIn,
-  saveArticleBookmark,
-} from '../lib/firebase.ts';
-import { Link } from '../lib/router.tsx';
-import { trackPublicPageView } from '../lib/analyticsTracker.ts';
-import {
   authorToSlug,
-  getArticleBySlug,
-  getTrendingArticles,
-  incrementArticleView,
-} from '../lib/newsStore.ts';
-import { sanitizeClientHtml } from '../lib/safeHtml.ts';
+  formatMetaDescription,
+  formatMetaTitle,
+  normalizeSingleSpaces,
+} from '../lib/sharedUtils.ts';
+import { useSsrData, type ArticleDetailData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData } from '../types/news.ts';
-
-interface ArticleResponse {
-  article: Article;
-  related: Article[];
-  trending?: Article[];
-  previousArticle: Article | null;
-  nextArticle: Article | null;
-}
 
 export function ArticlePage({
   slug,
@@ -40,22 +25,27 @@ export function ArticlePage({
   slug: string;
   bootstrap: BootstrapData | null;
 }) {
-  const [data, setData] = useState<ArticleResponse | null>(null);
+  const ssrData = useSsrData();
+  const runtime = usePublicRuntime();
+  const ssrArticle =
+    ssrData?.route.kind === 'article' && ssrData.route.slug === slug ? ssrData.route.data : undefined;
+
+  const [data, setData] = useState<ArticleDetailData | null>(ssrArticle ?? null);
   const [trendingFallback, setTrendingFallback] = useState<Article[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [notFound, setNotFound] = useState(false);
+  const [loading, setLoading] = useState(ssrArticle === undefined);
+  const [notFound, setNotFound] = useState(ssrArticle === null);
   const [copied, setCopied] = useState(false);
-  const [googleUser, setGoogleUser] = useState<User | null>(auth.currentUser);
+  const [authUser, setAuthUser] = useState<PublicAuthUser | null>(null);
   const [bookmarked, setBookmarked] = useState(false);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
   const [readProgress, setReadProgress] = useState(0);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setGoogleUser(u);
+    if (!runtime.onAuthChange) return;
+    return runtime.onAuthChange((u) => {
+      setAuthUser(u);
     });
-    return unsub;
-  }, []);
+  }, [runtime]);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -71,60 +61,73 @@ export function ArticlePage({
   }, [slug]);
 
   useEffect(() => {
-    if (!googleUser || !data?.article?.slug) {
+    if (!authUser || !data?.article?.slug || !runtime.isArticleBookmarked) {
       setBookmarked(false);
       return;
     }
     let active = true;
-    void fetchSavedBookmarks(googleUser.uid)
-      .then((items) => {
-        if (active) {
-          setBookmarked(items.some((b) => b.articleSlug === data.article.slug));
-        }
+    void runtime
+      .isArticleBookmarked(authUser.uid, data.article.slug)
+      .then((found) => {
+        if (active) setBookmarked(found);
       })
-      .catch(() => {
-        // Handled silently
-      });
+      .catch(() => {});
     return () => {
       active = false;
     };
-  }, [googleUser, data?.article?.slug]);
+  }, [authUser, data?.article?.slug, runtime]);
 
   useEffect(() => {
+    if (!runtime.getArticleBySlug) return;
     let active = true;
-    setLoading(true);
-    setNotFound(false);
+    const hasMatchingSsr =
+      ssrData?.route.kind === 'article' && ssrData.route.slug === slug && ssrData.route.data !== undefined;
+
+    if (!hasMatchingSsr) {
+      setLoading(true);
+      setNotFound(false);
+    }
 
     Promise.all([
-      getArticleBySlug(slug),
-      getTrendingArticles({ sort: 'newest', limit: 5 }).catch(() => ({ items: [] })),
+      runtime.getArticleBySlug(slug),
+      runtime.getTrendingArticles
+        ? runtime.getTrendingArticles({ sort: 'newest', limit: 5 }).catch(() => ({
+            items: [],
+            total: 0,
+            page: 1,
+            totalPages: 1,
+          }))
+        : Promise.resolve({ items: [], total: 0, page: 1, totalPages: 1 }),
     ])
       .then(([articleRes, trendingRes]) => {
         if (!active) return;
         if (!articleRes) {
           setNotFound(true);
+          setData(null);
           return;
         }
         setData(articleRes);
         setTrendingFallback(trendingRes.items || []);
 
-        void incrementArticleView(articleRes.article.id).then((incremented) => {
-          if (!active || !incremented) return;
-          setData((prev) =>
-            prev && prev.article.id === articleRes.article.id
-              ? {
-                  ...prev,
-                  article: {
-                    ...prev.article,
-                    viewsCount: prev.article.viewsCount + 1,
-                  },
-                }
-              : prev,
-          );
-        });
+        if (runtime.incrementArticleView) {
+          void runtime.incrementArticleView(articleRes.article.id).then((incremented) => {
+            if (!active || !incremented) return;
+            setData((prev) =>
+              prev && prev.article.id === articleRes.article.id
+                ? {
+                    ...prev,
+                    article: {
+                      ...prev.article,
+                      viewsCount: prev.article.viewsCount + 1,
+                    },
+                  }
+                : prev,
+            );
+          });
+        }
       })
       .catch(() => {
-        if (active) setNotFound(true);
+        if (active && !hasMatchingSsr) setNotFound(true);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -132,19 +135,21 @@ export function ArticlePage({
     return () => {
       active = false;
     };
-  }, [slug]);
+  }, [slug, runtime, ssrData]);
 
   useEffect(() => {
-    if (!data?.article) return;
-    return trackPublicPageView({
+    if (!data?.article || !runtime.trackPublicPageView) return;
+    return runtime.trackPublicPageView({
       path: `/post/${data.article.slug}`,
       articleSlug: data.article.slug,
       articleTitle: data.article.title,
     });
-  }, [data?.article?.id, data?.article?.slug, data?.article?.title]);
+  }, [data?.article?.id, data?.article?.slug, data?.article?.title, runtime]);
 
   const { firstHalfHtml, secondHalfHtml } = useMemo(() => {
-    const cleaned = data?.article?.content ? sanitizeClientHtml(data.article.content) : '';
+    const cleaned = data?.article?.content
+      ? sanitizeClientHtml(data.article.content, data.article.featuredImageAlt || data.article.title)
+      : '';
     if (!cleaned) return { firstHalfHtml: '', secondHalfHtml: '' };
 
     const marker = '</p>';
@@ -164,9 +169,9 @@ export function ArticlePage({
       };
     }
     return { firstHalfHtml: cleaned, secondHalfHtml: '' };
-  }, [data?.article?.content]);
+  }, [data?.article?.content, data?.article?.featuredImageAlt, data?.article?.title]);
 
-  const siteName = bootstrap?.settings?.siteName || 'Trend Khabar';
+  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
 
   if (loading) {
     return (
@@ -187,6 +192,13 @@ export function ArticlePage({
   if (notFound || !data?.article) {
     return (
       <div className="max-w-2xl mx-auto px-4 py-24 text-center">
+        <SeoHead
+          title={formatMetaTitle('Story Not Found', siteName)}
+          description="This dispatch may have been relocated or is currently undergoing editorial review."
+          canonicalPath={`/post/${slug}`}
+          noIndex
+          siteName={siteName}
+        />
         <h1 className="font-headline text-[36px] font-black text-[#17152B] mb-3">
           Story Not Found
         </h1>
@@ -208,7 +220,7 @@ export function ArticlePage({
     .filter((t) => t.id !== article.id)
     .slice(0, 5);
 
-  const origin = getCanonicalOrigin();
+  const origin = getCanonicalOrigin(ssrData?.origin);
   const canonicalPath = `/post/${article.slug}`;
   const shareUrl = `${origin}${canonicalPath}`;
 
@@ -223,26 +235,17 @@ export function ArticlePage({
   };
 
   const handleToggleBookmark = async () => {
-    if (bookmarkBusy) return;
+    if (bookmarkBusy || !runtime.toggleArticleBookmark) return;
     setBookmarkBusy(true);
     try {
-      let currentUser = auth.currentUser;
-      if (!currentUser) {
-        const res = await googleFirebaseSignIn();
-        currentUser = res?.user ?? null;
-      }
-      if (!currentUser) return;
-      if (bookmarked) {
-        const bookmarkId = article.slug.slice(0, 128);
-        await deleteSavedBookmark(currentUser.uid, bookmarkId);
-        setBookmarked(false);
-      } else {
-        await saveArticleBookmark(currentUser.uid, {
-          articleSlug: article.slug,
-          articleTitle: article.title,
-          categoryName: article.category?.name || 'News',
-        });
-        setBookmarked(true);
+      const next = await runtime.toggleArticleBookmark({
+        slug: article.slug,
+        title: article.title,
+        categoryName: article.category?.name || 'News',
+        currentlyBookmarked: bookmarked,
+      });
+      if (typeof next === 'boolean') {
+        setBookmarked(next);
       }
     } catch {
       // Ignored
@@ -251,26 +254,33 @@ export function ArticlePage({
     }
   };
 
-  const authorSlug = authorToSlug(article.authorName);
+  const cleanAuthorName = normalizeSingleSpaces(article.authorName) || 'Editorial Desk';
+  const authorSlug = authorToSlug(cleanAuthorName);
   const authorUrl = `${origin}/author/${authorSlug}`;
   const publishedIso = article.publishedAt || article.createdAt;
+  const seoTitleFormatted = formatMetaTitle(article.seoTitle || article.title, siteName, 60);
+  const seoDescFormatted = formatMetaDescription(
+    article.seoDescription || article.excerpt,
+    bootstrap?.settings?.defaultSeoDescription || '',
+    160,
+  );
 
   const schemas = [
     {
       '@context': 'https://schema.org',
       '@type': 'NewsArticle',
-      headline: article.seoTitle || article.title,
-      description: article.seoDescription || article.excerpt,
+      headline: normalizeSingleSpaces(article.seoTitle || article.title),
+      description: seoDescFormatted,
       image: article.featuredImage
         ? article.featuredImage.startsWith('http')
           ? [article.featuredImage]
           : [`${origin}${article.featuredImage}`]
         : [`${origin}/Khabar-01.png`],
       datePublished: publishedIso,
-      dateModified: article.updatedAt,
+      dateModified: article.updatedAt || publishedIso,
       author: {
         '@type': 'Person',
-        name: article.authorName,
+        name: cleanAuthorName,
         url: authorUrl,
       },
       publisher: {
@@ -306,7 +316,7 @@ export function ArticlePage({
         {
           '@type': 'ListItem',
           position: article.category ? 3 : 2,
-          name: article.title,
+          name: normalizeSingleSpaces(article.title),
           item: shareUrl,
         },
       ],
@@ -324,9 +334,12 @@ export function ArticlePage({
     },
   ];
 
+  const hasSameCategoryRelated = related.some(
+    (item) => article.category?.slug && item.categorySlug === article.category.slug,
+  );
+
   return (
     <article className="bg-[#F5F4FA] text-[#17152B] pb-20">
-      {/* Top Aurora Reading Progress Indicator */}
       <div
         aria-hidden="true"
         className="fixed top-0 left-0 z-50 h-[3.5px] bg-gradient-to-r from-[#FF9138] to-[#F62970] transition-[width] duration-150 ease-out"
@@ -334,23 +347,22 @@ export function ArticlePage({
       />
 
       <SeoHead
-        title={`${article.seoTitle || article.title} — ${siteName}`}
-        description={article.seoDescription || article.excerpt}
+        title={seoTitleFormatted}
+        description={seoDescFormatted}
         canonicalPath={canonicalPath}
         type="article"
         image={article.featuredImage}
         siteName={siteName}
         twitterSite={bootstrap?.settings?.twitterHandle}
         publishedTime={publishedIso}
-        modifiedTime={article.updatedAt}
+        modifiedTime={article.updatedAt || publishedIso}
         section={article.category?.name}
-        author={article.authorName}
+        author={cleanAuthorName}
         schemaData={schemas}
       />
 
       <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 pt-8 sm:pt-12">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-          {/* Main Article Column (70%) */}
           <div className="lg:col-span-8 min-w-0">
             {/* Breadcrumb Navigation */}
             <nav
@@ -377,7 +389,7 @@ export function ArticlePage({
               </span>
             </nav>
 
-            {/* Kicker badges with Aurora Pulse Styling */}
+            {/* Kicker badges */}
             <div className="flex flex-wrap items-center gap-2.5 text-xs font-bold mb-4">
               {article.category && (
                 <Link
@@ -408,7 +420,7 @@ export function ArticlePage({
               {article.title}
             </h1>
 
-            {/* Subtitle / Excerpt */}
+            {/* Excerpt */}
             {article.excerpt && (
               <p className="text-[19px] sm:text-[21px] font-normal leading-relaxed text-[#777489] mb-6 max-w-[68ch]">
                 {article.excerpt}
@@ -424,17 +436,25 @@ export function ArticlePage({
                     to={`/author/${authorSlug}`}
                     className="hover:text-[#F62970] hover:underline transition-colors"
                   >
-                    {article.authorName}
+                    {cleanAuthorName}
                   </Link>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span>
-                    Published {formatEditorialDate(article.publishedAt || article.createdAt)}
+                    Published{' '}
+                    <time dateTime={publishedIso}>
+                      {formatEditorialDate(publishedIso)}
+                    </time>
                   </span>
                   {article.updatedAt && (
                     <>
                       <span aria-hidden="true" className="text-black/20">·</span>
-                      <span>Updated {formatEditorialDate(article.updatedAt)}</span>
+                      <span>
+                        Updated{' '}
+                        <time dateTime={article.updatedAt}>
+                          {formatEditorialDate(article.updatedAt)}
+                        </time>
+                      </span>
                     </>
                   )}
                   <span aria-hidden="true" className="text-black/20">·</span>
@@ -444,12 +464,11 @@ export function ArticlePage({
                   </span>
                   <span aria-hidden="true" className="text-black/20">·</span>
                   <span className="font-tabular font-semibold">
-                    {article.viewsCount.toLocaleString()} reads
+                    {article.viewsCount.toLocaleString('en-US')} reads
                   </span>
                 </div>
               </div>
 
-              {/* Action Buttons: Share, Bookmark, Copy */}
               <div className="flex flex-wrap items-center gap-2">
                 <a
                   href={`https://twitter.com/intent/tweet?text=${encodeURIComponent(article.title)}&url=${encodeURIComponent(shareUrl)}`}
@@ -508,6 +527,8 @@ export function ArticlePage({
                   src={article.featuredImage}
                   alt={article.featuredImageAlt || article.title}
                   aspectClass="aspect-[16/9]"
+                  width={1200}
+                  height={675}
                   priority
                 />
                 {article.featuredImageAlt && (
@@ -534,7 +555,6 @@ export function ArticlePage({
                 />
               )}
 
-              {/* Tags / Topics */}
               {article.tags && article.tags.length > 0 && (
                 <div className="mt-12 pt-6 border-t border-black/8 flex flex-wrap items-center gap-2 text-xs font-bold text-[#777489]">
                   <span className="text-[#17152B] mr-1">Topics:</span>
@@ -550,14 +570,12 @@ export function ArticlePage({
                 </div>
               )}
 
-              {/* Reader Comments (moderated before appearing publicly) */}
               <ArticleComments
                 postSlug={article.slug}
                 postTitle={article.title}
                 commentsEnabled={bootstrap?.settings?.commentsEnabled !== false}
               />
 
-              {/* Previous / Next Story Navigation */}
               {(previousArticle || nextArticle) && (
                 <nav
                   aria-label="Article Pagination"
@@ -594,11 +612,9 @@ export function ArticlePage({
             </div>
           </div>
 
-          {/* Sticky Sidebar (30%) */}
           <aside className="lg:col-span-4 lg:sticky lg:top-24 space-y-6">
             <AdSlot variant="sidebar-rect" />
 
-            {/* Trending Desk Glass Card */}
             <div className="aurora-card p-6 shadow-md">
               <div className="flex items-center justify-between pb-3.5 border-b border-black/8 mb-3">
                 <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#F62970]">
@@ -639,10 +655,18 @@ export function ArticlePage({
 
       {/* Related Articles Grid */}
       {related.length > 0 && (
-        <section className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 mt-20 pt-12 border-t border-black/8">
+        <section
+          aria-labelledby="related-articles-heading"
+          className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 mt-20 pt-12 border-t border-black/8"
+        >
           <div className="flex items-center justify-between mb-8">
-            <h2 className="font-headline text-2xl sm:text-3xl font-extrabold text-[#17152B]">
-              More from {article.category?.name || 'the Newsroom'}
+            <h2
+              id="related-articles-heading"
+              className="font-headline text-2xl sm:text-3xl font-extrabold text-[#17152B]"
+            >
+              {hasSameCategoryRelated && article.category?.name
+                ? `Related Articles — ${article.category.name}`
+                : 'Related Articles'}
             </h2>
             {article.category && (
               <Link

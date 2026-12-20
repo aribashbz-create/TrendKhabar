@@ -1,44 +1,67 @@
 import { useEffect, useState } from 'react';
 import { Search } from 'lucide-react';
 import { ArticleCard } from '../components/ArticleCard.tsx';
+import { PaginationNav } from '../components/PaginationNav.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
-import { getPublicTags, searchPublicArticles } from '../lib/newsStore.ts';
+import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { useRouter } from '../lib/router.tsx';
+import { formatMetaTitle, normalizeSingleSpaces } from '../lib/sharedUtils.ts';
+import { useSsrData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData, Tag } from '../types/news.ts';
 
 export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   const { search, navigate } = useRouter();
+  const ssrData = useSsrData();
+  const { searchPublicArticles, getPublicTags } = usePublicRuntime();
   const params = new URLSearchParams(search);
   const initialQ = params.get('q') || '';
   const initialCat = params.get('category') || '';
   const initialTag = params.get('tag') || '';
+  const rawPage = Number(params.get('page') || '1');
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+
+  const ssrSearch =
+    ssrData?.route.kind === 'search' &&
+    ssrData.route.q === initialQ &&
+    ssrData.route.categorySlug === initialCat &&
+    ssrData.route.tagSlug === initialTag &&
+    ssrData.route.page === page
+      ? ssrData.route
+      : undefined;
 
   const [queryInput, setQueryInput] = useState(initialQ);
   const [selectedCat, setSelectedCat] = useState(initialCat);
   const [selectedTag, setSelectedTag] = useState(initialTag);
-  const [page, setPage] = useState(1);
-  const [items, setItems] = useState<Article[]>([]);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-  const [tags, setTags] = useState<Tag[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [items, setItems] = useState<Article[]>(ssrSearch?.data.items ?? []);
+  const [total, setTotal] = useState(ssrSearch?.data.total ?? 0);
+  const [totalPages, setTotalPages] = useState(ssrSearch?.data.totalPages ?? 1);
+  const [tags, setTags] = useState<Tag[]>(ssrSearch?.tags ?? []);
+  const [loading, setLoading] = useState(ssrSearch === undefined);
 
   useEffect(() => {
     setQueryInput(initialQ);
     setSelectedCat(initialCat);
     setSelectedTag(initialTag);
-    setPage(1);
   }, [initialQ, initialCat, initialTag]);
 
   useEffect(() => {
+    if (!getPublicTags) return;
     void getPublicTags()
       .then((res) => setTags(res))
       .catch(() => {});
-  }, []);
+  }, [getPublicTags]);
 
   useEffect(() => {
+    if (!searchPublicArticles) return;
     let active = true;
-    setLoading(true);
+    const hasMatchingSsr =
+      ssrData?.route.kind === 'search' &&
+      ssrData.route.q === initialQ &&
+      ssrData.route.categorySlug === initialCat &&
+      ssrData.route.tagSlug === initialTag &&
+      ssrData.route.page === page;
+
+    if (!hasMatchingSsr) setLoading(true);
     searchPublicArticles({
       q: initialQ,
       categorySlug: initialCat,
@@ -54,7 +77,7 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         }
       })
       .catch(() => {
-        if (active) {
+        if (active && !hasMatchingSsr) {
           setItems([]);
           setTotal(0);
           setTotalPages(1);
@@ -67,14 +90,19 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     return () => {
       active = false;
     };
-  }, [initialQ, initialCat, initialTag, page]);
+  }, [initialQ, initialCat, initialTag, page, searchPublicArticles, ssrData]);
 
-  const applySearch = (nextQ: string, nextCat: string, nextTag: string) => {
+  const buildSearchHref = (nextQ: string, nextCat: string, nextTag: string, nextPage = 1) => {
     const qs = new URLSearchParams();
     if (nextQ.trim()) qs.set('q', nextQ.trim());
     if (nextCat) qs.set('category', nextCat);
     if (nextTag) qs.set('tag', nextTag);
-    navigate(`/search${qs.toString() ? `?${qs.toString()}` : ''}`);
+    if (nextPage > 1) qs.set('page', String(nextPage));
+    return `/search${qs.toString() ? `?${qs.toString()}` : ''}`;
+  };
+
+  const applySearch = (nextQ: string, nextCat: string, nextTag: string) => {
+    navigate(buildSearchHref(nextQ, nextCat, nextTag, 1));
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -82,19 +110,19 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     applySearch(queryInput, selectedCat, selectedTag);
   };
 
-  const siteName = bootstrap?.settings?.siteName || 'Trend Khabar';
+  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
   const categories = bootstrap?.categories || [];
 
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] pb-20">
       <SeoHead
-        title={`Search Archive${initialQ ? `: ${initialQ}` : ''} — ${siteName}`}
+        title={formatMetaTitle(`Search Archive${initialQ ? `: ${initialQ}` : ''}`, siteName, 60)}
         description="Search articles, investigations, topics, categories, and tags across Trend Khabar."
         canonicalPath="/search"
         noIndex
+        siteName={siteName}
       />
 
-      {/* Aurora Search Header Banner */}
       <section className="aurora-hero-backdrop text-white pt-12 pb-14 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
         <div className="max-w-[1100px] mx-auto relative z-10">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-white text-xs font-bold uppercase tracking-wider mb-3 backdrop-blur-md border border-white/15">
@@ -145,7 +173,6 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
             </div>
           </form>
 
-          {/* Trending Topics Pills */}
           {tags.length > 0 && (
             <div className="mt-5 flex flex-wrap items-center gap-2 text-xs">
               <span className="font-bold text-white/70 mr-1">Trending Topics:</span>
@@ -175,7 +202,6 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         </div>
       </section>
 
-      {/* Results Section */}
       <div className="max-w-[1100px] mx-auto px-4 sm:px-6 lg:px-10 pt-10">
         <div className="flex items-center justify-between pb-4 border-b border-black/8 mb-6">
           <span className="text-sm font-medium text-[#777489]">
@@ -232,33 +258,13 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
           </div>
         )}
 
-        {/* Pagination */}
-        {totalPages > 1 && (
-          <div className="mt-12 pt-6 border-t border-black/8 flex items-center justify-between">
-            <span className="text-sm font-medium text-[#777489]">
-              Page <strong className="text-[#17152B]">{page}</strong> of{' '}
-              <strong className="text-[#17152B]">{totalPages}</strong>
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="px-5 py-2 text-xs font-bold uppercase tracking-wider rounded-full bg-white border border-black/8 text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] disabled:opacity-40 cursor-pointer shadow-xs"
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="px-5 py-2 text-xs font-bold uppercase tracking-wider rounded-full bg-white border border-black/8 text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] disabled:opacity-40 cursor-pointer shadow-xs"
-              >
-                Next
-              </button>
-            </div>
-          </div>
-        )}
+        <div className="mt-6">
+          <PaginationNav
+            page={page}
+            totalPages={totalPages}
+            buildHref={(p) => buildSearchHref(initialQ, initialCat, initialTag, p)}
+          />
+        </div>
       </div>
     </div>
   );

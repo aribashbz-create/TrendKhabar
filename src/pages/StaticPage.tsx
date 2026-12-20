@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import { Check, Mail } from 'lucide-react';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { getCanonicalOrigin } from '../lib/seo.ts';
 import {
-  auth,
+  formatMetaDescription,
+  formatMetaTitle,
+  normalizeSingleSpaces,
   PUBLIC_EDITORIAL_EMAIL,
   sanitizePublicEmail,
-} from '../lib/firebase.ts';
-import { saveContactInquiryRecord } from '../lib/newsStore.ts';
+} from '../lib/sharedUtils.ts';
+import { useSsrData } from '../lib/ssrContext.tsx';
 import type { BootstrapData } from '../types/news.ts';
 
 type StaticSlug =
@@ -25,7 +28,9 @@ export function StaticPage({
   pageKey: StaticSlug;
   bootstrap: BootstrapData | null;
 }) {
-  const siteName = bootstrap?.settings?.siteName || 'Trend Khabar';
+  const ssrData = useSsrData();
+  const { saveContactInquiry } = usePublicRuntime();
+  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
   const contactEmail = sanitizePublicEmail(
     bootstrap?.settings?.contactEmail || PUBLIC_EDITORIAL_EMAIL,
   );
@@ -60,22 +65,23 @@ export function StaticPage({
       return;
     }
 
-    const user = auth.currentUser;
-    if (user?.emailVerified) {
+    if (saveContactInquiry) {
       setStatus({ type: 'sending' });
       try {
-        await saveContactInquiryRecord(user, {
+        const saved = await saveContactInquiry({
           senderName: form.name,
           senderEmail: form.email,
           subject: form.subject,
           message: form.message,
-          sentViaGmail: false,
         });
-        setStatus({
-          type: 'success',
-          message: `Your message has been saved for the newsroom. Automated email alerts are not configured on this server; you can also email ${contactEmail} directly if urgent.`,
-        });
-        setForm({ name: '', email: '', subject: '', message: '' });
+        if (saved) {
+          setStatus({
+            type: 'success',
+            message: `Your message has been saved for the newsroom. Automated email alerts are not configured on this server; you can also email ${contactEmail} directly if urgent.`,
+          });
+          setForm({ name: '', email: '', subject: '', message: '' });
+          return;
+        }
       } catch (err) {
         setStatus({
           type: 'error',
@@ -85,8 +91,8 @@ export function StaticPage({
               : 'Unable to save your message. Please email the newsroom directly.',
           mailtoHref: buildMailtoHref(),
         });
+        return;
       }
-      return;
     }
 
     setStatus({
@@ -216,7 +222,7 @@ export function StaticPage({
   };
 
   const doc = contentMap[pageKey];
-  const origin = getCanonicalOrigin();
+  const origin = getCanonicalOrigin(ssrData?.origin);
   const canonicalPath = `/${pageKey}`;
   const canonicalUrl = `${origin}${canonicalPath}`;
 
@@ -261,8 +267,8 @@ export function StaticPage({
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-12 bg-[#FFFFFF]">
       <SeoHead
-        title={`${doc.title} — ${siteName}`}
-        description={doc.subtitle}
+        title={formatMetaTitle(doc.title, siteName, 60)}
+        description={formatMetaDescription(doc.subtitle, '', 160)}
         canonicalPath={canonicalPath}
         siteName={siteName}
         twitterSite={bootstrap?.settings?.twitterHandle}

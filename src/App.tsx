@@ -1,24 +1,40 @@
-import { lazy, Suspense, useCallback, useEffect, useState, type ComponentType } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ComponentType } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { GoogleIntegrationsHead } from './components/GoogleIntegrationsHead.tsx';
-import { SiteChrome } from './components/SiteChrome.tsx';
+import { isArticleRoute, PublicNewsApp } from './components/PublicNewsApp.tsx';
 import { trackPublicPageView } from './lib/analyticsTracker.ts';
 import {
   clearChunkReloadMarker,
   isChunkLoadError,
   tryReloadForChunkError,
 } from './lib/chunkRecovery.ts';
-import { resolveGoogleRedirectSignIn } from './lib/firebase.ts';
-import { getPublicBootstrap } from './lib/newsStore.ts';
+import {
+  auth,
+  fetchSavedBookmarks,
+  googleFirebaseSignIn,
+  initWorkspaceAuth,
+  resolveGoogleRedirectSignIn,
+  saveArticleBookmark,
+  deleteSavedBookmark,
+} from './lib/firebase.ts';
+import {
+  getActiveSponsorBanners,
+  getApprovedArticleComments,
+  getArticleBySlug,
+  getAuthorArticles,
+  getCategoryArticles,
+  getHomeData,
+  getLatestArticles,
+  getPublicBootstrap,
+  getPublicTags,
+  getTrendingArticles,
+  incrementArticleView,
+  saveContactInquiryRecord,
+  searchPublicArticles,
+} from './lib/newsStore.ts';
+import { PublicRuntimeProvider, type PublicRuntimeActions } from './lib/publicRuntime.tsx';
 import { RouterProvider, useRouter } from './lib/router.tsx';
-import { ArticlePage } from './pages/ArticlePage.tsx';
-import { AuthorPage } from './pages/AuthorPage.tsx';
-import { CategoryPage } from './pages/CategoryPage.tsx';
-import { HomePage } from './pages/HomePage.tsx';
-import { NotFoundPage } from './pages/NotFoundPage.tsx';
-import { SearchPage } from './pages/SearchPage.tsx';
-import { StaticPage } from './pages/StaticPage.tsx';
-import { TrendingPage } from './pages/TrendingPage.tsx';
+import { SsrDataProvider, type SsrPayload } from './lib/ssrContext.tsx';
 import type { BootstrapData } from './types/news.ts';
 
 function lazyWithRetry<T extends ComponentType<any>>(
@@ -49,30 +65,24 @@ function RouteLoadingFallback({ dark = false }: { dark?: boolean }) {
         dark ? 'bg-[#F5F5F7] text-[#6E6E73]' : 'bg-[#F5F4FA] text-[#777489]'
       }`}
     >
-      <div className="w-7 h-7 rounded-full border-2 border-current border-t-transparent animate-spin" aria-label="Loading page" />
+      <div
+        className="w-7 h-7 rounded-full border-2 border-current border-t-transparent animate-spin"
+        aria-label="Loading page"
+      />
     </div>
   );
 }
 
-function isArticleRoute(pathname: string): boolean {
-  return (
-    pathname.startsWith('/post/') ||
-    pathname.startsWith('/news/') ||
-    pathname.startsWith('/article/') ||
-    pathname.startsWith('/blog/')
-  );
-}
-
-function AppRoutes() {
+function AppRoutes({ initialBootstrap }: { initialBootstrap: BootstrapData | null }) {
   const { pathname } = useRouter();
-  const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
+  const [bootstrap, setBootstrap] = useState<BootstrapData | null>(initialBootstrap);
 
   const loadBootstrap = useCallback(async (fromServer = false) => {
     try {
       const data = await getPublicBootstrap(fromServer ? { fromServer: true } : undefined);
       setBootstrap(data);
     } catch {
-      // Handled gracefully by page components
+      // Handled gracefully by SSR payload or page components
     }
   }, []);
 
@@ -110,61 +120,85 @@ function AppRoutes() {
     );
   }
 
-  let content = <HomePage bootstrap={bootstrap} />;
-
-  if (pathname === '/' || pathname === '') {
-    content = <HomePage bootstrap={bootstrap} />;
-  } else if (pathname === '/trending') {
-    content = <TrendingPage bootstrap={bootstrap} />;
-  } else if (pathname.startsWith('/category/')) {
-    const slug = decodeURIComponent(pathname.replace('/category/', '').split('/')[0]);
-    content = <CategoryPage slug={slug} bootstrap={bootstrap} />;
-  } else if (pathname.startsWith('/author/')) {
-    const slug = decodeURIComponent(pathname.replace('/author/', '').split('/')[0]);
-    content = <AuthorPage slug={slug} bootstrap={bootstrap} />;
-  } else if (isArticleRoute(pathname)) {
-    const slug = decodeURIComponent(
-      pathname.replace(/^\/(post|news|article|blog)\//, '').split('/')[0],
-    );
-    content = <ArticlePage slug={slug} bootstrap={bootstrap} />;
-  } else if (pathname === '/search') {
-    content = <SearchPage bootstrap={bootstrap} />;
-  } else if (
-    pathname === '/about' ||
-    pathname === '/contact' ||
-    pathname === '/privacy-policy' ||
-    pathname === '/terms' ||
-    pathname === '/editorial-policy' ||
-    pathname === '/disclaimer'
-  ) {
-    const key = pathname.slice(1) as
-      | 'about'
-      | 'contact'
-      | 'privacy-policy'
-      | 'terms'
-      | 'editorial-policy'
-      | 'disclaimer';
-    content = <StaticPage pageKey={key} bootstrap={bootstrap} />;
-  } else {
-    content = <NotFoundPage bootstrap={bootstrap} />;
-  }
-
   return (
     <>
       {headIntegrations}
-      <SiteChrome bootstrap={bootstrap}>
-        <Suspense fallback={<RouteLoadingFallback />}>{content}</Suspense>
-      </SiteChrome>
+      <PublicNewsApp pathname={pathname} bootstrap={bootstrap} />
     </>
   );
 }
 
-export default function App() {
+export default function App({ initialSsrData = null }: { initialSsrData?: SsrPayload | null }) {
+  const runtimeActions = useMemo<PublicRuntimeActions>(
+    () => ({
+      getPublicBootstrap,
+      getHomeData,
+      getArticleBySlug,
+      getCategoryArticles,
+      getAuthorArticles,
+      getTrendingArticles,
+      getLatestArticles,
+      searchPublicArticles,
+      getPublicTags,
+      incrementArticleView,
+      getActiveSponsorBanners,
+      getApprovedArticleComments,
+      trackPublicPageView,
+      saveContactInquiry: async (input) => {
+        const current = auth.currentUser;
+        if (!current) return false;
+        await saveContactInquiryRecord(current, {
+          ...input,
+          sentViaGmail: false,
+        });
+        return true;
+      },
+      onAuthChange: (cb) =>
+        initWorkspaceAuth(
+          (user) => cb({ uid: user.uid, emailVerified: Boolean(user.emailVerified) }),
+          () => cb(null),
+        ),
+      isArticleBookmarked: async (uid, slug) => {
+        const items = await fetchSavedBookmarks(uid);
+        return items.some((b) => b.articleSlug === slug);
+      },
+      toggleArticleBookmark: async (input) => {
+        let currentUser = auth.currentUser;
+        if (!currentUser) {
+          const signInRes = await googleFirebaseSignIn();
+          if (!signInRes) return null;
+          currentUser = signInRes.user;
+        }
+        if (input.currentlyBookmarked) {
+          await deleteSavedBookmark(currentUser.uid, input.slug);
+          return false;
+        }
+        await saveArticleBookmark(currentUser.uid, {
+          articleSlug: input.slug,
+          articleTitle: input.title,
+          categoryName: input.categoryName,
+        });
+        return true;
+      },
+      resolveRedirectSignIn: async () => {
+        await resolveGoogleRedirectSignIn();
+      },
+    }),
+    [],
+  );
+
   return (
     <ErrorBoundary>
-      <RouterProvider>
-        <AppRoutes />
-      </RouterProvider>
+      <SsrDataProvider value={initialSsrData}>
+        <PublicRuntimeProvider value={runtimeActions}>
+          <RouterProvider
+            initialPathname={initialSsrData?.pathname ?? '/'}
+            initialSearch={initialSsrData?.search ?? ''}
+          >
+            <AppRoutes initialBootstrap={initialSsrData?.bootstrap ?? null} />
+          </RouterProvider>
+        </PublicRuntimeProvider>
+      </SsrDataProvider>
     </ErrorBoundary>
   );
 }

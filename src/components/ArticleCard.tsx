@@ -1,18 +1,10 @@
 import { ArrowUpRight, Clock, Flame } from 'lucide-react';
 import { Link } from '../lib/router.tsx';
+import { authorToSlug, formatEditorialDate } from '../lib/sharedUtils.ts';
 import type { Article } from '../types/news.ts';
 import { EditorialImage } from './EditorialImage.tsx';
 
-export function formatEditorialDate(dateStr?: string | null): string {
-  if (!dateStr) return '';
-  const d = new Date(dateStr);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-}
+export { formatEditorialDate };
 
 // Category accent colors mapped to Aurora Pulse palette
 function getCategoryColor(slug?: string) {
@@ -57,12 +49,12 @@ export function ArticleCard({
   variant = 'standard',
   surface = 'light',
   showTrendingCountdown = false,
-  index,
 }: ArticleCardProps) {
   const dateLabel = formatEditorialDate(article.publishedAt || article.createdAt);
   const categoryName = article.category?.name || 'Dispatch';
   const categorySlug = article.category?.slug;
   const articleUrl = `/post/${article.slug}`;
+  const authorUrl = `/author/${authorToSlug(article.authorName)}`;
   const catColors = getCategoryColor(categorySlug);
   const isDark = surface === 'dark';
 
@@ -75,8 +67,11 @@ export function ArticleCard({
           <img
             src={article.featuredImage}
             alt={article.featuredImageAlt || article.title}
+            width={80}
+            height={64}
             className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-110"
             loading="lazy"
+            decoding="async"
           />
         </Link>
 
@@ -116,6 +111,8 @@ export function ArticleCard({
               src={article.featuredImage}
               alt={article.featuredImageAlt || article.title}
               aspectClass="aspect-[16/10]"
+              width={800}
+              height={500}
             />
           </Link>
         </div>
@@ -155,8 +152,13 @@ export function ArticleCard({
           </div>
 
           <div className="mt-3.5 pt-3 border-t border-black/6 flex items-center justify-between text-xs text-[#777489] font-medium">
-            <span>By <strong className="text-[#17152B] font-bold">{article.authorName}</strong></span>
-            <span className="font-tabular">{article.viewsCount.toLocaleString()} views</span>
+            <span>
+              By{' '}
+              <Link to={authorUrl} className="text-[#17152B] font-bold hover:text-[#F62970] hover:underline">
+                {article.authorName}
+              </Link>
+            </span>
+            <span className="font-tabular">{article.viewsCount.toLocaleString('en-US')} views</span>
           </div>
         </div>
       </article>
@@ -173,6 +175,8 @@ export function ArticleCard({
               src={article.featuredImage}
               alt={article.featuredImageAlt || article.title}
               aspectClass="aspect-[16/10] lg:h-full"
+              width={1000}
+              height={625}
             />
           </Link>
         </div>
@@ -205,7 +209,12 @@ export function ArticleCard({
           </div>
 
           <div className="mt-6 pt-4 border-t border-black/8 flex items-center justify-between text-xs text-[#777489] font-medium">
-            <span>By <strong className="text-[#17152B] font-bold">{article.authorName}</strong></span>
+            <span>
+              By{' '}
+              <Link to={authorUrl} className="text-[#17152B] font-bold hover:text-[#F62970] hover:underline">
+                {article.authorName}
+              </Link>
+            </span>
             <span className="inline-flex items-center gap-1 font-semibold text-[#17152B]">
               <Clock className="w-3.5 h-3.5 text-[#F62970]" />
               {article.readingTimeMinutes} min read
@@ -226,6 +235,8 @@ export function ArticleCard({
               src={article.featuredImage}
               alt={article.featuredImageAlt || article.title}
               aspectClass="aspect-[16/9]"
+              width={1200}
+              height={675}
               priority
             />
           </Link>
@@ -258,7 +269,12 @@ export function ArticleCard({
 
         <div className="flex items-center justify-between pt-5 mt-5 border-t border-black/8 text-sm">
           <div className="flex items-center gap-2.5 text-xs text-[#777489]">
-            <span>By <strong className="text-[#17152B] font-bold">{article.authorName}</strong></span>
+            <span>
+              By{' '}
+              <Link to={authorUrl} className="text-[#17152B] font-bold hover:text-[#F62970] hover:underline">
+                {article.authorName}
+              </Link>
+            </span>
             <span>·</span>
             <span className="inline-flex items-center gap-1 font-semibold text-[#17152B]">
               <Clock className="w-3.5 h-3.5 text-[#F62970]" />
@@ -285,7 +301,9 @@ export function ArticleCard({
         <EditorialImage
           src={article.featuredImage}
           alt={article.featuredImageAlt || article.title}
-          aspectClass={variant === 'featured' ? 'aspect-[16/10]' : 'aspect-[16/10]'}
+          aspectClass="aspect-[16/10]"
+          width={800}
+          height={500}
         />
       </Link>
 
@@ -321,7 +339,12 @@ export function ArticleCard({
       </p>
 
       <div className="mt-auto pt-3 border-t border-black/6 text-xs text-[#777489] flex items-center justify-between">
-        <span className="truncate">By <strong className="text-[#17152B] font-bold">{article.authorName}</strong></span>
+        <span className="truncate">
+          By{' '}
+          <Link to={authorUrl} className="text-[#17152B] font-bold hover:text-[#F62970] hover:underline">
+            {article.authorName}
+          </Link>
+        </span>
         {dateLabel && <span className="shrink-0">{dateLabel}</span>}
       </div>
     </article>

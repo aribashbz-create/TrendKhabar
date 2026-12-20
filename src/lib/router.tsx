@@ -12,13 +12,23 @@ const RouterContext = createContext<RouterContextValue>({
   navigate: () => {},
 });
 
-export function RouterProvider({ children }: { children: ReactNode }) {
+export function RouterProvider({
+  children,
+  initialPathname = '/',
+  initialSearch = '',
+}: {
+  children: ReactNode;
+  initialPathname?: string;
+  initialSearch?: string;
+}) {
   const [locationState, setLocationState] = useState(() => ({
-    pathname: window.location.pathname || '/',
-    search: window.location.search || '',
+    pathname:
+      typeof window !== 'undefined' ? window.location.pathname || '/' : initialPathname || '/',
+    search: typeof window !== 'undefined' ? window.location.search || '' : initialSearch || '',
   }));
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
     const onPopState = () => {
       setLocationState({
         pathname: window.location.pathname || '/',
@@ -30,6 +40,7 @@ export function RouterProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const navigate = useCallback((to: string) => {
+    if (typeof window === 'undefined') return;
     if (to.startsWith('http://') || to.startsWith('https://')) {
       window.location.assign(to);
       return;
@@ -66,18 +77,21 @@ export function Link({
   children,
   onClick,
   ariaLabel,
+  ariaCurrent,
 }: {
   to: string;
   className?: string;
   children: ReactNode;
   onClick?: () => void;
   ariaLabel?: string;
+  ariaCurrent?: 'page' | 'step' | 'location' | 'date' | 'time' | 'true' | 'false';
 }) {
   const { navigate } = useRouter();
   return (
     <a
       href={to}
       aria-label={ariaLabel}
+      aria-current={ariaCurrent}
       className={className}
       onClick={(e) => {
         if (

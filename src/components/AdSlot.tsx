@@ -1,10 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
-import {
-  getActiveSponsorBanners,
-  isSponsorBannerLiveNow,
-  normalizeAssetUrl,
-} from '../lib/newsStore.ts';
+import { usePublicRuntime } from '../lib/publicRuntime.tsx';
+import { normalizeAssetUrl } from '../lib/sharedUtils.ts';
 import type { SponsorBanner, SponsorPlacement } from '../types/news.ts';
 
 interface AdSlotProps {
@@ -12,28 +9,36 @@ interface AdSlotProps {
   className?: string;
 }
 
+function isSponsorBannerLiveClient(banner: SponsorBanner, nowMs = Date.now()): boolean {
+  if (!banner.isActive) return false;
+  if (banner.startAtMs && banner.startAtMs > nowMs) return false;
+  if (banner.endAtMs && banner.endAtMs <= nowMs) return false;
+  return true;
+}
+
 /**
  * AdSense Auto Ads remain loaded globally from index.html.
  * Manual placements render the highest-priority active & in-schedule sponsor
- * banner configured in Admin → Ads & Sponsors, and stay unrendered when empty
+ * banner configured in Admin -> Ads & Sponsors, and stay unrendered when empty
  * or expired so readers never see dead placeholder boxes.
  */
 export function AdSlot({ variant, className = '' }: AdSlotProps) {
+  const { getActiveSponsorBanners } = usePublicRuntime();
   const [banner, setBanner] = useState<SponsorBanner | null>(null);
 
   useEffect(() => {
+    if (!getActiveSponsorBanners) return;
     let active = true;
     let expiryTimer: number | undefined;
 
     void getActiveSponsorBanners().then((items) => {
       if (!active) return;
       const match =
-        items.find((item) => item.placement === variant && isSponsorBannerLiveNow(item)) || null;
+        items.find((item) => item.placement === variant && isSponsorBannerLiveClient(item)) || null;
       setBanner(match);
 
       if (match?.endAtMs) {
         const msRemaining = match.endAtMs - Date.now();
-        // Auto-hide without requiring a page reload if a campaign expires within the next 6 hours.
         if (msRemaining > 0 && msRemaining <= 6 * 60 * 60 * 1000) {
           expiryTimer = window.setTimeout(() => {
             if (active) setBanner(null);
@@ -46,9 +51,9 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
       active = false;
       if (expiryTimer !== undefined) window.clearTimeout(expiryTimer);
     };
-  }, [variant]);
+  }, [variant, getActiveSponsorBanners]);
 
-  if (!banner || !isSponsorBannerLiveNow(banner)) {
+  if (!banner || !isSponsorBannerLiveClient(banner)) {
     return null;
   }
 
@@ -57,16 +62,16 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
     ? `${banner.advertiserName} · ${banner.title}`
     : banner.title;
 
-  const aspectClass =
+  const dimensions =
     variant === 'top-banner'
-      ? 'aspect-[970/90] sm:aspect-[10/1] max-h-[116px]'
+      ? { aspectClass: 'aspect-[970/90] sm:aspect-[10/1] max-h-[116px]', w: 970, h: 90 }
       : variant === 'leaderboard'
-        ? 'aspect-[728/90] max-h-[120px]'
+        ? { aspectClass: 'aspect-[728/90] max-h-[120px]', w: 728, h: 90 }
         : variant === 'in-article'
-          ? 'aspect-[16/5] max-h-[200px]'
+          ? { aspectClass: 'aspect-[16/5] max-h-[200px]', w: 800, h: 250 }
           : variant === 'sidebar-tall'
-            ? 'aspect-[300/600] max-h-[420px]'
-            : 'aspect-[6/5] max-h-[280px]';
+            ? { aspectClass: 'aspect-[300/600] max-h-[420px]', w: 300, h: 600 }
+            : { aspectClass: 'aspect-[6/5] max-h-[280px]', w: 300, h: 250 };
 
   return (
     <aside
@@ -89,10 +94,12 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
             <ExternalLink className="w-3 h-3 shrink-0 opacity-60 group-hover:opacity-100" />
           </span>
         </div>
-        <div className={`w-full ${aspectClass} overflow-hidden bg-white`}>
+        <div className={`w-full ${dimensions.aspectClass} overflow-hidden bg-white`}>
           <img
             src={imageSrc}
             alt={banner.altText || banner.title}
+            width={dimensions.w}
+            height={dimensions.h}
             loading={variant === 'top-banner' ? 'eager' : 'lazy'}
             decoding="async"
             referrerPolicy="no-referrer"

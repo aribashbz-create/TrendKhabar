@@ -1,14 +1,15 @@
 import { useState } from 'react';
 import { ArrowLeft, Compass, Flame, HelpCircle, Search } from 'lucide-react';
 import { SeoHead } from '../components/SeoHead.tsx';
-import { useRouter } from '../lib/router.tsx';
+import { Link, useRouter } from '../lib/router.tsx';
+import { formatMetaTitle, normalizeSingleSpaces } from '../lib/sharedUtils.ts';
 import type { BootstrapData } from '../types/news.ts';
 
 export function NotFoundPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   const { navigate } = useRouter();
   const [searchQuery, setSearchQuery] = useState('');
 
-  const siteName = bootstrap?.settings?.siteName || 'Trend Khabar';
+  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
   const categories = bootstrap?.categories || [];
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -23,13 +24,13 @@ export function NotFoundPage({ bootstrap }: { bootstrap: BootstrapData | null })
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] min-h-[70vh] pb-24">
       <SeoHead
-        title={`404 — Page Not Found | ${siteName}`}
+        title={formatMetaTitle('404 — Page Not Found', siteName, 60)}
         description="The requested news report, category, or page could not be located on Trend Khabar."
         canonicalPath="/404"
         noIndex
+        siteName={siteName}
       />
 
-      {/* Header Banner */}
       <section className="aurora-hero-backdrop text-white pt-14 pb-16 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
         <div className="max-w-[800px] mx-auto text-center relative z-10">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 text-white text-xs font-bold uppercase tracking-wider mb-5 backdrop-blur-md border border-white/15">
@@ -45,7 +46,6 @@ export function NotFoundPage({ bootstrap }: { bootstrap: BootstrapData | null })
             The article, investigative dispatch, or editorial page you are looking for may have been archived, renamed, or moved.
           </p>
 
-          {/* Quick Search */}
           <form
             onSubmit={handleSearchSubmit}
             className="max-w-md mx-auto flex items-center bg-white/10 border border-white/20 rounded-full p-1.5 backdrop-blur-md focus-within:border-[#F62970] focus-within:ring-2 focus-within:ring-[#F62970]/30 transition-all"
@@ -70,7 +70,6 @@ export function NotFoundPage({ bootstrap }: { bootstrap: BootstrapData | null })
         </div>
       </section>
 
-      {/* Helpful Navigation & Categories */}
       <div className="max-w-[800px] mx-auto px-4 sm:px-6 pt-12">
         <div className="aurora-card p-8 sm:p-10 text-center space-y-6">
           <h2 className="font-headline text-[22px] sm:text-[26px] font-extrabold text-[#17152B]">
@@ -78,32 +77,29 @@ export function NotFoundPage({ bootstrap }: { bootstrap: BootstrapData | null })
           </h2>
 
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() => navigate('/')}
+            <Link
+              to="/"
               className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-xs font-bold uppercase tracking-wider text-white aurora-cta-btn cursor-pointer shadow-sm"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Back to Front Page</span>
-            </button>
+            </Link>
 
-            <button
-              type="button"
-              onClick={() => navigate('/trending')}
+            <Link
+              to="/trending"
               className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-xs font-bold uppercase tracking-wider text-[#17152B] bg-white border border-black/10 hover:border-[#F62970] hover:text-[#F62970] transition-colors cursor-pointer shadow-xs"
             >
               <Flame className="w-4 h-4 text-[#F62970]" />
               <span>Trending Desk</span>
-            </button>
+            </Link>
 
-            <button
-              type="button"
-              onClick={() => navigate('/search')}
+            <Link
+              to="/latest"
               className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-xs font-bold uppercase tracking-wider text-[#17152B] bg-white border border-black/10 hover:border-[#6a24d2] hover:text-[#6a24d2] transition-colors cursor-pointer shadow-xs"
             >
               <Compass className="w-4 h-4 text-[#6a24d2]" />
-              <span>Explore Archive</span>
-            </button>
+              <span>Latest Dispatches</span>
+            </Link>
           </div>
 
           {categories.length > 0 && (
@@ -113,14 +109,13 @@ export function NotFoundPage({ bootstrap }: { bootstrap: BootstrapData | null })
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 {categories.map((cat) => (
-                  <button
+                  <Link
                     key={cat.id}
-                    type="button"
-                    onClick={() => navigate(`/category/${cat.slug}`)}
+                    to={`/category/${cat.slug}`}
                     className="px-4 py-1.5 rounded-full text-xs font-semibold bg-[#F5F4FA] text-[#17152B] hover:bg-[#6a24d2]/10 hover:text-[#6a24d2] transition-colors cursor-pointer"
                   >
                     {cat.name}
-                  </button>
+                  </Link>
                 ))}
               </div>
             </div>

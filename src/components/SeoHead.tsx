@@ -1,5 +1,10 @@
 import { useEffect } from 'react';
 import { getCanonicalOrigin } from '../lib/seo.ts';
+import {
+  formatMetaDescription,
+  formatMetaTitle,
+  normalizeSingleSpaces,
+} from '../lib/sharedUtils.ts';
 
 interface SeoHeadProps {
   title: string;
@@ -48,7 +53,11 @@ export function SeoHead({
   schemaData,
 }: SeoHeadProps) {
   useEffect(() => {
-    document.title = title;
+    const cleanSiteName = normalizeSingleSpaces(siteName) || 'Trend Khabar';
+    const cleanTitle = formatMetaTitle(title, cleanSiteName, 60);
+    const cleanDescription = formatMetaDescription(description, '', 160);
+
+    document.title = cleanTitle;
     const origin = getCanonicalOrigin();
     const canonicalUrl = `${origin}${canonicalPath ?? window.location.pathname}`;
     const resolvedImage = image
@@ -57,17 +66,17 @@ export function SeoHead({
         : `${origin}${image}`
       : `${origin}/Khabar-01.png`;
 
-    setMetaTag('name', 'description', description);
-    setMetaTag('property', 'og:title', title);
-    setMetaTag('property', 'og:description', description);
+    setMetaTag('name', 'description', cleanDescription);
+    setMetaTag('property', 'og:title', cleanTitle);
+    setMetaTag('property', 'og:description', cleanDescription);
     setMetaTag('property', 'og:type', type);
     setMetaTag('property', 'og:url', canonicalUrl);
-    setMetaTag('property', 'og:site_name', siteName);
+    setMetaTag('property', 'og:site_name', cleanSiteName);
     setMetaTag('property', 'og:image', resolvedImage);
 
     setMetaTag('name', 'twitter:card', 'summary_large_image');
-    setMetaTag('name', 'twitter:title', title);
-    setMetaTag('name', 'twitter:description', description);
+    setMetaTag('name', 'twitter:title', cleanTitle);
+    setMetaTag('name', 'twitter:description', cleanDescription);
     setMetaTag('name', 'twitter:image', resolvedImage);
     if (twitterSite && twitterSite.trim()) {
       setMetaTag('name', 'twitter:site', twitterSite.trim());
@@ -94,7 +103,7 @@ export function SeoHead({
     }
 
     if (author) {
-      setMetaTag('name', 'author', author);
+      setMetaTag('name', 'author', normalizeSingleSpaces(author));
     } else {
       removeMetaTag('name', 'author');
     }

@@ -2,8 +2,13 @@ import { useState, useEffect, type ReactNode } from 'react';
 import { Bell, ChevronLeft, ChevronRight, Menu, Search, X } from 'lucide-react';
 import { AdSlot } from './AdSlot.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
-import { sanitizePublicEmail } from '../lib/firebase.ts';
 import { Link, useRouter } from '../lib/router.tsx';
+import {
+  formatEditorialFullDate,
+  normalizeSingleSpaces,
+  sanitizePublicEmail,
+} from '../lib/sharedUtils.ts';
+import { useSsrData } from '../lib/ssrContext.tsx';
 import type { BootstrapData } from '../types/news.ts';
 
 interface SiteChromeProps {
@@ -13,6 +18,7 @@ interface SiteChromeProps {
 
 export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
   const { pathname, navigate } = useRouter();
+  const ssrData = useSsrData();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -93,18 +99,16 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
   const socialLinkedInUrl = safeExternalUrl(socialLinks.linkedin);
   const socialYouTubeUrl = safeExternalUrl(socialLinks.youtube);
 
-  const todayFormatted = new Date().toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  const referenceNowMs = ssrData?.nowMs ?? Date.now();
+  const todayFormatted = formatEditorialFullDate(referenceNowMs);
+  const currentYear = new Date(referenceNowMs).getUTCFullYear();
+  const cleanSiteName = normalizeSingleSpaces(settings?.siteName) || 'Trend Khabar';
 
   const isHome = pathname === '/';
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F5F4FA] text-[#17152B]">
-      {/* 1. Top Aurora Information Bar (Reference UI) */}
+      {/* 1. Top Aurora Information Bar */}
       <div className="bg-[#100B24] border-b border-white/8 text-white text-xs relative z-50">
         <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 h-10 flex items-center justify-between gap-4">
           {/* Left: Live Updates pill + Ticker headlines */}
@@ -200,21 +204,20 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
       {/* 2. Main Aurora Navigation Bar (Midnight Indigo with Glassmorphism) */}
       <header className="sticky top-0 z-40 bg-[#130D2B]/95 backdrop-blur-xl border-b border-white/10 text-white shadow-xl">
         <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 h-[76px] flex items-center justify-between gap-6">
-          {/* Brand Wordmark (Twin slanted bars + Trend Khabar) */}
+          {/* Brand Wordmark */}
           <Link
             to="/"
             className="flex items-center shrink-0 py-1 whitespace-nowrap group focus:outline-none"
-            aria-label="Trend Khabar Home"
+            ariaLabel="Trend Khabar Home"
           >
             <BrandLogo variant="header" />
           </Link>
 
-          {/* Center Navigation Links (Matching Reference UI) */}
+          {/* Center Navigation Links */}
           <nav
             aria-label="Primary Navigation"
             className="hidden xl:flex items-center gap-2 text-[15px] font-semibold tracking-[-0.01em]"
           >
-            {/* Active "Home" pill with soft magenta glow */}
             <Link
               to="/"
               className={`px-4 py-1.5 rounded-full text-sm font-bold transition-all ${
@@ -246,7 +249,6 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
 
           {/* Right Action Icons: Search, Notifications, Hamburger */}
           <div className="flex items-center gap-2.5 shrink-0">
-            {/* Search Trigger Icon */}
             <button
               type="button"
               onClick={() => setSearchOpen((prev) => !prev)}
@@ -256,7 +258,6 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
               <Search className="w-5 h-5" />
             </button>
 
-            {/* Notification Bell with unread dot (Reference UI) */}
             <div className="relative">
               <button
                 type="button"
@@ -298,7 +299,6 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
               )}
             </div>
 
-            {/* Publisher Console Quick Link */}
             <Link
               to="/admin"
               className="hidden md:inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold uppercase tracking-wider text-white/90 border border-white/15 rounded-full hover:border-[#F62970] hover:text-[#F62970] transition-colors"
@@ -306,7 +306,6 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
               Admin Desk
             </Link>
 
-            {/* Mobile Menu Trigger */}
             <button
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
@@ -383,6 +382,13 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
                 Home Frontpage
               </Link>
               <Link
+                to="/latest"
+                onClick={() => setMobileMenuOpen(false)}
+                className="block py-2.5 text-base font-bold text-white hover:text-[#F62970]"
+              >
+                Latest Dispatches
+              </Link>
+              <Link
                 to="/trending"
                 onClick={() => setMobileMenuOpen(false)}
                 className="block py-2.5 text-base font-bold text-[#FF9138] hover:text-[#F62970]"
@@ -423,7 +429,7 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
         )}
       </header>
 
-      {/* Top Website Sponsored Banner (renders only when a live top-banner campaign is active) */}
+      {/* Top Website Sponsored Banner */}
       <div className="max-w-[1400px] w-full mx-auto px-4 sm:px-6 lg:px-10">
         <AdSlot variant="top-banner" className="pt-4 pb-1" />
       </div>
@@ -433,7 +439,6 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
 
       {/* 3. Luxury Aurora Footer */}
       <footer className="bg-[#100B24] text-white mt-24 border-t border-white/10 relative overflow-hidden">
-        {/* Subtle background ambient glow */}
         <div
           aria-hidden="true"
           className="absolute inset-0 pointer-events-none opacity-20"
@@ -447,7 +452,7 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
           <div className="grid grid-cols-1 md:grid-cols-12 gap-10 pb-12 border-b border-white/10">
             {/* Col 1: Brand & Mission */}
             <div className="md:col-span-4 space-y-4">
-              <Link to="/" className="inline-block py-1" aria-label="Trend Khabar Home">
+              <Link to="/" className="inline-block py-1" ariaLabel="Trend Khabar Home">
                 <BrandLogo variant="footer" />
               </Link>
               <p className="text-[15px] text-white/70 leading-relaxed max-w-sm">
@@ -473,6 +478,9 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
               <div className="grid grid-cols-2 gap-y-3 gap-x-6 text-sm">
                 <Link to="/trending" className="text-white font-bold hover:text-[#FF9138]">
                   🔥 Trending Atelier
+                </Link>
+                <Link to="/latest" className="text-white/85 font-semibold hover:text-white">
+                  Latest Archive
                 </Link>
                 {categories.map((cat) => (
                   <Link
@@ -560,7 +568,7 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
 
           {/* Bottom Copyright and Legal */}
           <div className="pt-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-white/50">
-            <p>© {new Date().getFullYear()} {settings?.siteName || 'Trend Khabar'}. All rights reserved.</p>
+            <p>© {currentYear} {cleanSiteName}. All rights reserved.</p>
             <div className="flex flex-wrap items-center gap-6">
               <Link to="/about" className="hover:text-white">About Us</Link>
               <Link to="/editorial-policy" className="hover:text-white">Editorial Policy</Link>
