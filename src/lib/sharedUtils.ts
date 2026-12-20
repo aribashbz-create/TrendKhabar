@@ -1,4 +1,4 @@
-import * as sanitizeHtml from 'sanitize-html';
+import sanitizeHtml from 'sanitize-html';
 import type { SiteSettings, Tag } from '../types/news.ts';
 
 export const PUBLIC_EDITORIAL_EMAIL = 'Admin@trendkhabar.com';
