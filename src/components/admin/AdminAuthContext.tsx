@@ -18,7 +18,6 @@ import {
   isAllowedAdminLoginEmail,
   isAuthorizedAdminUser,
   PUBLIC_EDITORIAL_EMAIL,
-  refreshAdminEmailVerificationStatus,
   resendAdminVerificationEmail,
   sendAdminPasswordReset,
   toGoogleSessionUser,
@@ -66,8 +65,6 @@ export interface AdminAuthContextValue {
   requestPasswordReset: (email: string) => Promise<void>;
   /** Sends a verification email for the exact authorized Admin account. */
   resendVerificationEmail: () => Promise<boolean>;
-  /** Reloads the Firebase user and checks whether email verification is complete. */
-  refreshVerificationStatus: () => Promise<boolean>;
   /** Signs out the current Firebase Auth session completely. */
   logout: () => Promise<void>;
   /** Re-checks Firebase Auth readiness and returns current Firebase user. */
@@ -192,13 +189,6 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     return resendAdminVerificationEmail(currentUser);
   }, [currentUser]);
 
-  const refreshVerificationStatus = useCallback(async (): Promise<boolean> => {
-    if (!currentUser) return false;
-    const allowed = await refreshAdminEmailVerificationStatus(currentUser);
-    await evaluateUserAuthorization(currentUser);
-    return allowed;
-  }, [currentUser, evaluateUserAuthorization]);
-
   const requestPasswordReset = useCallback(async (email: string): Promise<void> => {
     setResettingPassword(true);
     setAuthError('');
@@ -241,7 +231,6 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       signInWithEmail,
       requestPasswordReset,
       resendVerificationEmail,
-      refreshVerificationStatus,
       logout,
       ensureAuthReady,
       clearAuthError,
@@ -261,7 +250,6 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       signInWithEmail,
       requestPasswordReset,
       resendVerificationEmail,
-      refreshVerificationStatus,
       logout,
       ensureAuthReady,
       clearAuthError,
