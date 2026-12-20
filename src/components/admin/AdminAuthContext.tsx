@@ -18,6 +18,8 @@ import {
   isAllowedAdminLoginEmail,
   isAuthorizedAdminUser,
   PUBLIC_EDITORIAL_EMAIL,
+  refreshAdminEmailVerificationStatus,
+  resendAdminVerificationEmail,
   sendAdminPasswordReset,
   toGoogleSessionUser,
   UNAUTHORIZED_ADMIN_EMAIL_MESSAGE,
@@ -62,6 +64,10 @@ export interface AdminAuthContextValue {
   signInWithEmail: (email: string, password: string) => Promise<User | null>;
   /** Sends a password reset link via Firebase Auth without leaking account existence. */
   requestPasswordReset: (email: string) => Promise<void>;
+  /** Sends a verification email for the exact authorized Admin account. */
+  resendVerificationEmail: () => Promise<boolean>;
+  /** Reloads the Firebase user and checks whether email verification is complete. */
+  refreshVerificationStatus: () => Promise<boolean>;
   /** Signs out the current Firebase Auth session completely. */
   logout: () => Promise<void>;
   /** Re-checks Firebase Auth readiness and returns current Firebase user. */
@@ -182,6 +188,17 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
     [evaluateUserAuthorization],
   );
 
+  const resendVerificationEmail = useCallback(async (): Promise<boolean> => {
+    return resendAdminVerificationEmail(currentUser);
+  }, [currentUser]);
+
+  const refreshVerificationStatus = useCallback(async (): Promise<boolean> => {
+    if (!currentUser) return false;
+    const allowed = await refreshAdminEmailVerificationStatus(currentUser);
+    await evaluateUserAuthorization(currentUser);
+    return allowed;
+  }, [currentUser, evaluateUserAuthorization]);
+
   const requestPasswordReset = useCallback(async (email: string): Promise<void> => {
     setResettingPassword(true);
     setAuthError('');
@@ -223,6 +240,8 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       resettingPassword,
       signInWithEmail,
       requestPasswordReset,
+      resendVerificationEmail,
+      refreshVerificationStatus,
       logout,
       ensureAuthReady,
       clearAuthError,
@@ -241,6 +260,8 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       resettingPassword,
       signInWithEmail,
       requestPasswordReset,
+      resendVerificationEmail,
+      refreshVerificationStatus,
       logout,
       ensureAuthReady,
       clearAuthError,
