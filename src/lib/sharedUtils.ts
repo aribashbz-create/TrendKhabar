@@ -549,20 +549,26 @@ export function cleanArticleBodyHtml(
  * Parse and serialize article HTML with the same allowlist on the server and client.
  * No DOM, window, or browser-only APIs are used, keeping SSR and hydration deterministic.
  */
+function isSafeRelativeArticleUrl(value: string): boolean {
+  return (
+    !value.startsWith('//') &&
+    !value.startsWith(String.fromCharCode(92)) &&
+    !/^[a-z][a-z0-9+.-]*:/i.test(value)
+  );
+}
+
 function safeArticleLinkHref(rawHref?: string): string {
   const href = (rawHref || '').trim();
   if (!href) return '';
-  if (/^(?:https?:\/\/|mailto:)/i.test(href)) return href;
-  if (/^(?:\/(?!\/)|\.\.?\/|[?#])/i.test(href)) return href;
-  return '';
+  if (/^https?:[/][/]/i.test(href) || /^mailto:/i.test(href)) return href;
+  return isSafeRelativeArticleUrl(href) ? href : '';
 }
 
 function safeArticleImageSrc(rawSrc?: string): string {
   const src = (rawSrc || '').trim();
   if (!src) return '';
-  if (/^https?:\/\//i.test(src)) return src;
-  if (/^(?:\/(?!\/)|\.\.?\/)/i.test(src)) return src;
-  return '';
+  if (/^https?:[/][/]/i.test(src)) return src;
+  return isSafeRelativeArticleUrl(src) ? src : '';
 }
 
 /**
@@ -619,8 +625,8 @@ export function sanitizeIsomorphicHtml(rawHtml: string, fallbackAlt = ''): strin
       img: (_tagName, attribs) => {
         const src = safeArticleImageSrc(attribs.src);
         const alt = cleanImageAltText(attribs.alt, fallbackAlt) || fallbackAlt;
-        const width = /^\d+$/.test(attribs.width || '') ? attribs.width : '1200';
-        const height = /^\d+$/.test(attribs.height || '') ? attribs.height : '675';
+        const width = /^\d+$/.test(attribs.width || '') ? (attribs.width || '1200') : '1200';
+        const height = /^\d+$/.test(attribs.height || '') ? (attribs.height || '675') : '675';
         return {
           tagName: 'img',
           attribs: {
