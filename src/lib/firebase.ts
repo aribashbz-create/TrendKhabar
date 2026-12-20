@@ -452,26 +452,6 @@ export async function resendAdminVerificationEmail(user: User | null): Promise<b
   }
 }
 
-/**
- * Reloads the Firebase user and refreshes the ID token after the verification link
- * has been opened. Returns true only when the exact configured Admin is verified.
- */
-export async function refreshAdminEmailVerificationStatus(user: User | null): Promise<boolean> {
-  const email = (user?.email || '').trim().toLowerCase();
-  if (
-    !user ||
-    user.isAnonymous ||
-    user.uid !== AUTHORIZED_ADMIN_UID ||
-    email !== AUTHORIZED_ADMIN_EMAIL
-  ) {
-    return false;
-  }
-
-  await user.reload();
-  await user.getIdToken(true);
-  return isAuthorizedAdminUser(user);
-}
-
 export async function sendAdminPasswordReset(email: string): Promise<void> {
   const trimmed = email.trim().toLowerCase();
   if (!trimmed || !trimmed.includes('@')) {
