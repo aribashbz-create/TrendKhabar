@@ -1743,7 +1743,7 @@ export async function runFullSeoSync(opts: {
         message: search.message,
         data: search as unknown as Record<string, unknown>,
       },
-      { adminBearerHeader: opts.adminBearerHeader, env: opts.env },
+      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: opts.env },
     ),
     writeSeoReportDocToFirestore(
       'indexing',
@@ -1754,7 +1754,7 @@ export async function runFullSeoSync(opts: {
         message: inspectionRes.message,
         data: inspectionRes as unknown as Record<string, unknown>,
       },
-      { adminBearerHeader: opts.adminBearerHeader, env: opts.env },
+      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: opts.env },
     ),
     writeSeoReportDocToFirestore(
       'sitemaps',
@@ -1765,7 +1765,7 @@ export async function runFullSeoSync(opts: {
         message: sitemapsRes.message,
         data: report.sitemaps as unknown as Record<string, unknown>,
       },
-      { adminBearerHeader: opts.adminBearerHeader, env: opts.env },
+      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: opts.env },
     ),
     writeSeoReportDocToFirestore(
       'summary',
@@ -1781,7 +1781,7 @@ export async function runFullSeoSync(opts: {
         message: `Health + 28d summary synced at ${new Date(nowMs).toISOString()}`,
         data: { health, syncedAtMs: nowMs },
       },
-      { adminBearerHeader: opts.adminBearerHeader, env: opts.env },
+      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: opts.env },
     ),
   ]);
 
