@@ -136,6 +136,8 @@ function AdminDashboardContent({
     resettingPassword,
     signInWithEmail,
     requestPasswordReset,
+    resendVerificationEmail,
+    refreshVerificationStatus,
     logout: authLogout,
     ensureAuthReady,
     clearAuthError,
@@ -147,6 +149,8 @@ function AdminDashboardContent({
   const [showPassword, setShowPassword] = useState(false);
   const [forgotPasswordMode, setForgotPasswordMode] = useState(false);
   const [resetSent, setResetSent] = useState(false);
+  const [verificationNotice, setVerificationNotice] = useState('');
+  const [verificationAction, setVerificationAction] = useState<'send' | 'check' | null>(null);
 
   const [profile, setProfile] = useState<Profile | null>(null);
 
@@ -330,6 +334,44 @@ function AdminDashboardContent({
       setResetSent(true);
     } catch {
       // authError is populated by AdminAuthContext
+    }
+  };
+
+  const handleResendVerificationEmail = async () => {
+    setVerificationAction('send');
+    setVerificationNotice('');
+    try {
+      const sent = await resendVerificationEmail();
+      setVerificationNotice(
+        sent
+          ? 'A verification link has been sent. Open the email, follow its link, then return here and check your status.'
+          : 'This account is already verified. Select “I have verified my email” to refresh your access.',
+      );
+    } catch (err) {
+      setVerificationNotice(
+        err instanceof Error ? err.message : 'Unable to send the verification email. Please try again.',
+      );
+    } finally {
+      setVerificationAction(null);
+    }
+  };
+
+  const handleRefreshVerificationStatus = async () => {
+    setVerificationAction('check');
+    setVerificationNotice('');
+    try {
+      const verified = await refreshVerificationStatus();
+      setVerificationNotice(
+        verified
+          ? 'Email verified. Your Admin Dashboard access is being restored.'
+          : 'Firebase still reports this email as unverified. Open the latest verification email, then try again.',
+      );
+    } catch (err) {
+      setVerificationNotice(
+        err instanceof Error ? err.message : 'Unable to refresh verification status. Please try again.',
+      );
+    } finally {
+      setVerificationAction(null);
     }
   };
 
@@ -710,6 +752,38 @@ function AdminDashboardContent({
               ? 'Please verify your email address before accessing the administration dashboard.'
               : 'This account is not authorized to access the administration dashboard.'}
           </p>
+          {rawFirebaseUser.uid === AUTHORIZED_ADMIN_UID && !rawFirebaseUser.emailVerified && (
+            <div className="space-y-3 pt-1">
+              {verificationNotice && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="rounded-xl border border-[#D2D2D7] bg-[#F5F5F7] px-4 py-3 text-sm text-[#424245]"
+                >
+                  {verificationNotice}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleResendVerificationEmail()}
+                disabled={verificationAction !== null}
+                className="w-full min-h-[44px] rounded-xl bg-[#0071E3] px-5 text-[15px] font-medium text-white hover:bg-[#0077ED] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {verificationAction === 'send' ? 'Sending verification email…' : 'Resend Verification Email'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRefreshVerificationStatus()}
+                disabled={verificationAction !== null}
+                className="w-full min-h-[44px] rounded-xl border border-[#D2D2D7] bg-white px-5 text-[15px] font-medium text-[#1D1D1F] hover:bg-[#F5F5F7] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {verificationAction === 'check' ? 'Checking…' : 'I Have Verified My Email — Check Again'}
+              </button>
+              <p className="text-xs leading-relaxed text-[#6E6E73]">
+                Check your inbox and spam folder. The verification link must be opened before your Admin access can be activated.
+              </p>
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <button
               type="button"
