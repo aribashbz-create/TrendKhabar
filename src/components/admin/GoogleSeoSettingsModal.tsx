@@ -202,18 +202,9 @@ export function GoogleSeoSettingsModal({
             </div>
           ) : (
             !error && (
-              <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FFF7ED] border border-[#FED7AA] rounded-xl px-4 py-3 text-sm text-[#9A3412]">
-                <span>
-                  Connect an authorized Google account once to save SEO settings.
-                </span>
-                <button
-                  type="button"
-                  disabled={connectingGoogle}
-                  onClick={() => void handleConnectGoogleInline()}
-                  className="min-h-[34px] px-3 rounded-lg text-sm font-medium bg-white border border-[#FED7AA] text-[#9A3412] hover:bg-[#FFEDD5] cursor-pointer disabled:opacity-50"
-                >
-                  {connectingGoogle ? 'Connecting...' : 'Connect Google'}
-                </button>
+              <div className="bg-[#FFF7ED] border border-[#FED7AA] rounded-xl px-4 py-3 text-sm text-[#9A3412]">
+                Read-only mode: saving SEO settings requires server-side database write credentials,
+                which are not configured for password-only sessions.
               </div>
             )
           )}

@@ -729,24 +729,15 @@ export function SettingsPanel({
             {hasGoogleAdmin ? (
               <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D] bg-[#ECFDF5] border border-[#A7F3D0] rounded-lg px-3 py-1">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Authorized Google account connected</span>
+                <span>Authorized Google backend connected</span>
               </span>
             ) : (
-              <span>
-                Connect Google once to enable saving website &amp; SEO settings to Cloud Firestore.
+              <span className="text-[#9A3412]">
+                Read-only mode: saving website &amp; SEO settings requires server-side database
+                write credentials.
               </span>
             )}
           </div>
-          {!hasGoogleAdmin && (
-            <button
-              type="button"
-              disabled={connectingGoogle || localConnecting}
-              onClick={() => void handleConnectGoogleInline()}
-              className="min-h-[36px] px-3.5 rounded-lg text-sm font-medium bg-[#EFF6FF] text-[#0071E3] hover:bg-[#DBEAFE] cursor-pointer disabled:opacity-50 whitespace-nowrap"
-            >
-              {connectingGoogle || localConnecting ? 'Connecting...' : 'Connect Google'}
-            </button>
-          )}
         </div>
 
         {error && (

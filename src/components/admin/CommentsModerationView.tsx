@@ -72,8 +72,12 @@ export function CommentsModerationView({
 
   if (!hasGoogleAdmin) {
     return (
-      <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 text-sm text-[#6E6E73]">
-        Connect an authorized Google account in the top bar to review and moderate reader comments.
+      <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 space-y-1.5 text-sm text-[#6E6E73]">
+        <p className="font-semibold text-[#1D1D1F]">Comment moderation unavailable in read-only mode</p>
+        <p>
+          Reviewing and moderating reader comments requires server-side database write credentials,
+          which are not configured for password-only sessions.
+        </p>
       </div>
     );
   }

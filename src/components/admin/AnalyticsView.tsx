@@ -984,18 +984,9 @@ export function AnalyticsView({
           </div>
 
           {!hasGoogleAdmin && !seoError && (
-            <div className="bg-[#FFF7ED] border border-[#FED7AA] rounded-xl px-4 py-3 text-sm text-[#9A3412] flex flex-wrap items-center justify-between gap-3">
-              <span>
-                Connect an authorized Google admin account once to save SEO settings to Cloud Firestore.
-              </span>
-              <button
-                type="button"
-                disabled={connectingGoogle || localConnectingGoogle}
-                onClick={() => void handleConnectGoogleInline()}
-                className="min-h-[36px] px-3.5 rounded-lg text-sm font-medium bg-white border border-[#FED7AA] text-[#9A3412] hover:bg-[#FFEDD5] cursor-pointer disabled:opacity-50 whitespace-nowrap"
-              >
-                {connectingGoogle || localConnectingGoogle ? 'Connecting...' : 'Connect Google'}
-              </button>
+            <div className="bg-[#FFF7ED] border border-[#FED7AA] rounded-xl px-4 py-3 text-sm text-[#9A3412]">
+              Read-only mode: saving SEO settings requires server-side database write credentials,
+              which are not configured for password-only sessions.
             </div>
           )}
 

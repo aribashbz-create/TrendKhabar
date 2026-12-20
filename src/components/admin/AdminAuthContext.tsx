@@ -45,11 +45,11 @@ export interface AdminAuthContextValue {
   firebaseUser: User | null;
   /** Verified Cloudflare/server username+password admin access session user. */
   secretUser: SecretAuthUser | null;
-  /** True only after both Firebase session restoration+check and server cookie check finish. */
+  /** True once either a valid admin session resolves OR both auth checks settle. */
   authReady: boolean;
-  /** Exact current step of the coordinated two-session login flow. */
+  /** Exact current step of the independent OR login flow. */
   authStep: AdminAuthStep;
-  /** True ONLY when BOTH authorized Firebase Google session AND Cloudflare admin cookie are valid. */
+  /** True when EITHER authorized Firebase Google session OR Cloudflare admin cookie is valid (and not explicitly logged out). */
   isAuthenticated: boolean;
   /** True when the Firebase Google backend session passes Firestore's isAdmin() authorization. */
   isAuthorizedAdmin: boolean;
@@ -91,6 +91,8 @@ export interface AdminAuthContextValue {
   disconnectGoogle: () => Promise<void>;
   /** Explicit admin logout; clears the Cloudflare admin access cookie ONLY (preserves Google Firebase session unless signOutFirebase is explicitly true). */
   logout: (options?: { signOutFirebase?: boolean }) => Promise<void>;
+  /** Clears the explicit logged-out flag when either session is already valid so the Dashboard opens immediately. */
+  resumeDashboardSession: () => void;
   /** Re-checks Firebase Auth readiness and returns current Firebase user (never treats loading as null). */
   ensureAuthReady: () => Promise<User | null>;
   clearAuthError: () => void;
@@ -190,9 +192,11 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
   const hasGoogleAdmin = isAuthorizedAdmin;
   const firebaseUser = hasGoogleAdmin ? currentUser : null;
   const hasSecretAdmin = Boolean(secretUser);
-  // Open immediately when a valid server admin cookie exists without blocking on Google Auth.
+  // Symmetric OR readiness: open immediately when EITHER valid session is confirmed
+  // (and not explicitly logged out), without blocking on the other login provider.
   const authReady =
     (secretReady && hasSecretAdmin && !dashboardLoggedOut) ||
+    (firebaseReady && authCheckDone && hasGoogleAdmin && !dashboardLoggedOut) ||
     (firebaseReady && authCheckDone && secretReady);
 
   useEffect(() => {
@@ -362,6 +366,12 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       .catch(() => undefined);
   }, []);
 
+  const resumeDashboardSession = useCallback(() => {
+    setAdminDashboardLoggedOutFlag(false);
+    setDashboardLoggedOut(false);
+    setAuthError('');
+  }, []);
+
   const clearAuthError = useCallback(() => setAuthError(''), []);
 
   const value = useMemo<AdminAuthContextValue>(
@@ -390,6 +400,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       clearDriveAccessToken: clearWorkspaceAccessToken,
       disconnectGoogle,
       logout,
+      resumeDashboardSession,
       ensureAuthReady,
       clearAuthError,
       setAuthError,
@@ -418,6 +429,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
       connectDrivePicker,
       disconnectGoogle,
       logout,
+      resumeDashboardSession,
       ensureAuthReady,
       clearAuthError,
       refreshAuthStatus,

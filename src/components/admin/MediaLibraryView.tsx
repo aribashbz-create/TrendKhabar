@@ -423,18 +423,14 @@ export function MediaLibraryView({
           <div className="aspect-[4/3] rounded-xl bg-[#F5F5F7] animate-pulse" />
         </div>
       ) : authBlocked && items.length === 0 ? (
-        <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center space-y-3 text-[15px] text-[#6E6E73]">
-          <p>
-            Saved photos require an active authorized admin Firebase session to load and manage.
+        <div className="bg-[#FFF7ED] border border-[#FED7AA] rounded-2xl p-8 text-center space-y-1.5 text-sm text-[#9A3412]">
+          <p className="font-semibold text-[#7C2D12]">
+            Media library unavailable in read-only mode
           </p>
-          <button
-            type="button"
-            disabled={signingIn}
-            onClick={() => void connectGoogle().catch(() => undefined)}
-            className="inline-flex items-center min-h-[38px] px-4 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
-          >
-            {signingIn ? 'Connecting...' : 'Connect Authorized Account'}
-          </button>
+          <p>
+            Loading saved photos and uploading images require server-side database write
+            credentials, which are not configured for password-only sessions.
+          </p>
         </div>
       ) : error && items.length === 0 ? (
         <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center text-[15px] text-[#6E6E73]">

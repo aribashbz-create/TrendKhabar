@@ -737,26 +737,15 @@ export function SponsorsManager({
         </div>
 
         {!hasGoogleAdmin ? (
-          <div className="rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] px-4 py-5 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-medium text-[#1D1D1F]">
-                Google publisher account required for ad publishing
-              </p>
-              <p className="text-xs text-[#6E6E73] mt-0.5">
-                Connect your authorized Google account to upload creatives, schedule campaigns, and
-                publish banners directly to Firestore.
-              </p>
-            </div>
-            {onConnectGoogle && (
-              <button
-                type="button"
-                disabled={connectingGoogle}
-                onClick={() => void onConnectGoogle()}
-                className="min-h-[40px] px-4 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
-              >
-                {connectingGoogle ? 'Connecting...' : 'Connect Google Account'}
-              </button>
-            )}
+          <div className="rounded-xl bg-[#FFF7ED] border border-[#FED7AA] px-4 py-5 space-y-1">
+            <p className="text-sm font-semibold text-[#7C2D12]">
+              Sponsor banner publishing unavailable in read-only mode
+            </p>
+            <p className="text-xs text-[#9A3412] leading-relaxed">
+              Uploading banner creatives, scheduling campaigns, and publishing sponsors require
+              server-side database write credentials, which are not configured for password-only
+              sessions.
+            </p>
           </div>
         ) : (
           <>

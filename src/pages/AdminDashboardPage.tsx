@@ -139,6 +139,7 @@ function AdminDashboardContent({
     disconnectGoogle,
     loginWithCredentials,
     logout: authLogout,
+    resumeDashboardSession,
     ensureAuthReady,
     setAuthError,
   } = useAdminAuth();
@@ -527,19 +528,22 @@ function AdminDashboardContent({
 
           <div className="flex flex-col items-center gap-2.5">
             {hasGoogleAdmin ? (
-              <div className="w-full bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-4 py-3 text-sm text-[#15803D] flex items-center justify-between gap-3">
-                <span className="inline-flex items-center gap-2 font-medium">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Google connected</span>
-                </span>
-                <button
-                  type="button"
-                  disabled={signingIn}
-                  onClick={() => void handleDisconnectGoogle()}
-                  className="text-xs font-medium text-[#15803D] hover:text-[#DC2626] underline cursor-pointer shrink-0 disabled:opacity-50"
-                >
-                  Disconnect Google
-                </button>
+              <div className="w-full space-y-2">
+                <GoogleSignInButton
+                  label={signingIn ? 'Opening...' : 'Continue with Google'}
+                  disabled={signingIn || credentialSigningIn}
+                  onClick={() => resumeDashboardSession()}
+                />
+                <div className="text-center">
+                  <button
+                    type="button"
+                    disabled={signingIn}
+                    onClick={() => void handleDisconnectGoogle()}
+                    className="text-xs font-medium text-[#6E6E73] hover:text-[#DC2626] underline cursor-pointer disabled:opacity-50"
+                  >
+                    Disconnect Google
+                  </button>
+                </div>
               </div>
             ) : (
               <GoogleSignInButton
@@ -559,18 +563,23 @@ function AdminDashboardContent({
           </div>
 
           {hasSecretAdmin ? (
-            <div className="w-full bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-4 py-3 text-sm text-[#15803D] flex items-center justify-between gap-3">
-              <span className="inline-flex items-center gap-2 font-medium">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>Admin session active</span>
-              </span>
+            <div className="w-full space-y-2.5">
               <button
                 type="button"
-                onClick={() => void handleLogout({ signOutFirebase: false })}
-                className="text-xs font-medium text-[#15803D] hover:text-[#DC2626] underline cursor-pointer shrink-0"
+                onClick={() => resumeDashboardSession()}
+                className="w-full min-h-[44px] rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer"
               >
-                Sign Out
+                Open Admin Dashboard
               </button>
+              <div className="text-center">
+                <button
+                  type="button"
+                  onClick={() => void handleLogout({ signOutFirebase: false })}
+                  className="text-xs font-medium text-[#6E6E73] hover:text-[#DC2626] underline cursor-pointer"
+                >
+                  Sign Out
+                </button>
+              </div>
             </div>
           ) : (
             <form onSubmit={handleCredentialSubmit} className="space-y-4">
@@ -918,14 +927,13 @@ function AdminDashboardContent({
                 <span>Google Active</span>
               </span>
             ) : (
-              <button
-                type="button"
-                disabled={signingIn}
-                onClick={() => void handleGoogleSignIn()}
-                className="inline-flex items-center min-h-[42px] px-4 rounded-xl text-sm font-medium bg-[#EFF6FF] text-[#0071E3] hover:bg-[#DBEAFE] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              <span
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl text-sm font-medium bg-[#FFF7ED] border border-[#FED7AA] text-[#9A3412] whitespace-nowrap"
+                title="Opened with password session; server-side database write credentials are not configured"
               >
-                {signingIn ? 'Connecting...' : 'Connect Google'}
-              </button>
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>Read-Only Mode</span>
+              </span>
             )}
 
             <button
@@ -950,6 +958,24 @@ function AdminDashboardContent({
         </header>
 
         <main className="p-6 lg:p-8 flex-1 space-y-6 max-w-6xl w-full mx-auto">
+
+          {hasSecretAdmin && !hasGoogleAdmin && (
+            <div className="flex items-start gap-3 bg-[#FFF7ED] border border-[#FED7AA] rounded-2xl px-5 py-4 text-sm text-[#9A3412]">
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-semibold text-[#7C2D12]">
+                  Read-only password session active
+                </p>
+                <p className="leading-relaxed">
+                  You are signed in to the Admin Dashboard via password login, and published content
+                  is visible. Server-side database write credentials are not configured in this
+                  project, so creating or editing drafts, uploading media, moderating comments,
+                  publishing sponsors, and saving settings cannot write directly from a password
+                  cookie. Security rules remain strictly enforced.
+                </p>
+              </div>
+            </div>
+          )}
 
           {adminError && (
             <div className="flex items-start justify-between gap-3 bg-[#FEF2F2] border border-[#FECACA] rounded-2xl px-5 py-4 text-[15px] text-[#DC2626]">
@@ -1015,7 +1041,7 @@ function AdminDashboardContent({
                   </div>
                   <div className="text-[13px] text-[#6E6E73] mt-1">
                     {!hasGoogleAdmin
-                      ? 'Connect Google for live sessions'
+                      ? 'Requires database session'
                       : liveSessionsError
                         ? 'Session query failed'
                         : 'Reading right now'}
@@ -1051,7 +1077,7 @@ function AdminDashboardContent({
                       overview?.availability.privatePostsAvailable &&
                       overview.stats.scheduledCount !== null
                         ? `${overview.stats.scheduledCount.toLocaleString()} scheduled`
-                        : 'Connect Google to view drafts',
+                        : 'Requires database session',
                   },
                   {
                     label: 'Trending Now',
@@ -1386,7 +1412,7 @@ function AdminDashboardContent({
                     </span>
                     {!hasGoogleAdmin && (
                       <span className="text-[#9A3412]">
-                        Showing published posts only (Connect Google for drafts &amp; scheduled)
+                        Published posts only (read-only mode)
                       </span>
                     )}
                   </div>
@@ -1783,9 +1809,13 @@ function AdminDashboardContent({
                         {resolvedProfile.fullName}
                       </h3>
                       <p className="text-sm text-[#6E6E73]">
-                        Admin session:{' '}
+                        Active session:{' '}
                         <span className="font-medium text-[#1D1D1F]">
-                          {secretUser?.username ? `@${secretUser.username}` : 'Verified'}
+                          {hasSecretAdmin && secretUser?.username
+                            ? `Password (@${secretUser.username})`
+                            : hasGoogleAdmin
+                              ? 'Authorized Google account'
+                              : 'Verified'}
                         </span>
                       </p>
                       {hasGoogleAdmin && (
@@ -1794,18 +1824,25 @@ function AdminDashboardContent({
                           <span>Firebase Google backend connected</span>
                         </p>
                       )}
+                      {hasSecretAdmin && !hasGoogleAdmin && (
+                        <p className="text-xs font-medium text-[#9A3412] mt-1">
+                          Read-only mode (no server-side database write credentials configured)
+                        </p>
+                      )}
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      disabled={signingIn}
-                      onClick={() => void handleDisconnectGoogle()}
-                      className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-50"
-                    >
-                      Disconnect Google
-                    </button>
+                    {hasGoogleAdmin && (
+                      <button
+                        type="button"
+                        disabled={signingIn}
+                        onClick={() => void handleDisconnectGoogle()}
+                        className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-50"
+                      >
+                        Disconnect Google
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleLogout({ signOutFirebase: false })}

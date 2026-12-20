@@ -25,6 +25,7 @@ export interface UnifiedAdminSession {
 }
 
 export type AdminAuthStep =
+  | 'login'
   | 'connect-google'
   | 'unauthorized-google'
   | 'admin-password'
@@ -113,7 +114,7 @@ export function resolveAdminSessionState(input: {
   return {
     isAdminAuthenticated: false,
     isUnauthorizedGoogleBlocked: false,
-    authStep: input.hasAuthorizedGoogleAdmin ? 'admin-password' : 'connect-google',
+    authStep: 'login',
   };
 }
 
