@@ -1,4 +1,4 @@
-import sanitizeHtml from 'sanitize-html';
+import * as sanitizeHtml from 'sanitize-html';
 import type { SiteSettings, Tag } from '../types/news.ts';
 
 export const PUBLIC_EDITORIAL_EMAIL = 'Admin@trendkhabar.com';
@@ -589,7 +589,7 @@ export function sanitizeIsomorphicHtml(rawHtml: string, fallbackAlt = ''): strin
     allowProtocolRelative: false,
     nonTextTags: [
       'script', 'style', 'textarea', 'option', 'iframe', 'object', 'embed',
-      'svg', 'math', 'template', 'noscript', 'video', 'audio', 'source',
+      'svg', 'math', 'template', 'noscript', 'xmp', 'video', 'audio', 'source',
       'track', 'canvas',
     ],
     transformTags: {
