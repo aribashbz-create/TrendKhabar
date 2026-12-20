@@ -1,4 +1,4 @@
-import { auth } from './firebase.ts';
+import { waitForFirebaseAuthReady } from './firebase.ts';
 
 export async function invalidateSeoCache(): Promise<void> {
   try {
@@ -6,7 +6,7 @@ export async function invalidateSeoCache(): Promise<void> {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
     };
-    const user = auth.currentUser;
+    const user = await waitForFirebaseAuthReady();
     if (user) {
       const token = await user.getIdToken();
       if (token) headers.Authorization = `Bearer ${token}`;

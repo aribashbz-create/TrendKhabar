@@ -1,4 +1,4 @@
-import { getApp, getApps, initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   getAuth,
@@ -6,6 +6,7 @@ import {
   GoogleAuthProvider,
   onAuthStateChanged,
   setPersistence,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -19,6 +20,7 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   limit,
   query,
   serverTimestamp,
@@ -26,6 +28,7 @@ import {
   Timestamp,
   updateDoc,
   where,
+  type Firestore,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -58,8 +61,28 @@ export function sanitizePublicEmail(email?: string | null): string {
   return trimmed;
 }
 
+function createFirestoreInstance(firebaseApp: FirebaseApp, databaseId: string): Firestore {
+  if (typeof window !== 'undefined') {
+    try {
+      // Avoids WebChannel streaming hangs behind proxies/preview iframes that
+      // buffer responses indefinitely and trigger 10s offline timeouts.
+      return initializeFirestore(
+        firebaseApp,
+        {
+          experimentalForceLongPolling: true,
+          experimentalLongPollingOptions: { timeoutSeconds: 10 },
+        },
+        databaseId,
+      );
+    } catch {
+      return getFirestore(firebaseApp, databaseId);
+    }
+  }
+  return getFirestore(firebaseApp, databaseId);
+}
+
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-export const db = getFirestore(app, FIRESTORE_DATABASE_ID);
+export const db = createFirestoreInstance(app, FIRESTORE_DATABASE_ID);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 
@@ -68,23 +91,33 @@ const persistenceReady: Promise<void> =
     ? setPersistence(auth, browserLocalPersistence).catch(() => undefined)
     : Promise.resolve();
 
-export const SCOPES = [
-  // Only the scopes used by the current optional integrations (Gmail contact & Drive Picker).
-  'https://www.googleapis.com/auth/gmail.send',
-  // Picker-selected files can be accessed through the per-file scope.
-  'https://www.googleapis.com/auth/drive.file',
-] as const;
+export const DRIVE_PICKER_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+export const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 
-export const basicGoogleAuthProvider = new GoogleAuthProvider();
-basicGoogleAuthProvider.addScope('email');
-basicGoogleAuthProvider.addScope('profile');
-basicGoogleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+export const SCOPES = [GMAIL_SEND_SCOPE, DRIVE_PICKER_SCOPE] as const;
 
-export const googleAuthProvider = new GoogleAuthProvider();
-googleAuthProvider.addScope('email');
-googleAuthProvider.addScope('profile');
-SCOPES.forEach((scope) => googleAuthProvider.addScope(scope));
-googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+function buildGoogleProvider(options?: {
+  scopes?: readonly string[];
+  forceSelectAccount?: boolean;
+}): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.addScope('email');
+  provider.addScope('profile');
+  options?.scopes?.forEach((scope) => provider.addScope(scope));
+  if (options?.forceSelectAccount) {
+    provider.setCustomParameters({ prompt: 'select_account' });
+  }
+  return provider;
+}
+
+export const basicGoogleAuthProvider = buildGoogleProvider();
+export const googleAuthProvider = buildGoogleProvider({ scopes: SCOPES });
+export const drivePickerAuthProvider = buildGoogleProvider({
+  scopes: [DRIVE_PICKER_SCOPE],
+});
+export const gmailSendAuthProvider = buildGoogleProvider({
+  scopes: [GMAIL_SEND_SCOPE],
+});
 
 export async function waitForFirebaseAuthReady(): Promise<User | null> {
   await persistenceReady;
@@ -121,7 +154,7 @@ export function describeAdminAuthRequirement(user: User | null): {
       code: 'auth-required',
       signedInEmail: null,
       message:
-        'You are signed in with Admin Username & Password only. Connect an authorized admin Google account to save changes to Cloud Firestore.',
+        'Your admin session is not signed in. Sign in with your authorized admin Email/Password or Google account to save changes to Cloud Firestore.',
     };
   }
   const email = (user.email || '').trim();
@@ -130,14 +163,14 @@ export function describeAdminAuthRequirement(user: User | null): {
     return {
       code: 'email-unverified',
       signedInEmail: email || null,
-      message: 'This Google account does not have a verified email address. Use a verified authorized admin Google account.',
+      message: 'This account does not have a verified email address and no admins/{uid} record. Use a verified authorized admin account or provision admins/{uid} in Firestore Console.',
     };
   }
   if (!(AUTHORIZED_ADMIN_EMAILS as readonly string[]).includes(normalized)) {
     return {
       code: 'unauthorized-account',
       signedInEmail: email || null,
-      message: 'This Google account is not authorized to access the Admin Panel.',
+      message: 'This account is not authorized to access the Admin Panel.',
     };
   }
   return null;
@@ -189,10 +222,16 @@ export function formatFirestoreAdminError(error: unknown): {
 
 // Validate Firestore connection on initial startup
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
       console.error('Please check your Firebase configuration.');
     }
   }
@@ -333,6 +372,117 @@ export function isAuthorizedAdminUser(user: User | null): boolean {
   );
 }
 
+const adminUidCheckCache = new Map<string, boolean>();
+const adminUidInFlight = new Map<string, Promise<boolean>>();
+
+export function clearAdminAuthCache(): void {
+  adminUidCheckCache.clear();
+  adminUidInFlight.clear();
+}
+
+export function isCachedAuthorizedAdminUid(uid?: string | null): boolean {
+  if (!uid) return false;
+  return adminUidCheckCache.get(uid) === true;
+}
+
+export function getFirebaseAuthProviderKind(user: User | null): 'google' | 'password' | null {
+  if (!user) return null;
+  const providers = (user.providerData || []).map((p) => p.providerId);
+  if (providers.includes('google.com') && !providers.includes('password')) {
+    return 'google';
+  }
+  if (providers.includes('password')) {
+    return 'password';
+  }
+  return providers.includes('google.com') ? 'google' : 'password';
+}
+
+/**
+ * Checks Firestore's exact `isAdmin()` contract without weakening rules:
+ * 1. Verified email in AUTHORIZED_ADMIN_EMAILS (zero Firestore reads), OR
+ * 2. An existing `/admins/{uid}` document provisioned manually in Firebase Console.
+ */
+export async function checkIsAuthorizedFirebaseAdmin(user: User | null): Promise<boolean> {
+  if (!user) return false;
+  if (isAuthorizedAdminUser(user)) {
+    adminUidCheckCache.set(user.uid, true);
+    return true;
+  }
+  const cached = adminUidCheckCache.get(user.uid);
+  if (cached !== undefined) return cached;
+
+  const existing = adminUidInFlight.get(user.uid);
+  if (existing) return existing;
+
+  const checkPromise = (async () => {
+    try {
+      const snap = await getDoc(doc(db, 'admins', user.uid));
+      const allowed = snap.exists();
+      adminUidCheckCache.set(user.uid, allowed);
+      return allowed;
+    } catch {
+      adminUidCheckCache.set(user.uid, false);
+      return false;
+    } finally {
+      adminUidInFlight.delete(user.uid);
+    }
+  })();
+
+  adminUidInFlight.set(user.uid, checkPromise);
+  return checkPromise;
+}
+
+export function formatEmailPasswordAuthError(error: unknown): string {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Incorrect email address or password.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid admin email address.';
+    case 'auth/user-disabled':
+      return 'This admin account has been disabled in Firebase Authentication.';
+    case 'auth/too-many-requests':
+      return 'Too many failed sign-in attempts. Wait a few minutes and try again.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not enabled yet in Firebase Console (Authentication → Sign-in method → Email/Password).';
+    case 'auth/network-request-failed':
+      return 'Network error while signing in. Check your internet connection and try again.';
+    default: {
+      if (error instanceof Error && error.message) {
+        return error.message.replace(/^Firebase:\s*/i, '');
+      }
+      return 'Sign-in failed. Please verify your email and password and try again.';
+    }
+  }
+}
+
+export async function firebaseEmailPasswordSignIn(
+  email: string,
+  password: string,
+): Promise<{ user: User }> {
+  await persistenceReady;
+  const cleanEmail = email.trim();
+  if (!cleanEmail || !password) {
+    throw new Error('Please enter both email address and password.');
+  }
+  try {
+    isSigningIn = true;
+    const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
+    clearAdminAuthCache();
+    return { user: credential.user };
+  } catch (err) {
+    throw new Error(formatEmailPasswordAuthError(err));
+  } finally {
+    isSigningIn = false;
+  }
+}
+
 export function resolveGoogleRedirectSignIn(): Promise<{
   user: User | null;
   accessToken: string | null;
@@ -461,9 +611,32 @@ export async function googleFirebaseSignIn(options?: {
   ) {
     return { user: auth.currentUser };
   }
-  const res = await signInWithGoogleProvider(basicGoogleAuthProvider);
+  const provider = options?.forceSelectAccount
+    ? buildGoogleProvider({ forceSelectAccount: true })
+    : basicGoogleAuthProvider;
+  const res = await signInWithGoogleProvider(provider);
   if (!res) return null;
   return { user: res.user };
+}
+
+export async function googleDrivePickerSignIn(): Promise<{
+  user: User;
+  accessToken: string;
+} | null> {
+  const result = await signInWithGoogleProvider(drivePickerAuthProvider);
+  if (!result) return null;
+  if (!isAuthorizedAdminUser(result.user)) {
+    cachedAccessToken = null;
+    throw new Error('This Google account is not authorized to connect Google Drive.');
+  }
+  return result;
+}
+
+export async function googleGmailSendSignIn(): Promise<{
+  user: User;
+  accessToken: string;
+} | null> {
+  return signInWithGoogleProvider(gmailSendAuthProvider);
 }
 
 export async function googleWorkspaceSignIn(): Promise<{
@@ -474,7 +647,6 @@ export async function googleWorkspaceSignIn(): Promise<{
   if (!result) return null;
   if (!isAuthorizedAdminUser(result.user)) {
     cachedAccessToken = null;
-    await signOut(auth).catch(() => undefined);
     throw new Error('This Google account is not authorized to connect Google Drive.');
   }
   return result;
@@ -490,6 +662,7 @@ export function clearWorkspaceAccessToken() {
 
 export async function workspaceLogOut(): Promise<void> {
   cachedAccessToken = null;
+  clearAdminAuthCache();
   await signOut(auth);
 }
 

@@ -19,12 +19,14 @@ import { formatEditorialDate } from '../ArticleCard.tsx';
 interface CommentsModerationViewProps {
   comments: ArticleComment[];
   hasGoogleAdmin: boolean;
+  loadError?: string;
   onRefresh: () => Promise<void>;
 }
 
 export function CommentsModerationView({
   comments,
   hasGoogleAdmin,
+  loadError,
   onRefresh,
 }: CommentsModerationViewProps) {
   const [filter, setFilter] = useState<'all' | CommentStatus>('pending');
@@ -113,10 +115,10 @@ export function CommentsModerationView({
         </button>
       </div>
 
-      {error && (
+      {(error || loadError) && (
         <div className="flex items-start gap-2.5 bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm font-medium text-[#DC2626]">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{error}</span>
+          <span>{error || loadError}</span>
         </div>
       )}
 

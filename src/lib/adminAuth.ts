@@ -20,7 +20,7 @@ export interface UnifiedAdminSession {
   email: string;
   username?: string;
   photoURL: string | null;
-  provider: 'google' | 'secret-env';
+  provider: 'google' | 'password';
   firebaseUser: User | null;
 }
 
@@ -76,18 +76,11 @@ export function setAdminDashboardLoggedOutFlag(
 export function resolveAdminSessionState(input: {
   hasAuthorizedGoogleAdmin: boolean;
   hasFirebaseUser: boolean;
-  hasSecretAdmin: boolean;
   dashboardLoggedOut: boolean;
 }): {
   isAdminAuthenticated: boolean;
   isUnauthorizedGoogleBlocked: boolean;
 } {
-  if (input.hasSecretAdmin) {
-    return {
-      isAdminAuthenticated: true,
-      isUnauthorizedGoogleBlocked: false,
-    };
-  }
   if (input.hasAuthorizedGoogleAdmin && !input.dashboardLoggedOut) {
     return {
       isAdminAuthenticated: true,

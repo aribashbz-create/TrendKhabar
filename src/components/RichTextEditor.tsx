@@ -61,12 +61,35 @@ export function RichTextEditor({
     setLinkUrl('https://');
   };
 
+  const escapeHtmlText = (raw: string): string =>
+    raw
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const isSafeImageUrl = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    if (/^\/api\/media\/[a-z0-9-]+$/i.test(trimmed)) return true;
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  };
+
   const handleInsertImage = () => {
     if (onOpenMediaPicker) {
       onOpenMediaPicker((url, alt) => {
-        const safeAlt = alt.replace(/"/g, '&quot;');
+        const cleanUrl = url.trim();
+        if (!isSafeImageUrl(cleanUrl)) return;
+        const safeUrl = escapeHtmlText(cleanUrl);
+        const safeAlt = escapeHtmlText(alt.trim());
         insertHtmlAtCursor(
-          `<figure><img src="${url}" alt="${safeAlt}" /><figcaption>${safeAlt}</figcaption></figure><p></p>`,
+          `<figure><img src="${safeUrl}" alt="${safeAlt}" /><figcaption>${safeAlt}</figcaption></figure><p></p>`,
         );
       });
     }

@@ -20,9 +20,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { auth, isAuthorizedAdminUser } from '../../lib/firebase.ts';
+import { checkIsAuthorizedFirebaseAdmin } from '../../lib/firebase.ts';
 import {
-  deleteUploadedAdminImage,
   getAdminImageUploadErrorMessage,
   MAX_ADMIN_IMAGE_BYTES,
   uploadAdminImageFile,
@@ -36,6 +35,7 @@ import {
   saveSponsorBanner,
 } from '../../lib/newsStore.ts';
 import type { MediaItem, SponsorBanner, SponsorPlacement } from '../../types/news.ts';
+import { useAdminAuth } from './AdminAuthContext.tsx';
 
 type ImageSourceMode = 'upload' | 'url' | 'library';
 type CampaignStatus = 'live' | 'scheduled' | 'paused' | 'expired';
@@ -414,14 +414,16 @@ export function SponsorsManager({
     formTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const { firebaseUser, ensureAuthReady } = useAdminAuth();
+
   const handleBannerUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
     const file = input.files?.[0];
-    if (!file) return;
+    if (!file || uploading) return;
 
-    const user = auth.currentUser;
-    if (!user || !isAuthorizedAdminUser(user)) {
-      setError('Connect an authorized Google account before uploading a banner image.');
+    const user = (await ensureAuthReady()) || firebaseUser;
+    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+      setError('An active authorized admin session is required to upload a banner image.');
       input.value = '';
       return;
     }
@@ -436,26 +438,30 @@ export function SponsorsManager({
     setUploadProgress(5);
     setError('');
     setNotice('');
-    let uploadedUrl = '';
     try {
-      uploadedUrl = await uploadAdminImageFile(user, file, setUploadProgress);
+      const uploaded = await uploadAdminImageFile(user, file, setUploadProgress);
       const fallbackAlt = altText.trim() || title.trim() || file.name.replace(/\.[^.]+$/, '');
-      await addAdminMediaAsset(user, {
-        filename: file.name,
-        mimeType: file.type || 'image/jpeg',
-        url: uploadedUrl,
-        altText: fallbackAlt,
-        caption: 'Sponsor banner creative',
-      });
-      setImageUrl(uploadedUrl);
+      setImageUrl(uploaded.url);
       if (!altText.trim()) setAltText(fallbackAlt.slice(0, 240));
       setLibraryLoaded(false);
-      setNotice('Banner uploaded. Check the preview below and publish when ready.');
-      window.setTimeout(() => setNotice(''), 4000);
-    } catch (err) {
-      if (uploadedUrl) {
-        await deleteUploadedAdminImage(uploadedUrl).catch(() => undefined);
+      try {
+        await addAdminMediaAsset(user, {
+          filename: file.name,
+          mimeType: uploaded.mimeType,
+          url: uploaded.url,
+          altText: fallbackAlt,
+          caption: 'Sponsor banner creative',
+        });
+        setNotice('Banner uploaded. Check the preview below and publish when ready.');
+        window.setTimeout(() => setNotice(''), 4000);
+      } catch (metaErr) {
+        setError(
+          `Banner uploaded and attached to this campaign, but could not add it to the Media Library index: ${
+            metaErr instanceof Error ? metaErr.message : 'Unknown error.'
+          }`,
+        );
       }
+    } catch (err) {
       setError(getAdminImageUploadErrorMessage(err));
     } finally {
       setUploading(false);

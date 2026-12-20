@@ -1,11 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, FolderOpen, Link as LinkIcon, Search, Trash2, Upload } from 'lucide-react';
 import {
-  auth,
+  checkIsAuthorizedFirebaseAdmin,
   clearWorkspaceAccessToken,
   getWorkspaceAccessToken,
-  googleWorkspaceSignIn,
-  isAuthorizedAdminUser,
 } from '../../lib/firebase.ts';
 import {
   makeDriveFilePublicReader,
@@ -19,12 +17,12 @@ import {
   normalizeAssetUrl,
 } from '../../lib/newsStore.ts';
 import {
-  deleteUploadedAdminImage,
   getAdminImageUploadErrorMessage,
   uploadAdminImageFile,
 } from '../../lib/mediaStorage.ts';
 import type { MediaItem } from '../../types/news.ts';
 import { GoogleSignInButton } from '../GoogleSignInButton.tsx';
+import { useAdminAuth } from './AdminAuthContext.tsx';
 
 interface MediaLibraryViewProps {
   pickerMode?: boolean;
@@ -49,10 +47,24 @@ export function MediaLibraryView({
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const {
+    authReady,
+    firebaseUser,
+    hasGoogleAdmin,
+    signingIn,
+    connectGoogle,
+    connectDrivePicker,
+    ensureAuthReady,
+  } = useAdminAuth();
+
   const [authBlocked, setAuthBlocked] = useState(false);
 
-  const loadMedia = async () => {
-    if (!auth.currentUser || !isAuthorizedAdminUser(auth.currentUser)) {
+  const loadMedia = useCallback(async () => {
+    if (!authReady) {
+      setLoading(true);
+      return;
+    }
+    if (!hasGoogleAdmin || !firebaseUser) {
       setAuthBlocked(true);
       setItems([]);
       setLoading(false);
@@ -69,19 +81,16 @@ export function MediaLibraryView({
     } finally {
       setLoading(false);
     }
-  };
+  }, [authReady, hasGoogleAdmin, firebaseUser]);
 
   useEffect(() => {
-    const unsub = auth.onAuthStateChanged(() => {
-      void loadMedia();
-    });
-    return () => unsub();
-  }, []);
+    void loadMedia();
+  }, [loadMedia]);
 
   const launchDrivePicker = async (tokenOverride?: string) => {
-    const user = auth.currentUser;
+    const user = (await ensureAuthReady()) || firebaseUser;
     const token = tokenOverride || getWorkspaceAccessToken();
-    if (!user || !isAuthorizedAdminUser(user) || !token) {
+    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user)) || !token) {
       setNeedsDriveAuth(true);
       return;
     }
@@ -108,13 +117,14 @@ export function MediaLibraryView({
     setBusy(true);
     setError('');
     try {
-      const res = await googleWorkspaceSignIn();
+      const res = await connectDrivePicker();
       if (res?.accessToken) {
         setNeedsDriveAuth(false);
         await launchDrivePicker(res.accessToken);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      setError(err instanceof Error ? err.message : 'Google Drive connection failed.');
+    } finally {
       setBusy(false);
     }
   };
@@ -122,13 +132,13 @@ export function MediaLibraryView({
   const handleConfirmPublicShare = async () => {
     if (!pendingPublicShare) return;
     const token = getWorkspaceAccessToken();
-    const user = auth.currentUser;
+    const user = (await ensureAuthReady()) || firebaseUser;
     if (!token) {
       setNeedsDriveAuth(true);
       return;
     }
-    if (!user || !isAuthorizedAdminUser(user)) {
-      setNeedsDriveAuth(true);
+    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+      setError('Your admin session is not ready yet. Please try again or sign in with an authorized account.');
       return;
     }
 
@@ -139,7 +149,7 @@ export function MediaLibraryView({
       const alt = altText.trim() || pendingPublicShare.name.replace(/\.[^.]+$/, '');
       await addAdminMediaAsset(user, {
         filename: pendingPublicShare.name,
-        mimeType: pendingPublicShare.mimeType,
+        mimeType: pendingPublicShare.mimeType || 'image/jpeg',
         url: pendingPublicShare.url,
         driveFileId: pendingPublicShare.fileId,
         altText: alt,
@@ -165,25 +175,29 @@ export function MediaLibraryView({
 
   const handleAddUrl = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!externalUrl.trim()) return;
-    const user = auth.currentUser;
-    if (!user) {
-      setError('Connect your Google account to save image URLs.');
-      setNeedsDriveAuth(true);
+    const cleanUrl = externalUrl.trim();
+    if (!cleanUrl || busy) return;
+    const user = (await ensureAuthReady()) || firebaseUser;
+    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+      setAuthBlocked(true);
+      setError(
+        'An active admin session is required to save image URLs. Sign in with an authorized account below.',
+      );
       return;
     }
     setBusy(true);
     setError('');
     try {
       await addAdminMediaAsset(user, {
-        url: externalUrl.trim(),
+        url: cleanUrl,
         altText: altText.trim() || 'News photo',
-        filename: externalUrl.split('/').pop()?.split('?')[0] || 'image.jpg',
+        filename: cleanUrl.split('/').pop()?.split('?')[0] || 'image.jpg',
+        mimeType: 'image/jpeg',
       });
       const savedAlt = altText.trim() || 'News photo';
       setExternalUrl('');
       setAltText('');
-      if (pickerMode && onSelect) onSelect(externalUrl.trim(), savedAlt);
+      if (pickerMode && onSelect) onSelect(cleanUrl, savedAlt);
       else await loadMedia();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save image URL.');
@@ -195,11 +209,13 @@ export function MediaLibraryView({
   const handleLocalFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
     const file = input.files?.[0];
-    if (!file) return;
-    const user = auth.currentUser;
-    if (!user || !isAuthorizedAdminUser(user)) {
-      setNeedsDriveAuth(true);
-      setError('Connect an authorized Google publisher account before uploading an image.');
+    if (!file || busy) return;
+    const user = (await ensureAuthReady()) || firebaseUser;
+    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+      setAuthBlocked(true);
+      setError(
+        'An active admin session is required to upload images from your device. Sign in with an authorized account below.',
+      );
       input.value = '';
       return;
     }
@@ -207,23 +223,30 @@ export function MediaLibraryView({
     setBusy(true);
     setError('');
     setUploadProgress(0);
-    let uploadedUrl = '';
+    let uploadedResult: { url: string; mimeType: string } | null = null;
     try {
-      uploadedUrl = await uploadAdminImageFile(user, file, setUploadProgress);
+      uploadedResult = await uploadAdminImageFile(user, file, setUploadProgress);
       const alt = altText.trim() || file.name.replace(/\.[^.]+$/, '');
-      await addAdminMediaAsset(user, {
-        filename: file.name,
-        mimeType: file.type,
-        url: uploadedUrl,
-        altText: alt,
-      });
+      try {
+        await addAdminMediaAsset(user, {
+          filename: file.name,
+          mimeType: uploadedResult.mimeType,
+          url: uploadedResult.url,
+          altText: alt,
+        });
+      } catch (metaErr) {
+        setError(
+          `Image uploaded successfully, but could not add it to the Media Library index: ${
+            metaErr instanceof Error ? metaErr.message : 'Unknown error.'
+          }`,
+        );
+        if (pickerMode && onSelect) onSelect(uploadedResult.url, alt);
+        return;
+      }
       setAltText('');
-      if (pickerMode && onSelect) onSelect(uploadedUrl, alt);
+      if (pickerMode && onSelect) onSelect(uploadedResult.url, alt);
       else await loadMedia();
     } catch (err) {
-      if (uploadedUrl) {
-        await deleteUploadedAdminImage(uploadedUrl).catch(() => undefined);
-      }
       setError(getAdminImageUploadErrorMessage(err));
     } finally {
       setBusy(false);
@@ -238,8 +261,9 @@ export function MediaLibraryView({
     try {
       await deleteAdminMediaAsset(id);
       if (item) {
+        const { deleteUploadedAdminImage } = await import('../../lib/mediaStorage.ts');
         await deleteUploadedAdminImage(item.url).catch(() => {
-          setError('Media entry was removed, but its Storage file could not be deleted.');
+          setError('Media entry was removed, but its underlying file could not be deleted.');
         });
       }
       setConfirmDeleteId(null);
@@ -399,8 +423,18 @@ export function MediaLibraryView({
           <div className="aspect-[4/3] rounded-xl bg-[#F5F5F7] animate-pulse" />
         </div>
       ) : authBlocked && items.length === 0 ? (
-        <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center text-[15px] text-[#6E6E73]">
-          Saved photos unavailable — Connect an authorized Google publisher account to view and manage media library assets.
+        <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center space-y-3 text-[15px] text-[#6E6E73]">
+          <p>
+            Saved photos require an active authorized admin Firebase session to load and manage.
+          </p>
+          <button
+            type="button"
+            disabled={signingIn}
+            onClick={() => void connectGoogle().catch(() => undefined)}
+            className="inline-flex items-center min-h-[38px] px-4 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
+          >
+            {signingIn ? 'Connecting...' : 'Connect Authorized Account'}
+          </button>
         </div>
       ) : error && items.length === 0 ? (
         <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center text-[15px] text-[#6E6E73]">

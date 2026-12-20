@@ -26,11 +26,11 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
 import { formatEditorialDate } from '../components/ArticleCard.tsx';
 import { BrandLogo } from '../components/BrandLogo.tsx';
 import { GoogleSignInButton } from '../components/GoogleSignInButton.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { AdminAuthProvider, useAdminAuth } from '../components/admin/AdminAuthContext.tsx';
 import { ArticleEditor } from '../components/admin/ArticleEditor.tsx';
 import { AnalyticsView } from '../components/admin/AnalyticsView.tsx';
 import { CommentsModerationView } from '../components/admin/CommentsModerationView.tsx';
@@ -40,25 +40,8 @@ import {
   SettingsPanel,
 } from '../components/admin/TaxonomyAndNavViews.tsx';
 import {
-  fetchAdminAuthStatus,
-  fetchSecretAuthSession,
-  getAdminDashboardLoggedOutFlag,
-  loginWithSecretCredentials,
-  logoutSecretSession,
-  resolveAdminSessionState,
-  setAdminDashboardLoggedOutFlag,
-  setupPreviewAdminCredentials,
-  type AdminAuthStatus,
-  type SecretAuthUser,
-  type UnifiedAdminSession,
-} from '../lib/adminAuth.ts';
-import {
-  googleFirebaseSignIn,
-  initWorkspaceAuth,
-  isAuthorizedAdminUser,
+  checkIsAuthorizedFirebaseAdmin,
   PUBLIC_EDITORIAL_EMAIL,
-  toGoogleSessionUser,
-  workspaceLogOut,
 } from '../lib/firebase.ts';
 import {
   deleteAdminContactInquiry,
@@ -71,7 +54,6 @@ import {
   getOrCreateAdminProfile,
   getPublicTags,
   saveAdminPost,
-  setSecretAdminSessionActive,
   subscribeLiveSessions,
 } from '../lib/newsStore.ts';
 import { invalidateSeoCache } from '../lib/indexingClient.ts';
@@ -127,23 +109,43 @@ export function AdminDashboardPage({
 }: {
   onRefreshBootstrap: () => Promise<void>;
 }) {
-  const [firebaseReady, setFirebaseReady] = useState(false);
-  const [secretReady, setSecretReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [secretUser, setSecretUser] = useState<SecretAuthUser | null>(null);
-  const [authStatus, setAuthStatus] = useState<AdminAuthStatus>({
-    envConfigured: false,
-    needsSetup: false,
-  });
-  const [username, setUsername] = useState('');
+  return (
+    <AdminAuthProvider>
+      <AdminDashboardContent onRefreshBootstrap={onRefreshBootstrap} />
+    </AdminAuthProvider>
+  );
+}
+
+function AdminDashboardContent({
+  onRefreshBootstrap,
+}: {
+  onRefreshBootstrap: () => Promise<void>;
+}) {
+  const {
+    user: rawFirebaseUser,
+    firebaseUser,
+    authReady,
+    isAuthenticated: isAdminAuthenticated,
+    hasGoogleAdmin,
+    authProvider,
+    isUnauthorizedGoogleBlocked,
+    activeSession,
+    authError,
+    signingIn,
+    credentialSigningIn,
+    connectGoogle,
+    disconnectGoogle,
+    loginWithEmailPassword,
+    logout: authLogout,
+    ensureAuthReady,
+    setAuthError,
+  } = useAdminAuth();
+
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [setupMode, setSetupMode] = useState(false);
-  const [credentialSigningIn, setCredentialSigningIn] = useState(false);
 
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [authError, setAuthError] = useState('');
-  const [signingIn, setSigningIn] = useState(false);
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -156,6 +158,7 @@ export function AdminDashboardPage({
   const [tags, setTags] = useState<Tag[]>([]);
   const [inquiries, setInquiries] = useState<ContactInquiry[]>([]);
   const [comments, setComments] = useState<ArticleComment[]>([]);
+  const [commentsError, setCommentsError] = useState('');
   const [liveSessionsRaw, setLiveSessionsRaw] = useState<ActiveSessionRecord[]>([]);
   const [liveSessionsLoaded, setLiveSessionsLoaded] = useState(false);
   const [liveSessionsError, setLiveSessionsError] = useState('');
@@ -170,93 +173,6 @@ export function AdminDashboardPage({
   const [articleFilterStatus, setArticleFilterStatus] = useState('all');
   const [articleSearch, setArticleSearch] = useState('');
   const [articlePage, setArticlePage] = useState(1);
-
-  const [dashboardLoggedOut, setDashboardLoggedOut] = useState(() =>
-    getAdminDashboardLoggedOutFlag(),
-  );
-
-  const authReady = firebaseReady && secretReady;
-  const hasGoogleAdmin = Boolean(firebaseUser && isAuthorizedAdminUser(firebaseUser));
-  const hasSecretAdmin = Boolean(secretUser);
-  const { isAdminAuthenticated, isUnauthorizedGoogleBlocked } = resolveAdminSessionState({
-    hasAuthorizedGoogleAdmin: hasGoogleAdmin,
-    hasFirebaseUser: Boolean(firebaseUser),
-    hasSecretAdmin,
-    dashboardLoggedOut,
-  });
-
-  const activeSession: UnifiedAdminSession | null =
-    hasGoogleAdmin && firebaseUser
-      ? (() => {
-          const g = toGoogleSessionUser(firebaseUser);
-          return {
-            uid: g.uid,
-            displayName: g.displayName,
-            email: PUBLIC_EDITORIAL_EMAIL,
-            photoURL: g.photoURL,
-            provider: 'google',
-            firebaseUser,
-          };
-        })()
-      : secretUser
-        ? {
-            uid: secretUser.uid,
-            displayName: secretUser.displayName,
-            email: secretUser.email,
-            username: secretUser.username,
-            photoURL: secretUser.photoURL,
-            provider: 'secret-env',
-            firebaseUser: null,
-          }
-        : null;
-
-  useEffect(() => {
-    setSecretAdminSessionActive(hasSecretAdmin);
-  }, [hasSecretAdmin]);
-
-  useEffect(() => {
-    const unsub = initWorkspaceAuth(
-      (user) => {
-        if (isAuthorizedAdminUser(user)) {
-          setFirebaseUser(user);
-        } else {
-          setFirebaseUser(null);
-          setAuthError('This Google account is not authorized to access the Admin Panel.');
-          void workspaceLogOut().catch(() => undefined);
-        }
-        setFirebaseReady(true);
-      },
-      () => {
-        setFirebaseUser(null);
-        setFirebaseReady(true);
-      },
-      (errMessage) => {
-        setAuthError(errMessage);
-      },
-    );
-
-    let active = true;
-    void Promise.all([fetchAdminAuthStatus(), fetchSecretAuthSession()])
-      .then(([status, sessionUser]) => {
-        if (!active) return;
-        setAuthStatus(status);
-        setSecretAdminSessionActive(Boolean(sessionUser));
-        setSecretUser(sessionUser);
-      })
-      .catch(() => {
-        if (!active) return;
-        setSecretAdminSessionActive(false);
-        setSecretUser(null);
-      })
-      .finally(() => {
-        if (active) setSecretReady(true);
-      });
-
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, []);
 
   useEffect(() => {
     if (!isAdminAuthenticated) return;
@@ -301,21 +217,31 @@ export function AdminDashboardPage({
     }
     setLoadingData(true);
     setAdminError('');
+    setCommentsError('');
     try {
       const arts = await getAdminArticles();
-      const [ov, cats, tgs, inqs, cmts] = await Promise.all([
+      const [ov, cats, tgs, inqs, commentsResult] = await Promise.all([
         getAdminOverview(arts),
         getAdminCategories(),
         getPublicTags(),
         getAdminContactInquiries(),
-        getAdminComments().catch(() => [] as ArticleComment[]),
+        getAdminComments()
+          .then((list) => ({ list, error: '' }))
+          .catch((err) => ({
+            list: [] as ArticleComment[],
+            error:
+              err instanceof Error
+                ? err.message
+                : 'Unable to load reader comments from Cloud Firestore.',
+          })),
       ]);
       setOverview(ov);
       setArticles(arts);
       setCategories(cats);
       setTags(tgs);
       setInquiries(inqs);
-      setComments(cmts);
+      setComments(commentsResult.list);
+      setCommentsError(commentsResult.error);
     } catch (err) {
       setOverview(null);
       setAdminError(
@@ -328,9 +254,14 @@ export function AdminDashboardPage({
     }
   }, [isAdminAuthenticated]);
 
+  const activeSessionUid = activeSession?.uid || '';
+  const activeSessionProvider = activeSession?.provider || '';
+  const activeSessionDisplayName = activeSession?.displayName || '';
+  const activeSessionPhotoURL = activeSession?.photoURL || null;
+
   useEffect(() => {
     let active = true;
-    if (!isAdminAuthenticated || !activeSession) {
+    if (!isAdminAuthenticated || !activeSessionUid || !activeSession) {
       setProfile(null);
       return;
     }
@@ -354,119 +285,67 @@ export function AdminDashboardPage({
     return () => {
       active = false;
     };
+    // Intentionally depend on primitive session fields to prevent redundant Firestore reloads.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     isAdminAuthenticated,
     hasGoogleAdmin,
-    firebaseUser,
-    activeSession?.uid,
-    activeSession?.provider,
-    activeSession?.displayName,
-    activeSession?.photoURL,
+    activeSessionUid,
+    activeSessionProvider,
+    activeSessionDisplayName,
+    activeSessionPhotoURL,
     loadAllAdminData,
-    onRefreshBootstrap,
   ]);
 
   const handleGoogleSignIn = async (options?: { forceSelectAccount?: boolean }) => {
-    setSigningIn(true);
-    setAuthError('');
     if (isAdminAuthenticated) setAdminError('');
     try {
-      const res = await googleFirebaseSignIn(options);
-      if (res?.user && !isAuthorizedAdminUser(res.user)) {
-        const msg = 'This Google account is not authorized to access the Admin Panel.';
-        setAuthError(msg);
-        if (isAdminAuthenticated) setAdminError(msg);
-        await workspaceLogOut().catch(() => undefined);
-        setFirebaseUser(null);
-      } else if (res?.user) {
-        setAdminDashboardLoggedOutFlag(false);
-        setDashboardLoggedOut(false);
-      }
+      await connectGoogle(options);
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Google Sign-In failed or was cancelled.';
-      setAuthError(msg);
       if (isAdminAuthenticated) setAdminError(msg);
-    } finally {
-      setSigningIn(false);
     }
   };
 
   const handleDisconnectGoogle = async () => {
-    setSigningIn(true);
-    setAuthError('');
     setAdminError('');
     try {
-      await workspaceLogOut();
-      setFirebaseUser(null);
-      if (!hasSecretAdmin) {
-        setAdminDashboardLoggedOutFlag(true);
-        setDashboardLoggedOut(true);
-      }
+      await disconnectGoogle();
     } catch (err) {
       setAdminError(
         err instanceof Error ? err.message : 'Unable to disconnect Google account.',
       );
-    } finally {
-      setSigningIn(false);
     }
   };
 
   const handleCredentialSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanUser = username.trim();
-    if (!cleanUser || !password) {
-      setAuthError('Please enter both username and password.');
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !password) {
+      setAuthError('Please enter both email address and password.');
       return;
     }
-
-    setCredentialSigningIn(true);
-    setAuthError('');
     try {
-      const user = setupMode
-        ? await setupPreviewAdminCredentials(cleanUser, password)
-        : await loginWithSecretCredentials(cleanUser, password);
-      setAdminDashboardLoggedOutFlag(false);
-      setDashboardLoggedOut(false);
-      setSecretAdminSessionActive(true);
-      setSecretUser(user);
-      setPassword('');
-      setSetupMode(false);
-      const nextStatus = await fetchAdminAuthStatus().catch(() => authStatus);
-      setAuthStatus(nextStatus);
-    } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Incorrect username or password.',
-      );
-    } finally {
-      setCredentialSigningIn(false);
+      const signedIn = await loginWithEmailPassword(cleanEmail, password);
+      if (signedIn) setPassword('');
+    } catch {
+      // authError is already populated by AdminAuthContext
     }
   };
 
-  const handleLogout = async () => {
-    setAdminDashboardLoggedOutFlag(true);
-    setDashboardLoggedOut(true);
-    setSecretAdminSessionActive(false);
-    setSecretUser(null);
+  const handleLogout = async (options?: { signOutFirebase?: boolean }) => {
     setProfile(null);
     setOverview(null);
     setArticles([]);
     setInquiries([]);
     setComments([]);
+    setCommentsError('');
     setEditorOpen(false);
     setEditingArticle(null);
-    setAuthError('');
     setAdminError('');
     setAdminNotice('');
-    await logoutSecretSession();
-    // Preserve valid authorized Google Firebase Auth session across username/password logouts,
-    // only clearing Firebase Auth if the cached Google account is unauthorized.
-    if (firebaseUser && !isAuthorizedAdminUser(firebaseUser)) {
-      await workspaceLogOut().catch(() => undefined);
-      setFirebaseUser(null);
-    }
-    const nextStatus = await fetchAdminAuthStatus().catch(() => authStatus);
-    setAuthStatus(nextStatus);
+    await authLogout(options);
   };
 
   const handleDeleteArticle = async (id: string) => {
@@ -506,8 +385,9 @@ export function AdminDashboardPage({
   };
 
   const handlePublishScheduled = async (article: Article) => {
-    if (!firebaseUser) {
-      setAdminError('Please connect your Google account to publish articles.');
+    const user = (await ensureAuthReady()) || firebaseUser;
+    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+      setAdminError('An active authorized admin session is required to publish articles.');
       return;
     }
     setBusyDeleteId(article.id);
@@ -515,7 +395,7 @@ export function AdminDashboardPage({
     setAdminNotice('');
     try {
       await saveAdminPost(
-        firebaseUser,
+        user,
         {
           title: article.title,
           slug: article.slug,
@@ -633,7 +513,7 @@ export function AdminDashboardPage({
               Admin Sign In
             </h1>
             <p className="text-sm text-[#6E6E73] leading-relaxed">
-              Sign in with your admin username and password or continue with Google.
+              Sign in with your authorized admin email and password or continue with Google.
             </p>
           </div>
 
@@ -644,46 +524,29 @@ export function AdminDashboardPage({
             </div>
           )}
 
-          {secretReady && !authStatus.envConfigured && !authStatus.needsSetup && !setupMode && (
-            <div className="bg-[#FFF7ED] border border-[#FED7AA] rounded-xl px-4 py-3 text-sm text-[#9A3412]">
-              <p className="font-semibold mb-1">Production login is not configured.</p>
-              <p>
-                Add <code>ADMIN_USERNAME</code>, <code>ADMIN_PASSWORD</code>, and{' '}
-                <code>SESSION_SECRET</code> under Cloudflare Pages → Trend Khabar → Settings →
-                Variables and Secrets → Production. Google AI Studio Secrets do not automatically
-                transfer to Cloudflare Pages. Save the variables and create a new Production deployment.
-              </p>
-            </div>
-          )}
-
           <form onSubmit={handleCredentialSubmit} className="space-y-4">
-            {setupMode && (
-              <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl px-4 py-3 text-sm text-[#6E6E73]">
-                Set up preview admin login (at least 2-character username and 6-character password).
-              </div>
-            )}
             <div>
               <label
-                htmlFor="admin-username"
+                htmlFor="admin-email"
                 className="block text-sm font-medium text-[#1D1D1F] mb-1.5"
               >
-                Username
+                Admin Email
               </label>
               <input
-                id="admin-username"
-                name="username"
-                type="text"
-                autoComplete="username"
+                id="admin-email"
+                name="email"
+                type="email"
+                autoComplete="email"
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
                 required
-                value={username}
+                value={email}
                 onChange={(e) => {
-                  setUsername(e.target.value);
+                  setEmail(e.target.value);
                   if (authError) setAuthError('');
                 }}
-                placeholder="Enter username"
+                placeholder="admin@trendkhabar.com"
                 className="w-full min-h-[44px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
               />
             </div>
@@ -700,7 +563,7 @@ export function AdminDashboardPage({
                   id="admin-password"
                   name="password"
                   type={showPassword ? 'text' : 'password'}
-                  autoComplete={setupMode ? 'new-password' : 'current-password'}
+                  autoComplete="current-password"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
@@ -734,36 +597,8 @@ export function AdminDashboardPage({
               disabled={credentialSigningIn || signingIn}
               className="w-full min-h-[44px] rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
             >
-              {credentialSigningIn
-                ? 'Signing in...'
-                : setupMode
-                  ? 'Save & Sign In'
-                  : 'Sign In'}
+              {credentialSigningIn ? 'Signing in...' : 'Sign In with Email'}
             </button>
-
-            {!authStatus.envConfigured && authStatus.needsSetup && (
-              <div className="text-center pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSetupMode((prev) => !prev);
-                    setAuthError('');
-                  }}
-                  className="text-sm font-medium text-[#0071E3] hover:underline cursor-pointer"
-                >
-                  {setupMode ? 'Back to sign in' : 'Set up preview login'}
-                </button>
-              </div>
-            )}
-
-            {!setupMode && authError && (
-              <p className="text-xs text-[#6E6E73] text-center leading-relaxed">
-                Admin credentials are managed via <code>ADMIN_USERNAME</code> and{' '}
-                <code>ADMIN_PASSWORD</code> in server secrets (AI Studio Secrets for preview,
-                Cloudflare Pages Settings for production). You can also sign in with an authorized
-                Google account below.
-              </p>
-            )}
           </form>
 
           <div className="flex items-center gap-3">
@@ -778,7 +613,7 @@ export function AdminDashboardPage({
                 signingIn
                   ? 'Signing in...'
                   : hasGoogleAdmin
-                    ? 'Continue with Connected Google'
+                    ? 'Re-enter Admin Panel'
                     : 'Continue with Google'
               }
               disabled={signingIn || credentialSigningIn}
@@ -788,7 +623,7 @@ export function AdminDashboardPage({
               <div className="text-center space-y-1">
                 <p className="text-xs font-medium text-[#15803D] inline-flex items-center gap-1">
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Authorized Google account connected</span>
+                  <span>Authorized admin session active</span>
                 </p>
                 <div>
                   <button
@@ -797,7 +632,7 @@ export function AdminDashboardPage({
                     onClick={() => void handleDisconnectGoogle()}
                     className="text-xs text-[#6E6E73] hover:text-[#DC2626] underline cursor-pointer"
                   >
-                    Disconnect or switch Google account
+                    Sign out or switch account
                   </button>
                 </div>
               </div>
@@ -814,7 +649,7 @@ export function AdminDashboardPage({
     );
   }
 
-  if (isUnauthorizedGoogleBlocked && firebaseUser) {
+  if (isUnauthorizedGoogleBlocked && rawFirebaseUser) {
     return (
       <div className="apple-admin-theme min-h-screen flex items-center justify-center px-4 py-10">
         <div className="w-full max-w-[440px] bg-white border border-[#E5E5EA] rounded-2xl p-8 sm:p-10 shadow-[0_2px_12px_rgba(0,0,0,0.04)] space-y-5 text-center">
@@ -828,13 +663,22 @@ export function AdminDashboardPage({
             Access Restricted
           </h1>
           <p className="text-[15px] text-[#6E6E73] leading-relaxed">
-            This Google account is not authorized to access the Admin Panel.
+            The currently signed-in Google account does not have Admin Panel access.
+            Your reader session has been preserved for the public website.
           </p>
-          <div className="flex items-center justify-center gap-3 pt-2">
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <button
               type="button"
-              onClick={() => void handleLogout()}
-              className="min-h-[44px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer"
+              disabled={signingIn}
+              onClick={() => void handleGoogleSignIn({ forceSelectAccount: true })}
+              className="min-h-[44px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
+            >
+              Switch Google Account
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLogout({ signOutFirebase: true })}
+              className="min-h-[44px] px-5 rounded-xl text-[15px] font-medium border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer"
             >
               Sign Out
             </button>
@@ -1030,10 +874,14 @@ export function AdminDashboardPage({
             {hasGoogleAdmin ? (
               <span
                 className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl text-sm font-medium bg-[#ECFDF5] border border-[#A7F3D0] text-[#15803D]"
-                title="Authorized Google account connected"
+                title={
+                  authProvider === 'password'
+                    ? 'Authorized Email & Password Firebase session active'
+                    : 'Authorized Google Firebase session active'
+                }
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>Google Connected</span>
+                <span>{authProvider === 'password' ? 'Admin Active' : 'Google Active'}</span>
               </span>
             ) : (
               <button
@@ -1068,21 +916,6 @@ export function AdminDashboardPage({
         </header>
 
         <main className="p-6 lg:p-8 flex-1 space-y-6 max-w-6xl w-full mx-auto">
-          {hasSecretAdmin && !hasGoogleAdmin && (
-            <div className="flex flex-wrap items-center justify-between gap-4 bg-white border border-[#E5E5EA] rounded-2xl px-5 py-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-              <div className="text-[15px] text-[#1D1D1F]">
-                Signed in with Admin Credentials. Connect your Google publisher account once to persist Cloud Firestore publishing and SEO write access.
-              </div>
-              <button
-                type="button"
-                disabled={signingIn}
-                onClick={() => void handleGoogleSignIn()}
-                className="min-h-[40px] px-4 rounded-xl text-sm font-medium bg-[#EFF6FF] text-[#0071E3] hover:bg-[#DBEAFE] cursor-pointer disabled:opacity-50 whitespace-nowrap"
-              >
-                {signingIn ? 'Connecting...' : 'Connect Google'}
-              </button>
-            </div>
-          )}
 
           {adminError && (
             <div className="flex items-start justify-between gap-3 bg-[#FEF2F2] border border-[#FECACA] rounded-2xl px-5 py-4 text-[15px] text-[#DC2626]">
@@ -1839,6 +1672,7 @@ export function AdminDashboardPage({
             <CommentsModerationView
               comments={comments}
               hasGoogleAdmin={hasGoogleAdmin}
+              loadError={commentsError}
               onRefresh={loadAllAdminData}
             />
           )}
@@ -1916,42 +1750,23 @@ export function AdminDashboardPage({
                       </h3>
                       <p className="text-sm text-[#6E6E73]">
                         Signed in via{' '}
-                        {hasSecretAdmin
-                          ? `Admin Username${secretUser?.username ? ` (@${secretUser.username})` : ''}`
+                        {authProvider === 'password'
+                          ? 'Firebase Email & Password'
                           : 'Google account'}
                       </p>
                       {hasGoogleAdmin && (
                         <p className="text-xs font-medium text-[#15803D] mt-1 inline-flex items-center gap-1.5">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Authorized Google account connected</span>
+                          <span>Authorized Firebase admin session active</span>
                         </p>
                       )}
                     </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3">
-                    {hasGoogleAdmin ? (
-                      <button
-                        type="button"
-                        disabled={signingIn}
-                        onClick={() => void handleDisconnectGoogle()}
-                        className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-50"
-                      >
-                        Disconnect Google
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={signingIn}
-                        onClick={() => void handleGoogleSignIn()}
-                        className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium bg-[#EFF6FF] text-[#0071E3] hover:bg-[#DBEAFE] cursor-pointer disabled:opacity-50"
-                      >
-                        {signingIn ? 'Connecting...' : 'Connect Google'}
-                      </button>
-                    )}
                     <button
                       type="button"
-                      onClick={() => void handleLogout()}
+                      onClick={() => void handleLogout({ signOutFirebase: true })}
                       className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-xl text-[15px] font-medium border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer"
                     >
                       <LogOut className="w-4 h-4" />

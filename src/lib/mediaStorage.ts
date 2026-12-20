@@ -9,7 +9,13 @@ import {
   deleteObject,
   ref,
 } from 'firebase/storage';
-import { db, isAuthorizedAdminUser, storage } from './firebase.ts';
+import {
+  auth,
+  checkIsAuthorizedFirebaseAdmin,
+  db,
+  storage,
+  waitForFirebaseAuthReady,
+} from './firebase.ts';
 
 export const MAX_ADMIN_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_STORED_IMAGE_BYTES = 650 * 1024; // Fits safely below Firestore's 1 MiB document limit after base64 encoding.
@@ -176,13 +182,19 @@ function extractUploadedMediaId(rawUrl: string): string | null {
   }
 }
 
+export interface UploadedAdminImageResult {
+  url: string;
+  mimeType: string;
+}
+
 export async function uploadAdminImageFile(
-  user: User,
+  user: User | null,
   file: File,
   onProgress?: (percent: number) => void,
-): Promise<string> {
-  if (!isAuthorizedAdminUser(user)) {
-    throw new Error('An authorized admin Google account is required to upload images.');
+): Promise<UploadedAdminImageResult> {
+  const readyUser = (await waitForFirebaseAuthReady()) || user || auth.currentUser;
+  if (!readyUser || !(await checkIsAuthorizedFirebaseAdmin(readyUser))) {
+    throw new Error('An authorized admin session is required to upload images.');
   }
   const detectedMimeType = resolveImageMimeType(file);
   if (!detectedMimeType || !ALLOWED_IMAGE_TYPES.has(detectedMimeType)) {
@@ -212,13 +224,13 @@ export async function uploadAdminImageFile(
     mimeType,
     sizeBytes: buffer.byteLength,
     dataBase64,
-    ownerUid: user.uid,
+    ownerUid: readyUser.uid,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
 
   onProgress?.(100);
-  return `/api/media/${imageId}`;
+  return { url: `/api/media/${imageId}`, mimeType };
 }
 
 export async function deleteUploadedAdminImage(url: string): Promise<void> {

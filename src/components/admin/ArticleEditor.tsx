@@ -12,11 +12,9 @@ import {
   X,
 } from 'lucide-react';
 import {
-  auth,
+  checkIsAuthorizedFirebaseAdmin,
   clearWorkspaceAccessToken,
-  isAuthorizedAdminUser,
   getWorkspaceAccessToken,
-  googleWorkspaceSignIn,
 } from '../../lib/firebase.ts';
 import {
   makeDriveFilePublicReader,
@@ -25,7 +23,6 @@ import {
 } from '../../lib/googlePicker.ts';
 import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import {
-  deleteUploadedAdminImage,
   getAdminImageUploadErrorMessage,
   uploadAdminImageFile,
 } from '../../lib/mediaStorage.ts';
@@ -39,6 +36,7 @@ import {
 import type { Article, Category, Tag } from '../../types/news.ts';
 import { GoogleSignInButton } from '../GoogleSignInButton.tsx';
 import { RichTextEditor } from '../RichTextEditor.tsx';
+import { useAdminAuth } from './AdminAuthContext.tsx';
 import { MediaLibraryView } from './MediaLibraryView.tsx';
 
 interface ArticleEditorProps {
@@ -118,16 +116,175 @@ export function ArticleEditor({
   const [newTagInput, setNewTagInput] = useState('');
   const [newTagNames, setNewTagNames] = useState<string[]>([]);
 
+  const {
+    firebaseUser,
+    hasGoogleAdmin,
+    signingIn,
+    connectGoogle,
+    connectDrivePicker,
+    ensureAuthReady,
+  } = useAdminAuth();
+
   const [saving, setSaving] = useState(false);
   const [driveBusy, setDriveBusy] = useState(false);
   const [coverUploadProgress, setCoverUploadProgress] = useState<number | null>(null);
   const coverFileInputRef = useRef<HTMLInputElement | null>(null);
   const [needsDriveAuth, setNeedsDriveAuth] = useState(false);
+  const [needsAdminAuth, setNeedsAdminAuth] = useState(false);
   const [pendingPublicShare, setPendingPublicShare] = useState<PickedDriveImage | null>(null);
   const [error, setError] = useState('');
+  const [recoveredDraftTs, setRecoveredDraftTs] = useState<number | null>(null);
   const [mediaModalCallback, setMediaModalCallback] = useState<
     ((url: string, alt: string) => void) | null
   >(null);
+
+  const recoveryKey = `tk_editor_draft_${initialArticle?.id || 'new'}`;
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(recoveryKey);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as {
+        ts?: number;
+        title?: string;
+        slug?: string;
+        excerpt?: string;
+        content?: string;
+        featuredImage?: string;
+        featuredImageAlt?: string;
+        categorySlug?: string;
+        authorName?: string;
+        status?: 'draft' | 'published' | 'scheduled';
+        scheduledFor?: string;
+        seoTitle?: string;
+        seoDescription?: string;
+        selectedTagSlugs?: string[];
+        newTagNames?: string[];
+      };
+      if (saved && typeof saved.title === 'string') {
+        const differs =
+          saved.title !== (initialArticle?.title || '') ||
+          (saved.content || '') !== (initialArticle?.content || '<p></p>') ||
+          (saved.excerpt || '') !== (initialArticle?.excerpt || '');
+        if (differs) {
+          setTitle(saved.title);
+          if (typeof saved.slug === 'string') setSlug(saved.slug);
+          if (typeof saved.excerpt === 'string') setExcerpt(saved.excerpt);
+          if (typeof saved.content === 'string') setContent(saved.content);
+          if (typeof saved.featuredImage === 'string') setFeaturedImage(saved.featuredImage);
+          if (typeof saved.featuredImageAlt === 'string') {
+            setFeaturedImageAlt(saved.featuredImageAlt);
+          }
+          if (typeof saved.categorySlug === 'string') setCategorySlug(saved.categorySlug);
+          if (typeof saved.authorName === 'string') setAuthorName(saved.authorName);
+          if (
+            saved.status === 'draft' ||
+            saved.status === 'published' ||
+            saved.status === 'scheduled'
+          ) {
+            setStatus(saved.status);
+          }
+          if (typeof saved.scheduledFor === 'string') setScheduledFor(saved.scheduledFor);
+          if (typeof saved.seoTitle === 'string') setSeoTitle(saved.seoTitle);
+          if (typeof saved.seoDescription === 'string') setSeoDescription(saved.seoDescription);
+          if (Array.isArray(saved.selectedTagSlugs)) {
+            setSelectedTagSlugs(saved.selectedTagSlugs);
+          }
+          if (Array.isArray(saved.newTagNames)) setNewTagNames(saved.newTagNames);
+          setRecoveredDraftTs(saved.ts || Date.now());
+        }
+      }
+    } catch {
+      // Ignore corrupt or unavailable localStorage
+    }
+    // Intentionally run once per opened article key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recoveryKey]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const hasMeaningfulInput =
+        title.trim().length > 0 ||
+        excerpt.trim().length > 0 ||
+        countReadableWords(content) > 0 ||
+        featuredImage.trim().length > 0;
+      if (!hasMeaningfulInput) return;
+      try {
+        window.localStorage.setItem(
+          recoveryKey,
+          JSON.stringify({
+            ts: Date.now(),
+            title,
+            slug,
+            excerpt,
+            content,
+            featuredImage,
+            featuredImageAlt,
+            categorySlug,
+            authorName,
+            status,
+            scheduledFor,
+            seoTitle,
+            seoDescription,
+            selectedTagSlugs,
+            newTagNames,
+          }),
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [
+    recoveryKey,
+    title,
+    slug,
+    excerpt,
+    content,
+    featuredImage,
+    featuredImageAlt,
+    categorySlug,
+    authorName,
+    status,
+    scheduledFor,
+    seoTitle,
+    seoDescription,
+    selectedTagSlugs,
+    newTagNames,
+  ]);
+
+  const clearDraftRecovery = () => {
+    try {
+      window.localStorage.removeItem(recoveryKey);
+    } catch {
+      // Ignore storage errors
+    }
+    setRecoveredDraftTs(null);
+  };
+
+  const discardRecoveredDraft = () => {
+    clearDraftRecovery();
+    setTitle(initialArticle?.title || '');
+    setSlug(initialArticle?.slug || '');
+    setExcerpt(initialArticle?.excerpt || '');
+    setContent(initialArticle?.content || '<p></p>');
+    setFeaturedImage(initialArticle?.featuredImage || '');
+    setFeaturedImageAlt(initialArticle?.featuredImageAlt || '');
+    setCategorySlug(initialArticle?.categorySlug || categories[0]?.slug || '');
+    setAuthorName(initialArticle?.authorName || defaultAuthorName || 'Editorial Desk');
+    setStatus(initialArticle?.status || 'draft');
+    setScheduledFor(toDateTimeLocal(initialArticle?.scheduledFor));
+    setSeoTitle(initialArticle?.seoTitle || '');
+    setSeoDescription(initialArticle?.seoDescription || '');
+    setSelectedTagSlugs(initialArticle?.tags?.map((t) => t.slug) || []);
+    setNewTagNames([]);
+  };
+
+  useEffect(() => {
+    if (hasGoogleAdmin) {
+      setNeedsAdminAuth(false);
+    }
+  }, [hasGoogleAdmin]);
 
   useEffect(() => {
     if (!slugTouched && title) {
@@ -160,9 +317,9 @@ export function ArticleEditor({
   };
 
   const handleChooseFromDrive = async (tokenOverride?: string) => {
-    const user = auth.currentUser;
+    const user = (await ensureAuthReady()) || firebaseUser;
     const token = tokenOverride || getWorkspaceAccessToken();
-    if (!user || !isAuthorizedAdminUser(user) || !token) {
+    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user)) || !token) {
       setNeedsDriveAuth(true);
       return;
     }
@@ -189,13 +346,14 @@ export function ArticleEditor({
     setDriveBusy(true);
     setError('');
     try {
-      const res = await googleWorkspaceSignIn();
+      const res = await connectDrivePicker();
       if (res?.accessToken) {
         setNeedsDriveAuth(false);
         await handleChooseFromDrive(res.accessToken);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      setError(err instanceof Error ? err.message : 'Google Drive connection failed.');
+    } finally {
       setDriveBusy(false);
     }
   };
@@ -207,9 +365,10 @@ export function ArticleEditor({
       setNeedsDriveAuth(true);
       return;
     }
-    const user = auth.currentUser;
-    if (!user || !isAuthorizedAdminUser(user)) {
-      setNeedsDriveAuth(true);
+    const user = (await ensureAuthReady()) || firebaseUser;
+    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+      setNeedsAdminAuth(true);
+      setError('Your admin session is not active. Connect an authorized account to save.');
       return;
     }
 
@@ -221,7 +380,7 @@ export function ArticleEditor({
         featuredImageAlt.trim() || pendingPublicShare.name.replace(/\.[^.]+$/, '');
       await addAdminMediaAsset(user, {
         filename: pendingPublicShare.name,
-        mimeType: pendingPublicShare.mimeType,
+        mimeType: pendingPublicShare.mimeType || 'image/jpeg',
         url: pendingPublicShare.url,
         driveFileId: pendingPublicShare.fileId,
         altText,
@@ -247,34 +406,41 @@ export function ArticleEditor({
   const handleCoverFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
     const file = input.files?.[0];
-    if (!file) return;
+    if (!file || driveBusy) return;
 
-    const user = auth.currentUser;
-    if (!user || !isAuthorizedAdminUser(user)) {
-      setError('Connect an authorized Google publisher account before uploading an image.');
-      setNeedsDriveAuth(true);
+    const user = (await ensureAuthReady()) || firebaseUser;
+    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+      setNeedsAdminAuth(true);
+      setError(
+        'An active authorized admin session is required to upload a cover image. Connect below — your draft content is preserved.',
+      );
       input.value = '';
       return;
     }
 
     setDriveBusy(true);
     setError('');
-    let uploadedUrl = '';
+    setNeedsAdminAuth(false);
     try {
-      uploadedUrl = await uploadAdminImageFile(user, file, setCoverUploadProgress);
+      const uploaded = await uploadAdminImageFile(user, file, setCoverUploadProgress);
       const altText = featuredImageAlt.trim() || file.name.replace(/\.[^.]+$/, '');
-      await addAdminMediaAsset(user, {
-        filename: file.name,
-        mimeType: file.type,
-        url: uploadedUrl,
-        altText,
-      });
-      setFeaturedImage(uploadedUrl);
+      setFeaturedImage(uploaded.url);
       if (!featuredImageAlt.trim()) setFeaturedImageAlt(altText);
-    } catch (err) {
-      if (uploadedUrl) {
-        await deleteUploadedAdminImage(uploadedUrl).catch(() => undefined);
+      try {
+        await addAdminMediaAsset(user, {
+          filename: file.name,
+          mimeType: uploaded.mimeType,
+          url: uploaded.url,
+          altText,
+        });
+      } catch (metaErr) {
+        setError(
+          `Cover image uploaded and attached to this article, but could not add it to the Media Library index: ${
+            metaErr instanceof Error ? metaErr.message : 'Unknown error.'
+          }`,
+        );
       }
+    } catch (err) {
       setError(getAdminImageUploadErrorMessage(err));
     } finally {
       setDriveBusy(false);
@@ -284,9 +450,13 @@ export function ArticleEditor({
   };
 
   const handleSave = async (overrideStatus?: 'draft' | 'published' | 'scheduled') => {
-    const user = auth.currentUser;
-    if (!user) {
-      setError('Please connect your Google account to save or publish articles.');
+    if (saving) return;
+    const user = (await ensureAuthReady()) || firebaseUser;
+    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+      setNeedsAdminAuth(true);
+      setError(
+        'An active authorized Firebase admin session is required to save to Cloud Firestore. Your draft is safely preserved below.',
+      );
       return;
     }
 
@@ -312,6 +482,7 @@ export function ArticleEditor({
     const finalSlug = slug.trim() || toSlug(title);
     setSaving(true);
     setError('');
+    setNeedsAdminAuth(false);
     try {
       await saveAdminPost(
         user,
@@ -346,12 +517,15 @@ export function ArticleEditor({
         },
         initialArticle,
       );
+      clearDraftRecovery();
       await invalidateSeoCache();
       let savedNotice = 'Draft Saved.';
       if (targetStatus === 'published') {
         savedNotice = 'Article Published. Search engines can discover it through the XML sitemap.';
       } else if (targetStatus === 'scheduled') {
         savedNotice = 'Article Scheduled.';
+      } else if (initialArticle?.status === 'published') {
+        savedNotice = 'Article unpublished and moved to Drafts.';
       }
       await onSaved(savedNotice);
     } catch (err) {
@@ -397,14 +571,26 @@ export function ArticleEditor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleSave('draft')}
-            className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] hover:bg-[#F5F5F7] cursor-pointer disabled:opacity-50"
-          >
-            Save Draft
-          </button>
+          {initialArticle?.status === 'published' && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSave('draft')}
+              className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-50"
+            >
+              {saving ? 'Saving...' : 'Unpublish to Draft'}
+            </button>
+          )}
+          {initialArticle?.status !== 'published' && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSave('draft')}
+              className="min-h-[42px] px-4 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] hover:bg-[#F5F5F7] cursor-pointer disabled:opacity-50"
+            >
+              {saving ? 'Saving...' : 'Save Draft'}
+            </button>
+          )}
           <button
             type="button"
             disabled={saving}
@@ -425,9 +611,35 @@ export function ArticleEditor({
         </div>
       </div>
 
+      {recoveredDraftTs && (
+        <div className="bg-[#EFF6FF] border border-[#BFDBFE] rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-sm text-[#1E3A8A]">
+          <span>
+            Unsaved local draft recovered from {new Date(recoveredDraftTs).toLocaleString()}.
+            It will clear automatically once you save to Cloud Firestore.
+          </span>
+          <button
+            type="button"
+            onClick={discardRecoveredDraft}
+            className="min-h-[34px] px-3 rounded-lg font-medium border border-[#93C5FD] bg-white text-[#1D4ED8] hover:bg-[#DBEAFE] cursor-pointer"
+          >
+            Discard Recovered Draft
+          </button>
+        </div>
+      )}
+
       {error && (
-        <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-2xl px-5 py-4 text-[15px] font-medium text-[#DC2626]">
-          {error}
+        <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-2xl px-5 py-4 space-y-2.5 text-[15px] font-medium text-[#DC2626]">
+          <p>{error}</p>
+          {needsAdminAuth && !hasGoogleAdmin && (
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={() => void connectGoogle().catch(() => undefined)}
+              className="inline-flex items-center min-h-[38px] px-4 rounded-xl text-sm font-medium bg-white border border-[#FECACA] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-50"
+            >
+              {signingIn ? 'Connecting...' : 'Connect Authorized Account'}
+            </button>
+          )}
         </div>
       )}
 

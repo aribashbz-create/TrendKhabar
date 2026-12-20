@@ -26,8 +26,8 @@ import { IndexingServiceAccountBox } from './IndexingServiceAccountBox.tsx';
 import {
   formatFirestoreAdminError,
   getWorkspaceAccessToken,
-  googleFirebaseSignIn,
 } from '../../lib/firebase.ts';
+import { useAdminAuth } from './AdminAuthContext.tsx';
 import {
   runGa4DiagnosticEvent,
   type Ga4DiagnosticReport,
@@ -107,6 +107,7 @@ export function AnalyticsView({
   const [seoError, setSeoError] = useState('');
   const [seoNeedsGoogleAuth, setSeoNeedsGoogleAuth] = useState(false);
   const [localConnectingGoogle, setLocalConnectingGoogle] = useState(false);
+  const { connectGoogle } = useAdminAuth();
   const [testingGa4, setTestingGa4] = useState(false);
   const [ga4Report, setGa4Report] = useState<Ga4DiagnosticReport | null>(null);
 
@@ -394,7 +395,7 @@ export function AnalyticsView({
       if (onConnectGoogle) {
         await onConnectGoogle();
       } else {
-        await googleFirebaseSignIn();
+        await connectGoogle();
       }
       setSeoNeedsGoogleAuth(false);
     } catch (err) {

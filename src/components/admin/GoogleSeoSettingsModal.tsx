@@ -5,14 +5,12 @@ import {
   normalizeGa4MeasurementId,
 } from '../GoogleIntegrationsHead.tsx';
 import {
-  auth,
   formatFirestoreAdminError,
-  googleFirebaseSignIn,
-  isAuthorizedAdminUser,
 } from '../../lib/firebase.ts';
 import { getAdminSettings, saveAdminSettings } from '../../lib/newsStore.ts';
 import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import type { SiteSettings } from '../../types/news.ts';
+import { useAdminAuth } from './AdminAuthContext.tsx';
 
 interface GoogleSeoSettingsModalProps {
   open: boolean;
@@ -40,23 +38,15 @@ export function GoogleSeoSettingsModal({
   const [needsGoogleAuth, setNeedsGoogleAuth] = useState(false);
   const [connectingGoogle, setConnectingGoogle] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
-  const [googleAdminEmail, setGoogleAdminEmail] = useState<string | null>(() =>
-    auth.currentUser && isAuthorizedAdminUser(auth.currentUser)
-      ? auth.currentUser.email || 'Connected'
-      : null,
-  );
+  const { firebaseUser, hasGoogleAdmin, connectGoogle } = useAdminAuth();
+  const googleAdminEmail =
+    hasGoogleAdmin && firebaseUser ? firebaseUser.email || 'Connected' : null;
 
   useEffect(() => {
-    const unsub = auth.onAuthStateChanged((user) => {
-      if (user && isAuthorizedAdminUser(user)) {
-        setGoogleAdminEmail(user.email || 'Connected');
-        setNeedsGoogleAuth(false);
-      } else {
-        setGoogleAdminEmail(null);
-      }
-    });
-    return () => unsub();
-  }, []);
+    if (hasGoogleAdmin) {
+      setNeedsGoogleAuth(false);
+    }
+  }, [hasGoogleAdmin]);
 
   useEffect(() => {
     if (!open) return;
@@ -98,10 +88,10 @@ export function GoogleSeoSettingsModal({
     setConnectingGoogle(true);
     setError('');
     try {
-      const res = await googleFirebaseSignIn();
-      if (res?.user && !isAuthorizedAdminUser(res.user)) {
+      const user = await connectGoogle();
+      if (!user) {
         setError(
-          `Signed in as ${res.user.email || 'this Google account'}. Only aribashbz@gmail.com or admin@trendkhabar.com can save settings to Cloud Firestore.`,
+          'Only an authorized admin account (aribashbz@gmail.com or admin@trendkhabar.com) can save settings to Cloud Firestore.',
         );
         setNeedsGoogleAuth(true);
       } else {

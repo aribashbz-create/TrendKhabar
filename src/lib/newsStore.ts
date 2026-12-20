@@ -18,6 +18,7 @@ import {
   startAfter,
   updateDoc,
   where,
+  writeBatch,
   type DocumentData,
   type QueryConstraint,
   type QueryDocumentSnapshot,
@@ -31,11 +32,13 @@ import sportsStadiumImg from '../assets/images/sports_stadium_night_179725152666
 import {
   auth,
   BLUEPRINT_LIMITS,
+  checkIsAuthorizedFirebaseAdmin,
   db,
   describeAdminAuthRequirement,
   FirebaseAdminAuthError,
   handleFirestoreError,
   isAuthorizedAdminUser,
+  isCachedAuthorizedAdminUid,
   OperationType,
   PUBLIC_EDITORIAL_EMAIL,
   sanitizePublicEmail,
@@ -903,27 +906,20 @@ export async function saveContactInquiryRecord(
 // ADMIN FIRESTORE OPERATIONS
 // ============================================================================
 
-let secretAdminSessionActive = false;
-
-export function setSecretAdminSessionActive(active: boolean) {
-  secretAdminSessionActive = active;
+export function setSecretAdminSessionActive(_active: boolean) {
+  // Legacy no-op: Admin CMS now requires a genuine Firebase Authentication session.
 }
 
 export function isFirebaseAdminActive(): boolean {
   const current = auth.currentUser;
-  return Boolean(current && isAuthorizedAdminUser(current));
+  if (!current) return false;
+  return isAuthorizedAdminUser(current) || isCachedAuthorizedAdminUid(current.uid);
 }
 
 export function hasActiveAdminSession(expectedUid?: string): boolean {
-  if (isFirebaseAdminActive()) {
-    if (expectedUid && auth.currentUser?.uid !== expectedUid) return false;
-    return true;
-  }
-  if (secretAdminSessionActive) {
-    if (expectedUid && expectedUid !== 'secret-admin') return false;
-    return true;
-  }
-  return false;
+  if (!isFirebaseAdminActive()) return false;
+  if (expectedUid && auth.currentUser?.uid !== expectedUid) return false;
+  return true;
 }
 
 async function assertFirebaseAdminWrite(): Promise<User> {
@@ -932,27 +928,18 @@ async function assertFirebaseAdminWrite(): Promise<User> {
     const detail = describeAdminAuthRequirement(null);
     throw new FirebaseAdminAuthError(
       detail?.message ||
-        'Cloud Firestore writes require connecting an authorized Google publisher account.',
+        'Cloud Firestore writes require signing in with an authorized admin account.',
       'auth-required',
       null,
     );
   }
-  if (isAuthorizedAdminUser(current)) {
+  if (await checkIsAuthorizedFirebaseAdmin(current)) {
     return current;
-  }
-  // Support UID-based /admins/{uid} authorization from firestore.rules if explicitly provisioned
-  try {
-    const adminDocSnap = await getDoc(doc(db, 'admins', current.uid));
-    if (adminDocSnap.exists()) {
-      return current;
-    }
-  } catch {
-    // Non-admin read falls back to descriptive email/verification check
   }
   const detail = describeAdminAuthRequirement(current);
   throw new FirebaseAdminAuthError(
     detail?.message ||
-      'Cloud Firestore writes require connecting an authorized Google publisher account.',
+      'Cloud Firestore writes require signing in with an authorized admin account.',
     detail?.code || 'unauthorized-account',
     detail?.signedInEmail || current.email || null,
   );
@@ -1249,7 +1236,7 @@ export async function saveAdminPost(
   }
   const cleanContent = rawContent.slice(0, BLUEPRINT_LIMITS.contentMaxLength) || '<p></p>';
 
-  // Create any newly added tags first so they exist in /tags
+  const newTagsToCreate: { ref: ReturnType<typeof doc>; name: string; slug: string }[] = [];
   const tagSlugs = [...payload.tagSlugs];
   const tagNames = [...payload.tagNames];
 
@@ -1263,12 +1250,7 @@ export async function saveAdminPost(
       const tagRef = doc(db, 'tags', tSlug);
       const existingTag = await getDoc(tagRef);
       if (!existingTag.exists()) {
-        await setDoc(tagRef, {
-          name: tName,
-          slug: tSlug,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        newTagsToCreate.push({ ref: tagRef, name: tName, slug: tSlug });
       }
     }
   }
@@ -1310,13 +1292,16 @@ export async function saveAdminPost(
       const currentRef = doc(db, 'posts', existingArticle.id);
       const currentSnap = await getDocFromServer(currentRef).catch(() => getDoc(currentRef));
       if (currentSnap.exists()) {
-        const latestViews = Number((currentSnap.data() as { viewsCount?: unknown }).viewsCount || 0);
+        const currentData = currentSnap.data() as {
+          viewsCount?: unknown;
+        };
+        const latestViews = Number(currentData.viewsCount || 0);
         if (Number.isFinite(latestViews) && latestViews > preservedViewsCount) {
           preservedViewsCount = Math.floor(latestViews);
         }
       }
     } catch {
-      // Fall back to existingArticle.viewsCount if live read fails
+      // Fall back to existingArticle values if live read fails
     }
   }
 
@@ -1353,10 +1338,20 @@ export async function saveAdminPost(
   if (existingArticle && existingArticle.id === cleanSlug) {
     const path = `posts/${cleanSlug}`;
     try {
-      await updateDoc(doc(db, 'posts', cleanSlug), {
+      const batch = writeBatch(db);
+      for (const t of newTagsToCreate) {
+        batch.set(t.ref, {
+          name: t.name,
+          slug: t.slug,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      batch.update(doc(db, 'posts', cleanSlug), {
         ...normalizedFields,
         updatedAt: serverTimestamp(),
       });
+      await batch.commit();
       return cleanSlug;
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1368,15 +1363,28 @@ export async function saveAdminPost(
       if (existingCheck.exists() && existingArticle?.id !== cleanSlug) {
         throw new Error(`An article with slug "${cleanSlug}" already exists.`);
       }
-      await setDoc(doc(db, 'posts', cleanSlug), {
+      const batch = writeBatch(db);
+      for (const t of newTagsToCreate) {
+        batch.set(t.ref, {
+          name: t.name,
+          slug: t.slug,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      // firestore.rules requires incoming().authorUid == request.auth.uid and
+      // incoming().createdAt == request.time on create. Both set + delete execute
+      // atomically inside this writeBatch so a rename never leaves duplicate posts.
+      batch.set(doc(db, 'posts', cleanSlug), {
         ...normalizedFields,
         authorUid: user.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       if (existingArticle && existingArticle.id !== cleanSlug) {
-        await deleteDoc(doc(db, 'posts', existingArticle.id));
+        batch.delete(doc(db, 'posts', existingArticle.id));
       }
+      await batch.commit();
       return cleanSlug;
     } catch (error) {
       if (error instanceof Error && error.message.includes('already exists')) {
@@ -1462,7 +1470,8 @@ export async function saveCategory(
       if (targetSnap.exists()) {
         throw new Error(`A category with slug "${slug}" already exists.`);
       }
-      await setDoc(doc(db, 'categories', slug), {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'categories', slug), {
         name,
         slug,
         description,
@@ -1471,8 +1480,9 @@ export async function saveCategory(
         updatedAt: serverTimestamp(),
       });
       if (editingSlug && editingSlug !== slug) {
-        await deleteDoc(doc(db, 'categories', editingSlug));
+        batch.delete(doc(db, 'categories', editingSlug));
       }
+      await batch.commit();
     }
   } catch (error) {
     if (error instanceof Error && error.message.includes('already exists')) {
@@ -1697,7 +1707,7 @@ export async function addAdminMediaAsset(
   const id = toSafeId(`media-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
   const payload: Record<string, unknown> = {
     filename: input.filename.trim().slice(0, 240) || 'image.jpg',
-    mimeType: (input.mimeType || 'image/jpeg').slice(0, 120),
+    mimeType: (input.mimeType?.trim() || 'image/jpeg').slice(0, 120),
     url: cleanUrl,
     altText: input.altText.trim().slice(0, 300),
     caption: (input.caption || '').trim().slice(0, 300),

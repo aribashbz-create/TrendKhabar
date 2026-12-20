@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, Edit3, Plus, Trash2 } from 'lucide-react';
 import {
-  auth,
+  checkIsAuthorizedFirebaseAdmin,
   formatFirestoreAdminError,
-  googleFirebaseSignIn,
   sanitizePublicEmail,
 } from '../../lib/firebase.ts';
+import { useAdminAuth } from './AdminAuthContext.tsx';
 import {
   createNavItemRecord,
   createTagRecord,
@@ -635,6 +635,7 @@ export function SettingsPanel({
   const [error, setError] = useState('');
   const [needsGoogleAuth, setNeedsGoogleAuth] = useState(false);
   const [localConnecting, setLocalConnecting] = useState(false);
+  const { connectGoogle } = useAdminAuth();
 
   useEffect(() => {
     if (!hasActiveAdminSession()) return;
@@ -672,7 +673,7 @@ export function SettingsPanel({
       if (onConnectGoogle) {
         await onConnectGoogle();
       } else {
-        await googleFirebaseSignIn();
+        await connectGoogle();
       }
       setNeedsGoogleAuth(false);
     } catch (err) {
@@ -1019,6 +1020,8 @@ export function AdminProfileView({
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
 
+  const { ensureAuthReady, firebaseUser } = useAdminAuth();
+
   useEffect(() => {
     setFullName(profile.fullName);
     setTitle(profile.title);
@@ -1027,9 +1030,9 @@ export function AdminProfileView({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const user = auth.currentUser;
-    if (!user) {
-      setError('Connect your Google account to update your profile.');
+    const user = (await ensureAuthReady()) || firebaseUser;
+    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+      setError('An active authorized admin session is required to update your profile.');
       return;
     }
     setSaving(true);

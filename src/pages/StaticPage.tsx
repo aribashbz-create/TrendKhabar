@@ -7,7 +7,7 @@ import {
   auth,
   clearWorkspaceAccessToken,
   getWorkspaceAccessToken,
-  googleWorkspaceSignIn,
+  googleGmailSendSignIn,
   PUBLIC_EDITORIAL_EMAIL,
   sanitizePublicEmail,
 } from '../lib/firebase.ts';
@@ -63,7 +63,7 @@ export function StaticPage({
     setBusyAuth(true);
     setStatus({ type: 'idle' });
     try {
-      const res = await googleWorkspaceSignIn();
+      const res = await googleGmailSendSignIn();
       if (res?.accessToken) {
         setModalMode('confirm');
       }
