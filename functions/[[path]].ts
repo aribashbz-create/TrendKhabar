@@ -19,10 +19,6 @@ type PagesContext = {
   next: () => Promise<Response>;
 };
 
-type SessionPayload = { username: string; exp: number };
-const SESSION_COOKIE = 'tk_admin_session';
-const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
-
 const securityHeaders = {
   'Strict-Transport-Security': 'max-age=31536000',
   'X-Content-Type-Options': 'nosniff',
@@ -35,103 +31,6 @@ function json(data: unknown, status = 200, headers?: HeadersInit): Response {
   result.set('Cache-Control', 'no-store');
   for (const [name, value] of Object.entries(securityHeaders)) result.set(name, value);
   return new Response(JSON.stringify(data), { status, headers: result });
-}
-
-function base64UrlEncode(value: Uint8Array): string {
-  let binary = '';
-  for (const byte of value) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function base64UrlDecode(value: string): Uint8Array<ArrayBuffer> {
-  const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
-  const binary = atob(base64 + '='.repeat((4 - (base64.length % 4)) % 4));
-  const result = new Uint8Array(new ArrayBuffer(binary.length));
-  for (let i = 0; i < binary.length; i += 1) result[i] = binary.charCodeAt(i);
-  return result;
-}
-
-async function signSession(payload: SessionPayload, secret: string): Promise<string> {
-  const encoded = base64UrlEncode(new TextEncoder().encode(JSON.stringify(payload)));
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(encoded));
-  return `${encoded}.${base64UrlEncode(new Uint8Array(signature))}`;
-}
-
-async function verifySession(token: string | undefined, secret: string): Promise<SessionPayload | null> {
-  if (!token || !secret) return null;
-  const [encoded, signature, ...extra] = token.split('.');
-  if (!encoded || !signature || extra.length > 0) return null;
-  try {
-    const key = await crypto.subtle.importKey(
-      'raw',
-      new TextEncoder().encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['verify'],
-    );
-    const valid = await crypto.subtle.verify(
-      'HMAC',
-      key,
-      base64UrlDecode(signature),
-      new TextEncoder().encode(encoded),
-    );
-    if (!valid) return null;
-    const payload = JSON.parse(new TextDecoder().decode(base64UrlDecode(encoded))) as SessionPayload;
-    if (typeof payload.username !== 'string' || typeof payload.exp !== 'number' || payload.exp <= Date.now()) {
-      return null;
-    }
-    return payload;
-  } catch {
-    return null;
-  }
-}
-
-function cookieValue(request: Request, key: string): string | undefined {
-  const pair = request.headers.get('Cookie')?.split(';').map((part) => part.trim())
-    .find((part) => part.startsWith(`${key}=`));
-  if (!pair) return undefined;
-  const raw = pair.slice(key.length + 1);
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
-
-async function constantTimeEqual(a: string, b: string): Promise<boolean> {
-  const encoder = new TextEncoder();
-  const [digestA, digestB] = await Promise.all([
-    crypto.subtle.digest('SHA-256', encoder.encode(a)),
-    crypto.subtle.digest('SHA-256', encoder.encode(b)),
-  ]);
-  const bytesA = new Uint8Array(digestA);
-  const bytesB = new Uint8Array(digestB);
-  let diff = 0;
-  for (let i = 0; i < bytesA.length; i += 1) {
-    diff |= bytesA[i] ^ bytesB[i];
-  }
-  return diff === 0;
-}
-
-function getConfiguredEnv(env: Record<string, string | undefined>): {
-  adminUsername: string;
-  adminPassword: string;
-  sessionSecret: string;
-} | null {
-  const adminUsername = (env.ADMIN_USERNAME || '').trim();
-  const adminPassword = (env.ADMIN_PASSWORD || '').replace(/^[\r\n]+|[\r\n]+$/g, '');
-  const sessionSecret = (env.SESSION_SECRET || '').trim();
-  if (!adminUsername || !adminPassword.trim() || !sessionSecret) {
-    return null;
-  }
-  return { adminUsername, adminPassword, sessionSecret };
 }
 
 function isTrustedRequest(request: Request): boolean {
@@ -155,129 +54,18 @@ function isTrustedRequest(request: Request): boolean {
   }
 }
 
-function cookieHeader(token: string, request: Request): string {
-  const secure = new URL(request.url).protocol === 'https:';
-  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; Max-Age=${SESSION_TTL_SECONDS}; SameSite=Lax${secure ? '; Secure' : ''}`;
-}
-
-async function requireAdmin(request: Request, env: Record<string, string | undefined>): Promise<boolean> {
-  const configured = getConfiguredEnv(env);
-  if (configured) {
-    const session = await verifySession(cookieValue(request, SESSION_COOKIE), configured.sessionSecret);
-    if (session && (await constantTimeEqual(session.username, configured.adminUsername))) {
-      return true;
-    }
-  }
+async function requireAdmin(request: Request): Promise<boolean> {
   return Boolean(await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined));
 }
 
-const loginFailureMap = new Map<string, number[]>();
-const LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60_000;
-const LOGIN_RATE_LIMIT_MAX_FAILURES = 8;
-
-function getLoginRetryAfterSec(ip: string): number {
-  const now = Date.now();
-  const recent = (loginFailureMap.get(ip) || []).filter(
-    (ts) => now - ts < LOGIN_RATE_LIMIT_WINDOW_MS,
-  );
-  if (recent.length > 0) loginFailureMap.set(ip, recent);
-  else loginFailureMap.delete(ip);
-  if (recent.length < LOGIN_RATE_LIMIT_MAX_FAILURES) return 0;
-  const oldest = Math.min(...recent);
-  return Math.max(1, Math.ceil((oldest + LOGIN_RATE_LIMIT_WINDOW_MS - now) / 1000));
-}
-
-function recordLoginFailure(ip: string): void {
-  const now = Date.now();
-  const recent = (loginFailureMap.get(ip) || []).filter(
-    (ts) => now - ts < LOGIN_RATE_LIMIT_WINDOW_MS,
-  );
-  recent.push(now);
-  loginFailureMap.set(ip, recent);
-  if (loginFailureMap.size > 2000) {
-    for (const [key, timestamps] of loginFailureMap.entries()) {
-      if (timestamps.every((ts) => now - ts >= LOGIN_RATE_LIMIT_WINDOW_MS)) {
-        loginFailureMap.delete(key);
-      }
-    }
-  }
-}
-
 async function handleApi(context: PagesContext): Promise<Response> {
-  const { request, env } = context;
+  const { request } = context;
   const url = new URL(request.url);
   const { pathname } = url;
 
-  if (pathname === '/api/auth/status' && request.method === 'GET') {
-    const configured = Boolean(getConfiguredEnv(env));
-    return json({ envConfigured: configured, needsSetup: false });
-  }
-  if (pathname === '/api/auth/session' && request.method === 'GET') {
-    const configured = getConfiguredEnv(env);
-    if (!configured) {
-      return json({ authenticated: false, user: null });
-    }
-    const payload = await verifySession(cookieValue(request, SESSION_COOKIE), configured.sessionSecret);
-    if (!payload || !(await constantTimeEqual(payload.username, configured.adminUsername))) {
-      return json({ authenticated: false, user: null });
-    }
-    return json({ authenticated: true, user: {
-      uid: 'secret-admin', username: payload.username, displayName: payload.username,
-      email: 'Admin@trendkhabar.com', photoURL: null, provider: 'secret-env',
-    } });
-  }
-  if (pathname === '/api/auth/login' && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    const clientIp = (
-      request.headers.get('CF-Connecting-IP') ||
-      (request.headers.get('X-Forwarded-For') || '').split(',')[0] ||
-      'unknown'
-    ).trim() || 'unknown';
-    const retryAfterSec = getLoginRetryAfterSec(clientIp);
-    if (retryAfterSec > 0) {
-      return json(
-        { error: 'Too many failed login attempts. Please wait a few minutes and try again.' },
-        429,
-        { 'Retry-After': String(retryAfterSec) },
-      );
-    }
-    const configured = getConfiguredEnv(env);
-    if (!configured) {
-      return json({ error: 'Admin login is temporarily unavailable.' }, 503);
-    }
-    const body = await request.json().catch(() => ({})) as { username?: unknown; password?: unknown };
-    const username = typeof body.username === 'string' ? body.username.trim() : '';
-    const password = typeof body.password === 'string' ? body.password : '';
-    if (!username || !password) {
-      return json({ error: 'Please enter both username and password.' }, 400);
-    }
-    const [userOk, passOk] = await Promise.all([
-      constantTimeEqual(username.toLowerCase(), configured.adminUsername.toLowerCase()),
-      constantTimeEqual(password, configured.adminPassword),
-    ]);
-    if (!userOk || !passOk) {
-      recordLoginFailure(clientIp);
-      return json({ error: 'Invalid username or password.' }, 401);
-    }
-    loginFailureMap.delete(clientIp);
-    const token = await signSession({ username: configured.adminUsername, exp: Date.now() + SESSION_TTL_SECONDS * 1000 }, configured.sessionSecret);
-    return json({ authenticated: true, user: {
-      uid: 'secret-admin', username: configured.adminUsername, displayName: configured.adminUsername,
-      email: 'Admin@trendkhabar.com', photoURL: null, provider: 'secret-env',
-    } }, 200, { 'Set-Cookie': cookieHeader(token, request) });
-  }
-  if (pathname === '/api/auth/setup' && request.method === 'POST') {
-    return json({ error: 'Preview credential setup is not available on Cloudflare Pages. Configure server credentials or use Firebase Authentication.' }, 410);
-  }
-  if (pathname === '/api/auth/logout' && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    const secure = new URL(request.url).protocol === 'https:';
-    const cookie = `${SESSION_COOKIE}=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax${secure ? '; Secure' : ''}`;
-    return json({ ok: true }, 200, { 'Set-Cookie': cookie });
-  }
   if (pathname === '/api/seo/invalidate-cache' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, env))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
     invalidateSeoSnapshotCache();
     return json({ ok: true });
   }

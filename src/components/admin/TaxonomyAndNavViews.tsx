@@ -620,27 +620,19 @@ export function SettingsPanel({
   mode,
   onRefreshBootstrap,
   hasGoogleAdmin = false,
-  connectingGoogle = false,
-  onConnectGoogle,
 }: {
   mode: 'website' | 'seo' | 'comments';
   onRefreshBootstrap: () => Promise<void>;
   hasGoogleAdmin?: boolean;
-  connectingGoogle?: boolean;
-  onConnectGoogle?: () => Promise<void>;
 }) {
   const [settings, setSettings] = useState<SiteSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
-  const [needsGoogleAuth, setNeedsGoogleAuth] = useState(false);
-  const [localConnecting, setLocalConnecting] = useState(false);
-  const { connectGoogle } = useAdminAuth();
 
   useEffect(() => {
     if (!hasActiveAdminSession()) return;
     setError('');
-    setNeedsGoogleAuth(false);
     void getAdminSettings({ fromServer: true })
       .catch(() => getAdminSettings())
       .then((s) => setSettings(s))
@@ -651,7 +643,6 @@ export function SettingsPanel({
 
   useEffect(() => {
     if (hasGoogleAdmin) {
-      setNeedsGoogleAuth(false);
       setError('');
     }
   }, [hasGoogleAdmin]);
@@ -666,30 +657,11 @@ export function SettingsPanel({
     );
   }
 
-  const handleConnectGoogleInline = async () => {
-    setLocalConnecting(true);
-    setError('');
-    try {
-      if (onConnectGoogle) {
-        await onConnectGoogle();
-      } else {
-        await connectGoogle();
-      }
-      setNeedsGoogleAuth(false);
-    } catch (err) {
-      setError(formatFirestoreAdminError(err).message);
-      setNeedsGoogleAuth(true);
-    } finally {
-      setLocalConnecting(false);
-    }
-  };
-
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setSaved(false);
     setError('');
-    setNeedsGoogleAuth(false);
     try {
       const rawGa4 = (settings.ga4MeasurementId || '').trim();
       const normalizedGa4 = normalizeGa4MeasurementId(rawGa4);
@@ -712,7 +684,6 @@ export function SettingsPanel({
     } catch (err) {
       const formatted = formatFirestoreAdminError(err);
       setError(formatted.message);
-      setNeedsGoogleAuth(formatted.needsGoogleAuth);
     } finally {
       setSaving(false);
     }
@@ -729,35 +700,20 @@ export function SettingsPanel({
             {hasGoogleAdmin ? (
               <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D] bg-[#ECFDF5] border border-[#A7F3D0] rounded-lg px-3 py-1">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Authorized Google backend connected</span>
+                <span>Verified admin session active</span>
               </span>
             ) : (
               <span className="text-[#9A3412]">
-                Read-only mode: saving website &amp; SEO settings requires server-side database
-                write credentials.
+                Sign in with a verified admin account to save website &amp; SEO settings.
               </span>
             )}
           </div>
         </div>
 
         {error && (
-          <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-[15px] font-medium text-[#DC2626] space-y-2.5">
-            <div className="flex items-start gap-2.5">
-              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-            {needsGoogleAuth && (
-              <button
-                type="button"
-                disabled={connectingGoogle || localConnecting}
-                onClick={() => void handleConnectGoogleInline()}
-                className="inline-flex items-center min-h-[36px] px-3.5 rounded-lg text-sm font-medium bg-white border border-[#FECACA] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-50"
-              >
-                {connectingGoogle || localConnecting
-                  ? 'Connecting...'
-                  : 'Connect Authorized Google Account'}
-              </button>
-            )}
+          <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-[15px] font-medium text-[#DC2626] flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+            <span>{error}</span>
           </div>
         )}
 

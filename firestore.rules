@@ -21,18 +21,10 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return (
-        isVerifiedUser()
+      return isVerifiedUser()
         && 'email' in request.auth.token
         && request.auth.token.email is string
-        && (
-          request.auth.token.email.lower() == 'aribashbz@gmail.com'
-          || request.auth.token.email.lower() == 'admin@trendkhabar.com'
-        )
-      ) || (
-        isSignedIn()
-        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+        && request.auth.token.email.lower() == 'admin@trendkhabar.com';
     }
 
     function isValidId(id) {
@@ -500,7 +492,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Admin Media Library (Google Drive Picker + URL Assets)
+    // Admin Media Library (Direct Uploads + URL Assets)
     match /media/{mediaId} {
       allow get: if isAdmin() && isValidId(mediaId);
       allow list: if isAdmin();
@@ -544,7 +536,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidSlug(imageId, 128);
     }
 
-    // Reader Contact Inquiries (Delivered via Gmail API)
+    // Reader Contact Inquiries (Stored directly in Firestore; automated email notifications optional)
     match /contactInquiries/{inquiryId} {
       allow get: if isValidId(inquiryId) && (isAdmin() || (isSignedIn() && resource != null && existing().ownerId == request.auth.uid));
       allow list: if isAdmin();

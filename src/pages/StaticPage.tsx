@@ -1,17 +1,12 @@
 import { useState } from 'react';
-import { Check, Mail, X } from 'lucide-react';
-import { GoogleSignInButton } from '../components/GoogleSignInButton.tsx';
+import { Check, Mail } from 'lucide-react';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { getCanonicalOrigin } from '../lib/seo.ts';
 import {
   auth,
-  clearWorkspaceAccessToken,
-  getWorkspaceAccessToken,
-  googleGmailSendSignIn,
   PUBLIC_EDITORIAL_EMAIL,
   sanitizePublicEmail,
 } from '../lib/firebase.ts';
-import { sendContactNotificationViaGmail } from '../lib/gmailClient.ts';
 import { saveContactInquiryRecord } from '../lib/newsStore.ts';
 import type { BootstrapData } from '../types/news.ts';
 
@@ -41,96 +36,64 @@ export function StaticPage({
     subject: '',
     message: '',
   });
-  const [modalMode, setModalMode] = useState<'closed' | 'auth' | 'confirm'>('closed');
-  const [busyAuth, setBusyAuth] = useState(false);
   const [status, setStatus] = useState<{
-    type: 'idle' | 'sending' | 'success' | 'error';
+    type: 'idle' | 'sending' | 'success' | 'notice' | 'error';
     message?: string;
+    mailtoHref?: string;
   }>({ type: 'idle' });
 
-  const handleContactSubmit = (e: React.FormEvent) => {
+  const buildMailtoHref = () => {
+    const cleanSubject = `[Reader Inquiry] ${form.subject.trim()}`;
+    const body = [
+      `Name: ${form.name.trim()}`,
+      `Email: ${form.email.trim()}`,
+      '',
+      form.message.trim(),
+    ].join('\n');
+    return `mailto:${encodeURIComponent(contactEmail)}?subject=${encodeURIComponent(cleanSubject)}&body=${encodeURIComponent(body)}`;
+  };
+
+  const handleContactSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.name.trim() || !form.email.trim() || !form.subject.trim() || !form.message.trim()) {
       setStatus({ type: 'error', message: 'Please complete all fields before sending.' });
       return;
     }
-    setStatus({ type: 'idle' });
-    const hasSession = Boolean(auth.currentUser && getWorkspaceAccessToken());
-    setModalMode(hasSession ? 'confirm' : 'auth');
-  };
 
-  const handleGoogleSignInForGmail = async () => {
-    setBusyAuth(true);
-    setStatus({ type: 'idle' });
-    try {
-      const res = await googleGmailSendSignIn();
-      if (res?.accessToken) {
-        setModalMode('confirm');
-      }
-    } catch (err) {
-      setStatus({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Google Sign-In was cancelled or failed.',
-      });
-    } finally {
-      setBusyAuth(false);
-    }
-  };
-
-  const handleConfirmSendGmail = async () => {
     const user = auth.currentUser;
-    const accessToken = getWorkspaceAccessToken();
-    if (!user || !accessToken) {
-      setModalMode('auth');
+    if (user?.emailVerified) {
+      setStatus({ type: 'sending' });
+      try {
+        await saveContactInquiryRecord(user, {
+          senderName: form.name,
+          senderEmail: form.email,
+          subject: form.subject,
+          message: form.message,
+          sentViaGmail: false,
+        });
+        setStatus({
+          type: 'success',
+          message: `Your message has been saved for the newsroom. Automated email alerts are not configured on this server; you can also email ${contactEmail} directly if urgent.`,
+        });
+        setForm({ name: '', email: '', subject: '', message: '' });
+      } catch (err) {
+        setStatus({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unable to save your message. Please email the newsroom directly.',
+          mailtoHref: buildMailtoHref(),
+        });
+      }
       return;
     }
 
-    setStatus({ type: 'sending' });
-    try {
-      await sendContactNotificationViaGmail({
-        accessToken,
-        recipientEmail: contactEmail,
-        senderName: form.name,
-        senderEmail: form.email,
-        subject: form.subject,
-        message: form.message,
-      });
-
-      await saveContactInquiryRecord(user, {
-        senderName: form.name,
-        senderEmail: form.email,
-        subject: form.subject,
-        message: form.message,
-        sentViaGmail: true,
-      });
-
-      setModalMode('closed');
-      setStatus({
-        type: 'success',
-        message: `Your inquiry has been delivered to ${contactEmail} via Gmail.`,
-      });
-      setForm({ name: '', email: '', subject: '', message: '' });
-    } catch (err) {
-      if (err instanceof Error && err.message === 'UNAUTHORIZED_GMAIL') {
-        clearWorkspaceAccessToken();
-        setModalMode('auth');
-        setStatus({
-          type: 'error',
-          message: 'Your Gmail session expired. Please sign in with Google again.',
-        });
-        return;
-      }
-      setStatus({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Unable to send notification email via Gmail.',
-      });
-    }
+    setStatus({
+      type: 'notice',
+      message: `Automated email notifications are not configured on this server yet (no email delivery provider is set up). Please send your inquiry directly to ${contactEmail} using your email app below.`,
+      mailtoHref: buildMailtoHref(),
+    });
   };
 
   const contentMap: Record<
@@ -392,112 +355,37 @@ export function StaticPage({
                 {status.type === 'sending' ? 'Delivering...' : 'Send Message'}
               </button>
               {status.message && (
-                <p
-                  className={`mt-3 inline-flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-full ${
+                <div
+                  className={`mt-3 rounded-2xl px-4 py-3 text-xs font-medium space-y-2 ${
                     status.type === 'success'
                       ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      : 'text-rose-700 bg-rose-50 border border-rose-200'
+                      : status.type === 'notice'
+                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                        : 'text-rose-700 bg-rose-50 border border-rose-200'
                   }`}
                 >
-                  {status.type === 'success' && <Check className="w-4 h-4 text-emerald-600" />}
-                  <span>{status.message}</span>
-                </p>
+                  <p className="inline-flex items-start gap-2">
+                    {status.type === 'success' && <Check className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />}
+                    {status.type === 'notice' && <Mail className="w-4 h-4 shrink-0 text-amber-700 mt-0.5" />}
+                    <span>{status.message}</span>
+                  </p>
+                  {status.mailtoHref && (
+                    <div>
+                      <a
+                        href={status.mailtoHref}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-white border border-black/15 px-3.5 py-1.5 text-xs font-bold text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] transition-colors"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>Open in Email App</span>
+                      </a>
+                    </div>
+                  )}
+                </div>
               )}
             </form>
           </section>
         )}
       </div>
-
-      {modalMode !== 'closed' && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#FFFFFF] border-t-4 border-t-[#6a24d2] border-x border-b border-[#E5E7EB] w-full max-w-lg p-7 space-y-6 shadow-xl">
-            <div className="flex items-start justify-between gap-4 pb-3 border-b-2 border-[#E5E7EB]">
-              <div className="flex items-center gap-2.5">
-                <Mail className="w-5 h-5 text-[#6a24d2]" />
-                <h3 className="font-serif-headline text-[22px] font-extrabold text-[#000000]">
-                  {modalMode === 'auth'
-                    ? 'Verify Google Account to Send via Gmail'
-                    : 'Confirm Email Notification'}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setModalMode('closed')}
-                aria-label="Close modal"
-                className="p-1 text-[#4B5563] hover:text-[#000000] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {modalMode === 'auth' ? (
-              <div className="space-y-4">
-                <p className="text-[16px] text-[#1F2937] leading-relaxed">
-                  Messages from this form are sent directly through Gmail to the editorial inbox ({contactEmail}). Sign in with Google to authorize sending this message.
-                </p>
-                {status.type === 'error' && status.message && (
-                  <p className="text-[15px] text-red-600 font-bold">{status.message}</p>
-                )}
-                <div className="flex flex-wrap items-center gap-3 pt-2">
-                  <GoogleSignInButton
-                    label={busyAuth ? 'Connecting...' : 'Sign in with Google'}
-                    disabled={busyAuth}
-                    onClick={() => void handleGoogleSignInForGmail()}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setModalMode('closed')}
-                    className="px-5 py-2.5 text-[14px] font-bold border-2 border-[#E5E7EB] bg-white text-[#000000] cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <p className="text-[15px] text-[#4B5563]">
-                  Review the formatted notification that will be sent to the admin Gmail inbox:
-                </p>
-                <div className="bg-[#FFFFFF] border-2 border-[#E5E7EB] p-4 space-y-2 text-[15px] text-[#000000]">
-                  <div>
-                    <strong className="text-[#000000]">To:</strong> {contactEmail}
-                  </div>
-                  <div>
-                    <strong className="text-[#000000]">From:</strong> {form.name} &lt;{form.email}&gt;
-                  </div>
-                  <div>
-                    <strong className="text-[#000000]">Subject:</strong> [Reader Inquiry] {form.subject}
-                  </div>
-                  <div className="pt-2 border-t border-[#E5E7EB] whitespace-pre-wrap text-[#1F2937]">
-                    {form.message}
-                  </div>
-                </div>
-                {status.type === 'error' && status.message && (
-                  <p className="text-[15px] text-red-600 font-bold">{status.message}</p>
-                )}
-                <div className="flex items-center justify-end gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setModalMode('closed')}
-                    disabled={status.type === 'sending'}
-                    className="px-5 py-2.5 text-[14px] font-bold border-2 border-[#E5E7EB] bg-white text-[#000000] cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={status.type === 'sending'}
-                    onClick={() => void handleConfirmSendGmail()}
-                    className="px-6 py-2.5 text-[14px] font-black uppercase tracking-[0.1em] bg-[#6a24d2] hover:bg-[#521bb3] text-white transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    {status.type === 'sending' ? 'Sending...' : 'Confirm & Send'}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

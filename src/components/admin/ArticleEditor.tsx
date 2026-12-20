@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   Clock,
   Flame,
-  FolderOpen,
   Globe,
   Image as ImageIcon,
   Plus,
@@ -11,16 +10,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import {
-  checkIsAuthorizedFirebaseAdmin,
-  clearWorkspaceAccessToken,
-  getWorkspaceAccessToken,
-} from '../../lib/firebase.ts';
-import {
-  makeDriveFilePublicReader,
-  openGoogleDriveImagePicker,
-  type PickedDriveImage,
-} from '../../lib/googlePicker.ts';
+import { checkIsAuthorizedFirebaseAdmin } from '../../lib/firebase.ts';
 import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import {
   getAdminImageUploadErrorMessage,
@@ -34,7 +24,6 @@ import {
   saveAdminPost,
 } from '../../lib/newsStore.ts';
 import type { Article, Category, Tag } from '../../types/news.ts';
-import { GoogleSignInButton } from '../GoogleSignInButton.tsx';
 import { RichTextEditor } from '../RichTextEditor.tsx';
 import { useAdminAuth } from './AdminAuthContext.tsx';
 import { MediaLibraryView } from './MediaLibraryView.tsx';
@@ -118,20 +107,13 @@ export function ArticleEditor({
 
   const {
     firebaseUser,
-    hasGoogleAdmin,
-    signingIn,
-    connectGoogle,
-    connectDrivePicker,
     ensureAuthReady,
   } = useAdminAuth();
 
   const [saving, setSaving] = useState(false);
-  const [driveBusy, setDriveBusy] = useState(false);
+  const [coverUploading, setCoverUploading] = useState(false);
   const [coverUploadProgress, setCoverUploadProgress] = useState<number | null>(null);
   const coverFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [needsDriveAuth, setNeedsDriveAuth] = useState(false);
-  const [needsAdminAuth, setNeedsAdminAuth] = useState(false);
-  const [pendingPublicShare, setPendingPublicShare] = useState<PickedDriveImage | null>(null);
   const [error, setError] = useState('');
   const [recoveredDraftTs, setRecoveredDraftTs] = useState<number | null>(null);
   const [mediaModalCallback, setMediaModalCallback] = useState<
@@ -281,12 +263,6 @@ export function ArticleEditor({
   };
 
   useEffect(() => {
-    if (hasGoogleAdmin) {
-      setNeedsAdminAuth(false);
-    }
-  }, [hasGoogleAdmin]);
-
-  useEffect(() => {
     if (!slugTouched && title) {
       setSlug(toSlug(title));
     }
@@ -316,111 +292,22 @@ export function ArticleEditor({
     setNewTagInput('');
   };
 
-  const handleChooseFromDrive = async (tokenOverride?: string) => {
-    const user = (await ensureAuthReady()) || firebaseUser;
-    const token = tokenOverride || getWorkspaceAccessToken();
-    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user)) || !token) {
-      setNeedsDriveAuth(true);
-      return;
-    }
-
-    setDriveBusy(true);
-    setError('');
-    try {
-      const picked = await openGoogleDriveImagePicker(token);
-      if (picked) setPendingPublicShare(picked);
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('UNAUTHORIZED')) {
-        clearWorkspaceAccessToken();
-        setNeedsDriveAuth(true);
-      }
-      setError(
-        err instanceof Error ? err.message : 'Unable to select image from Google Drive.',
-      );
-    } finally {
-      setDriveBusy(false);
-    }
-  };
-
-  const handleAuthorizeDriveAndPick = async () => {
-    setDriveBusy(true);
-    setError('');
-    try {
-      const res = await connectDrivePicker();
-      if (res?.accessToken) {
-        setNeedsDriveAuth(false);
-        await handleChooseFromDrive(res.accessToken);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Drive connection failed.');
-    } finally {
-      setDriveBusy(false);
-    }
-  };
-
-  const handleMakeDriveImagePublic = async () => {
-    if (!pendingPublicShare) return;
-    const token = getWorkspaceAccessToken();
-    if (!token) {
-      setNeedsDriveAuth(true);
-      return;
-    }
-    const user = (await ensureAuthReady()) || firebaseUser;
-    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
-      setNeedsAdminAuth(true);
-      setError('Your admin session is not active. Connect an authorized account to save.');
-      return;
-    }
-
-    setDriveBusy(true);
-    setError('');
-    try {
-      await makeDriveFilePublicReader(token, pendingPublicShare.fileId);
-      const altText =
-        featuredImageAlt.trim() || pendingPublicShare.name.replace(/\.[^.]+$/, '');
-      await addAdminMediaAsset(user, {
-        filename: pendingPublicShare.name,
-        mimeType: pendingPublicShare.mimeType || 'image/jpeg',
-        url: pendingPublicShare.url,
-        driveFileId: pendingPublicShare.fileId,
-        altText,
-      });
-      setFeaturedImage(pendingPublicShare.url);
-      if (!featuredImageAlt.trim()) setFeaturedImageAlt(altText);
-      setPendingPublicShare(null);
-    } catch (err) {
-      if (err instanceof Error && err.message === 'UNAUTHORIZED_DRIVE') {
-        clearWorkspaceAccessToken();
-        setNeedsDriveAuth(true);
-      }
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Could not update Google Drive file sharing permissions.',
-      );
-    } finally {
-      setDriveBusy(false);
-    }
-  };
-
   const handleCoverFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
     const file = input.files?.[0];
-    if (!file || driveBusy) return;
+    if (!file || coverUploading) return;
 
     const user = (await ensureAuthReady()) || firebaseUser;
     if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
-      setNeedsAdminAuth(true);
       setError(
-        'An active authorized admin session is required to upload a cover image. Connect below — your draft content is preserved.',
+        'An active verified admin session is required to upload a cover image. Your draft content is preserved.',
       );
       input.value = '';
       return;
     }
 
-    setDriveBusy(true);
+    setCoverUploading(true);
     setError('');
-    setNeedsAdminAuth(false);
     try {
       const uploaded = await uploadAdminImageFile(user, file, setCoverUploadProgress);
       const altText = featuredImageAlt.trim() || file.name.replace(/\.[^.]+$/, '');
@@ -443,7 +330,7 @@ export function ArticleEditor({
     } catch (err) {
       setError(getAdminImageUploadErrorMessage(err));
     } finally {
-      setDriveBusy(false);
+      setCoverUploading(false);
       setCoverUploadProgress(null);
       input.value = '';
     }
@@ -453,9 +340,8 @@ export function ArticleEditor({
     if (saving) return;
     const user = (await ensureAuthReady()) || firebaseUser;
     if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
-      setNeedsAdminAuth(true);
       setError(
-        'An active authorized Firebase admin session is required to save to Cloud Firestore. Your draft is safely preserved below.',
+        'An active verified admin session is required to save articles. Your draft is safely preserved below.',
       );
       return;
     }
@@ -482,7 +368,6 @@ export function ArticleEditor({
     const finalSlug = slug.trim() || toSlug(title);
     setSaving(true);
     setError('');
-    setNeedsAdminAuth(false);
     try {
       await saveAdminPost(
         user,
@@ -628,18 +513,8 @@ export function ArticleEditor({
       )}
 
       {error && (
-        <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-2xl px-5 py-4 space-y-2.5 text-[15px] font-medium text-[#DC2626]">
+        <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-2xl px-5 py-4 text-[15px] font-medium text-[#DC2626]">
           <p>{error}</p>
-          {needsAdminAuth && !hasGoogleAdmin && (
-            <button
-              type="button"
-              disabled={signingIn}
-              onClick={() => void connectGoogle().catch(() => undefined)}
-              className="inline-flex items-center min-h-[38px] px-4 rounded-xl text-sm font-medium bg-white border border-[#FECACA] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-50"
-            >
-              {signingIn ? 'Connecting...' : 'Connect Authorized Account'}
-            </button>
-          )}
         </div>
       )}
 
@@ -945,26 +820,15 @@ export function ArticleEditor({
               className="hidden"
               onChange={(event) => void handleCoverFileUpload(event)}
             />
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={driveBusy}
-                onClick={() => void handleChooseFromDrive()}
-                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-3 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <FolderOpen className="w-4 h-4" />
-                <span>Google Drive</span>
-              </button>
-              <button
-                type="button"
-                disabled={driveBusy}
-                onClick={() => coverFileInputRef.current?.click()}
-                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-3 rounded-xl text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-50"
-              >
-                <Upload className="w-4 h-4" />
-                <span>Upload from device</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={coverUploading}
+              onClick={() => coverFileInputRef.current?.click()}
+              className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Upload className="w-4 h-4" />
+              <span>{coverUploading ? 'Uploading...' : 'Upload from device'}</span>
+            </button>
             {coverUploadProgress !== null && (
               <div className="space-y-1">
                 <div className="h-1.5 rounded-full bg-[#E5E5EA] overflow-hidden">
@@ -1001,45 +865,6 @@ export function ArticleEditor({
                 </button>
               )}
             </div>
-
-            {needsDriveAuth && (
-              <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl p-3.5 space-y-2.5">
-                <p className="text-[13px] text-[#6E6E73]">
-                  Sign in with Google to use Google Drive Picker:
-                </p>
-                <GoogleSignInButton
-                  label="Connect Google Drive"
-                  disabled={driveBusy}
-                  onClick={() => void handleAuthorizeDriveAndPick()}
-                />
-              </div>
-            )}
-
-            {pendingPublicShare && (
-              <div className="bg-[#EFF6FF] border border-[#BFDBFE] rounded-xl p-3.5 space-y-2.5">
-                <p className="text-[13px] text-[#1D1D1F]">
-                  Make <strong>{pendingPublicShare.name}</strong> visible to website readers?
-                </p>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={driveBusy}
-                    onClick={() => void handleMakeDriveImagePublic()}
-                    className="min-h-[36px] px-3 rounded-lg text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
-                  >
-                    Make Public &amp; Use Image
-                  </button>
-                  <button
-                    type="button"
-                    disabled={driveBusy}
-                    onClick={() => setPendingPublicShare(null)}
-                    className="min-h-[36px] px-3 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] cursor-pointer disabled:opacity-50"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
 
             <input
               type="text"

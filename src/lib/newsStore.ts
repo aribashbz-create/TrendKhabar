@@ -906,12 +906,6 @@ export async function saveContactInquiryRecord(
 // ADMIN FIRESTORE OPERATIONS
 // ============================================================================
 
-let secretAdminSessionActive = false;
-
-export function setSecretAdminSessionActive(active: boolean) {
-  secretAdminSessionActive = active;
-}
-
 export function isFirebaseAdminActive(): boolean {
   const current = auth.currentUser;
   if (!current) return false;
@@ -919,15 +913,9 @@ export function isFirebaseAdminActive(): boolean {
 }
 
 export function hasActiveAdminSession(expectedUid?: string): boolean {
-  if (isFirebaseAdminActive()) {
-    if (expectedUid && auth.currentUser?.uid !== expectedUid) return false;
-    return true;
-  }
-  if (secretAdminSessionActive) {
-    if (expectedUid && expectedUid !== 'secret-admin') return false;
-    return true;
-  }
-  return false;
+  if (!isFirebaseAdminActive()) return false;
+  if (expectedUid && auth.currentUser?.uid !== expectedUid) return false;
+  return true;
 }
 
 async function assertFirebaseAdminWrite(): Promise<User> {

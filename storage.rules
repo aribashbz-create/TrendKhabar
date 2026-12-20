@@ -7,10 +7,7 @@ service firebase.storage {
         && request.auth.token.email_verified == true
         && 'email' in request.auth.token
         && request.auth.token.email is string
-        && (
-          request.auth.token.email.lower() == 'aribashbz@gmail.com'
-          || request.auth.token.email.lower() == 'admin@trendkhabar.com'
-        );
+        && request.auth.token.email.lower() == 'admin@trendkhabar.com';
     }
 
     match /article-images/{adminUid}/{fileName} {

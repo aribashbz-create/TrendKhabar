@@ -47,7 +47,7 @@ export interface FirestorePost {
   status?: string;
 }
 
-const AUTHORIZED_ADMIN_EMAILS = ['aribashbz@gmail.com', 'admin@trendkhabar.com'];
+const AUTHORIZED_ADMIN_EMAILS = ['admin@trendkhabar.com'];
 const FIREBASE_SECURETOKEN_X509_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 

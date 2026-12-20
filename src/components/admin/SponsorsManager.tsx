@@ -198,15 +198,11 @@ function appendUtmParams(rawUrl: string, campaignTitle: string): string {
 
 interface SponsorsManagerProps {
   hasGoogleAdmin: boolean;
-  connectingGoogle?: boolean;
-  onConnectGoogle?: () => void | Promise<void>;
   compact?: boolean;
 }
 
 export function SponsorsManager({
   hasGoogleAdmin,
-  connectingGoogle = false,
-  onConnectGoogle,
 }: SponsorsManagerProps) {
   const [sponsors, setSponsors] = useState<SponsorBanner[]>([]);
   const [loading, setLoading] = useState(true);
@@ -739,12 +735,11 @@ export function SponsorsManager({
         {!hasGoogleAdmin ? (
           <div className="rounded-xl bg-[#FFF7ED] border border-[#FED7AA] px-4 py-5 space-y-1">
             <p className="text-sm font-semibold text-[#7C2D12]">
-              Sponsor banner publishing unavailable in read-only mode
+              Verified admin session required
             </p>
             <p className="text-xs text-[#9A3412] leading-relaxed">
-              Uploading banner creatives, scheduling campaigns, and publishing sponsors require
-              server-side database write credentials, which are not configured for password-only
-              sessions.
+              Sign in with a verified admin account to upload banner creatives, schedule campaigns,
+              and publish sponsors.
             </p>
           </div>
         ) : (

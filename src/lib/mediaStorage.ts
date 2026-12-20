@@ -265,19 +265,19 @@ export function getAdminImageUploadErrorMessage(error: unknown): string {
       ? String((error as { code?: unknown }).code || '')
       : '';
   if (code === 'permission-denied') {
-    return 'Upload denied. Confirm you are connected with an authorized admin Google account and latest Firestore rules are deployed.';
+    return 'Upload denied. Please sign in with a verified admin account and ensure latest Firestore rules are deployed.';
   }
   if (code === 'resource-exhausted') {
-    return 'Upload limit reached for today. Please try again later or use Google Drive / Image URL.';
+    return 'Upload limit reached for today. Please try again later or paste an image URL.';
   }
   if (code === 'invalid-argument') {
     return 'Image file could not be stored. Try a smaller JPG, PNG, or WebP image.';
   }
   if (code === 'storage/unknown' || code === 'storage/bucket-not-found' || code === 'storage/no-default-bucket') {
-    return 'Firebase Storage bucket is unavailable (404). Refresh the page to use the latest Firestore image uploader, or use Google Drive / Image URL.';
+    return 'Storage bucket is unavailable. Refresh the page to use the Firestore image uploader or paste an image URL.';
   }
   if (code === 'storage/unauthorized') {
-    return 'Image upload denied. Sign in with an authorized admin Google account and retry.';
+    return 'Image upload denied. Sign in with a verified admin account and retry.';
   }
   return error instanceof Error ? error.message : 'Unable to upload this image.';
 }

@@ -23,11 +23,7 @@ import {
 } from '../GoogleIntegrationsHead.tsx';
 import { DottedWorldMap } from './DottedWorldMap.tsx';
 import { IndexingServiceAccountBox } from './IndexingServiceAccountBox.tsx';
-import {
-  formatFirestoreAdminError,
-  getWorkspaceAccessToken,
-} from '../../lib/firebase.ts';
-import { useAdminAuth } from './AdminAuthContext.tsx';
+import { formatFirestoreAdminError } from '../../lib/firebase.ts';
 import {
   runGa4DiagnosticEvent,
   type Ga4DiagnosticReport,
@@ -41,12 +37,10 @@ import {
   subscribeLiveSessions,
 } from '../../lib/newsStore.ts';
 import { Link } from '../../lib/router.tsx';
-import { fetchSearchConsoleOverview } from '../../lib/searchConsoleClient.ts';
 import type {
   ActiveSessionRecord,
   Article,
   PageVisitRecord,
-  SearchConsoleOverview,
   SiteSettings,
 } from '../../types/news.ts';
 
@@ -55,8 +49,6 @@ interface AnalyticsViewProps {
   onEditArticle?: (article: Article) => void;
   onRefreshBootstrap: () => Promise<void>;
   hasGoogleAdmin?: boolean;
-  connectingGoogle?: boolean;
-  onConnectGoogle?: () => Promise<void>;
 }
 
 const ACTIVE_WINDOW_MS = 90_000;
@@ -85,8 +77,6 @@ export function AnalyticsView({
   onEditArticle,
   onRefreshBootstrap,
   hasGoogleAdmin = false,
-  connectingGoogle = false,
-  onConnectGoogle,
 }: AnalyticsViewProps) {
   const [liveSessionsRaw, setLiveSessionsRaw] = useState<ActiveSessionRecord[]>([]);
   const [liveSessionsLoaded, setLiveSessionsLoaded] = useState(false);
@@ -105,14 +95,8 @@ export function AnalyticsView({
   const [savingSeo, setSavingSeo] = useState(false);
   const [seoSaved, setSeoSaved] = useState(false);
   const [seoError, setSeoError] = useState('');
-  const [seoNeedsGoogleAuth, setSeoNeedsGoogleAuth] = useState(false);
-  const [localConnectingGoogle, setLocalConnectingGoogle] = useState(false);
-  const { connectGoogle } = useAdminAuth();
   const [testingGa4, setTestingGa4] = useState(false);
   const [ga4Report, setGa4Report] = useState<Ga4DiagnosticReport | null>(null);
-
-  const [searchConsole, setSearchConsole] = useState<SearchConsoleOverview | null>(null);
-  const [loadingGsc, setLoadingGsc] = useState(false);
 
   const [geoMode, setGeoMode] = useState<'countries' | 'cities'>('countries');
   const [geoSortBy, setGeoSortBy] = useState<'visits' | 'share' | 'name'>('visits');
@@ -155,13 +139,6 @@ export function AnalyticsView({
         setGa4Input(settings.ga4MeasurementId || '');
         setGscTagInput(settings.gscVerificationTag || '');
         setGscUrlInput(resolvedGscUrl);
-
-        setLoadingGsc(true);
-        const gsc = await fetchSearchConsoleOverview(
-          resolvedGscUrl,
-          getWorkspaceAccessToken(),
-        );
-        setSearchConsole(gsc);
       } else {
         setSeoError(formatFirestoreAdminError(settingsResult.reason).message);
       }
@@ -172,7 +149,6 @@ export function AnalyticsView({
       setVisitsLoaded(false);
     } finally {
       setLoadingVisits(false);
-      setLoadingGsc(false);
     }
   }, [hasGoogleAdmin]);
 
@@ -182,7 +158,6 @@ export function AnalyticsView({
 
   useEffect(() => {
     if (hasGoogleAdmin) {
-      setSeoNeedsGoogleAuth(false);
       setSeoError('');
     }
   }, [hasGoogleAdmin]);
@@ -388,29 +363,10 @@ export function AnalyticsView({
     }
   };
 
-  const handleConnectGoogleInline = async () => {
-    setLocalConnectingGoogle(true);
-    setSeoError('');
-    try {
-      if (onConnectGoogle) {
-        await onConnectGoogle();
-      } else {
-        await connectGoogle();
-      }
-      setSeoNeedsGoogleAuth(false);
-    } catch (err) {
-      setSeoError(formatFirestoreAdminError(err).message);
-      setSeoNeedsGoogleAuth(true);
-    } finally {
-      setLocalConnectingGoogle(false);
-    }
-  };
-
   const handleSaveGoogleSeo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!siteSettings) return;
     setSeoError('');
-    setSeoNeedsGoogleAuth(false);
     setSeoSaved(false);
 
     const trimmedGa4 = ga4Input.trim();
@@ -456,7 +412,6 @@ export function AnalyticsView({
     } catch (err) {
       const formatted = formatFirestoreAdminError(err);
       setSeoError(formatted.message);
-      setSeoNeedsGoogleAuth(formatted.needsGoogleAuth);
     } finally {
       setSavingSeo(false);
     }
@@ -545,7 +500,7 @@ export function AnalyticsView({
           {liveUnavailable ? (
             <div className="p-8 text-center text-[15px] text-[#6E6E73]">
               {!hasGoogleAdmin
-                ? 'Live visitor telemetry is unavailable until an authorized Google publisher account is connected.'
+                ? 'Live visitor telemetry requires an active verified admin session.'
                 : `Data unavailable: ${liveSessionsError}`}
             </div>
           ) : !liveSessionsLoaded ? (
@@ -656,7 +611,7 @@ export function AnalyticsView({
             <div className="flex-1 overflow-x-auto max-h-[340px] overflow-y-auto">
               {visitsUnavailable ? (
                 <div className="p-8 text-center text-[15px] text-[#6E6E73]">
-                  Data unavailable. {!hasGoogleAdmin ? 'Connect an authorized Google publisher account to read location visits.' : visitsError}
+                  Data unavailable. {!hasGoogleAdmin ? 'Sign in with a verified admin account to view location visits.' : visitsError}
                 </div>
               ) : loadingVisits && !visitsLoaded ? (
                 <div className="p-8 text-center text-[15px] text-[#6E6E73]">
@@ -975,36 +930,17 @@ export function AnalyticsView({
             {hasGoogleAdmin && (
               <span
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#ECFDF5] border border-[#A7F3D0] text-[#15803D] shrink-0"
-                title="Authorized Google account connected"
+                title="Verified admin session active"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Google Connected</span>
+                <span>Admin Session Active</span>
               </span>
             )}
           </div>
 
-          {!hasGoogleAdmin && !seoError && (
-            <div className="bg-[#FFF7ED] border border-[#FED7AA] rounded-xl px-4 py-3 text-sm text-[#9A3412]">
-              Read-only mode: saving SEO settings requires server-side database write credentials,
-              which are not configured for password-only sessions.
-            </div>
-          )}
-
           {seoError && (
-            <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm font-medium text-[#DC2626] space-y-2.5">
-              <div>{seoError}</div>
-              {seoNeedsGoogleAuth && (
-                <button
-                  type="button"
-                  disabled={connectingGoogle || localConnectingGoogle}
-                  onClick={() => void handleConnectGoogleInline()}
-                  className="inline-flex items-center min-h-[36px] px-3.5 rounded-lg text-sm font-medium bg-white border border-[#FECACA] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-50"
-                >
-                  {connectingGoogle || localConnectingGoogle
-                    ? 'Connecting...'
-                    : 'Connect Authorized Google Account'}
-                </button>
-              )}
+            <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm font-medium text-[#DC2626]">
+              {seoError}
             </div>
           )}
 
@@ -1165,72 +1101,6 @@ export function AnalyticsView({
         </div>
       </section>
 
-      {/* SEARCH CONSOLE PERFORMANCE (Shown clearly when connected) */}
-      {searchConsole?.status === 'linked' && (
-        <section className="space-y-4">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            {[
-              { label: 'Google Clicks (28d)', value: searchConsole.totalClicks.toLocaleString() },
-              { label: 'Impressions (28d)', value: searchConsole.totalImpressions.toLocaleString() },
-              { label: 'Average CTR', value: `${(searchConsole.averageCtr * 100).toFixed(2)}%` },
-              {
-                label: 'Average Position',
-                value:
-                  searchConsole.averagePosition > 0
-                    ? searchConsole.averagePosition.toFixed(1)
-                    : '—',
-              },
-            ].map((metric) => (
-              <div
-                key={metric.label}
-                className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
-              >
-                <div className="text-sm font-medium text-[#6E6E73]">{metric.label}</div>
-                <div className="text-[28px] font-bold font-tabular text-[#1D1D1F] mt-1">
-                  {metric.value}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {searchConsole.topKeywords.length > 0 && (
-            <div className="bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] overflow-x-auto">
-              <div className="px-6 py-4 border-b border-[#E5E5EA] flex items-center justify-between">
-                <h3 className="text-xl font-semibold text-[#1D1D1F]">Top Google Searches</h3>
-                <span className="text-sm text-[#6E6E73]">
-                  {loadingGsc ? 'Refreshing...' : 'Last 28 days'}
-                </span>
-              </div>
-              <table className="w-full text-left">
-                <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73]">
-                  <tr>
-                    <th className="py-3.5 px-5">Search Query</th>
-                    <th className="py-3.5 px-4 text-right">Clicks</th>
-                    <th className="py-3.5 px-4 text-right">Impressions</th>
-                    <th className="py-3.5 px-5 text-right">Position</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E5EA] text-[15px]">
-                  {searchConsole.topKeywords.map((kw) => (
-                    <tr key={kw.query} className="hover:bg-[#F5F5F7]/60">
-                      <td className="py-3.5 px-5 font-medium text-[#1D1D1F]">{kw.query}</td>
-                      <td className="py-3.5 px-4 text-right font-tabular font-semibold text-[#1D1D1F]">
-                        {kw.clicks.toLocaleString()}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-tabular text-[#6E6E73]">
-                        {kw.impressions.toLocaleString()}
-                      </td>
-                      <td className="py-3.5 px-5 text-right font-tabular text-[#6E6E73]">
-                        {kw.position.toFixed(1)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      )}
     </div>
   );
 }

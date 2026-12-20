@@ -1,15 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, FolderOpen, Link as LinkIcon, Search, Trash2, Upload } from 'lucide-react';
-import {
-  checkIsAuthorizedFirebaseAdmin,
-  clearWorkspaceAccessToken,
-  getWorkspaceAccessToken,
-} from '../../lib/firebase.ts';
-import {
-  makeDriveFilePublicReader,
-  openGoogleDriveImagePicker,
-  type PickedDriveImage,
-} from '../../lib/googlePicker.ts';
+import { Check, Link as LinkIcon, Search, Trash2, Upload } from 'lucide-react';
+import { checkIsAuthorizedFirebaseAdmin } from '../../lib/firebase.ts';
 import {
   addAdminMediaAsset,
   deleteAdminMediaAsset,
@@ -21,7 +12,6 @@ import {
   uploadAdminImageFile,
 } from '../../lib/mediaStorage.ts';
 import type { MediaItem } from '../../types/news.ts';
-import { GoogleSignInButton } from '../GoogleSignInButton.tsx';
 import { useAdminAuth } from './AdminAuthContext.tsx';
 
 interface MediaLibraryViewProps {
@@ -42,8 +32,6 @@ export function MediaLibraryView({
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [needsDriveAuth, setNeedsDriveAuth] = useState(false);
-  const [pendingPublicShare, setPendingPublicShare] = useState<PickedDriveImage | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -51,9 +39,6 @@ export function MediaLibraryView({
     authReady,
     firebaseUser,
     hasGoogleAdmin,
-    signingIn,
-    connectGoogle,
-    connectDrivePicker,
     ensureAuthReady,
   } = useAdminAuth();
 
@@ -87,92 +72,6 @@ export function MediaLibraryView({
     void loadMedia();
   }, [loadMedia]);
 
-  const launchDrivePicker = async (tokenOverride?: string) => {
-    const user = (await ensureAuthReady()) || firebaseUser;
-    const token = tokenOverride || getWorkspaceAccessToken();
-    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user)) || !token) {
-      setNeedsDriveAuth(true);
-      return;
-    }
-
-    setBusy(true);
-    setError('');
-    try {
-      const picked = await openGoogleDriveImagePicker(token);
-      if (picked) setPendingPublicShare(picked);
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('UNAUTHORIZED')) {
-        clearWorkspaceAccessToken();
-        setNeedsDriveAuth(true);
-      }
-      setError(
-        err instanceof Error ? err.message : 'Unable to open Google Drive Picker.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleAuthorizeDriveAndPick = async () => {
-    setBusy(true);
-    setError('');
-    try {
-      const res = await connectDrivePicker();
-      if (res?.accessToken) {
-        setNeedsDriveAuth(false);
-        await launchDrivePicker(res.accessToken);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Drive connection failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleConfirmPublicShare = async () => {
-    if (!pendingPublicShare) return;
-    const token = getWorkspaceAccessToken();
-    const user = (await ensureAuthReady()) || firebaseUser;
-    if (!token) {
-      setNeedsDriveAuth(true);
-      return;
-    }
-    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
-      setError('Your admin session is not ready yet. Please try again or sign in with an authorized account.');
-      return;
-    }
-
-    setBusy(true);
-    setError('');
-    try {
-      await makeDriveFilePublicReader(token, pendingPublicShare.fileId);
-      const alt = altText.trim() || pendingPublicShare.name.replace(/\.[^.]+$/, '');
-      await addAdminMediaAsset(user, {
-        filename: pendingPublicShare.name,
-        mimeType: pendingPublicShare.mimeType || 'image/jpeg',
-        url: pendingPublicShare.url,
-        driveFileId: pendingPublicShare.fileId,
-        altText: alt,
-      });
-      setPendingPublicShare(null);
-      setAltText('');
-      if (pickerMode && onSelect) onSelect(pendingPublicShare.url, alt);
-      else await loadMedia();
-    } catch (err) {
-      if (err instanceof Error && err.message === 'UNAUTHORIZED_DRIVE') {
-        clearWorkspaceAccessToken();
-        setNeedsDriveAuth(true);
-      }
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Could not update Google Drive file sharing permissions.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleAddUrl = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanUrl = externalUrl.trim();
@@ -181,7 +80,7 @@ export function MediaLibraryView({
     if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
       setAuthBlocked(true);
       setError(
-        'An active admin session is required to save image URLs. Sign in with an authorized account below.',
+        'An active verified admin session is required to save image URLs.',
       );
       return;
     }
@@ -214,7 +113,7 @@ export function MediaLibraryView({
     if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
       setAuthBlocked(true);
       setError(
-        'An active admin session is required to upload images from your device. Sign in with an authorized account below.',
+        'An active verified admin session is required to upload images from your device.',
       );
       input.value = '';
       return;
@@ -310,36 +209,14 @@ export function MediaLibraryView({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void launchDrivePicker()}
-              className="inline-flex items-center gap-2 min-h-[42px] px-3.5 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
-            >
-              <FolderOpen className="w-4 h-4" />
-              <span>Google Drive</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy}
               onClick={() => localFileInputRef.current?.click()}
-              className="inline-flex items-center gap-2 min-h-[42px] px-3.5 rounded-xl text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
             >
               <Upload className="w-4 h-4" />
               <span>Upload from device</span>
             </button>
           </div>
         </div>
-
-        {needsDriveAuth && (
-          <div className="bg-white border border-[#E5E5EA] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-[#6E6E73]">
-              Sign in with Google to browse your Google Drive photos:
-            </p>
-            <GoogleSignInButton
-              label="Connect Google Drive"
-              disabled={busy}
-              onClick={() => void handleAuthorizeDriveAndPick()}
-            />
-          </div>
-        )}
 
         {uploadProgress !== null && (
           <div className="space-y-1">
@@ -349,32 +226,6 @@ export function MediaLibraryView({
             </div>
             <div className="h-1.5 rounded-full bg-[#E5E5EA] overflow-hidden">
               <div className="h-full bg-[#0071E3] transition-[width]" style={{ width: `${uploadProgress}%` }} />
-            </div>
-          </div>
-        )}
-
-        {pendingPublicShare && (
-          <div className="bg-[#EFF6FF] border border-[#BFDBFE] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <p className="text-sm text-[#1D1D1F]">
-              <strong>{pendingPublicShare.name}</strong> must be public so website readers can view it.
-            </p>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleConfirmPublicShare()}
-                className="min-h-[38px] px-4 rounded-lg text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
-              >
-                Make Public &amp; Use
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setPendingPublicShare(null)}
-                className="min-h-[38px] px-4 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] cursor-pointer disabled:opacity-50"
-              >
-                Cancel
-              </button>
             </div>
           </div>
         )}
@@ -425,11 +276,10 @@ export function MediaLibraryView({
       ) : authBlocked && items.length === 0 ? (
         <div className="bg-[#FFF7ED] border border-[#FED7AA] rounded-2xl p-8 text-center space-y-1.5 text-sm text-[#9A3412]">
           <p className="font-semibold text-[#7C2D12]">
-            Media library unavailable in read-only mode
+            Verified admin session required
           </p>
           <p>
-            Loading saved photos and uploading images require server-side database write
-            credentials, which are not configured for password-only sessions.
+            Sign in with a verified admin account to view saved photos and upload images.
           </p>
         </div>
       ) : error && items.length === 0 ? (
@@ -439,7 +289,7 @@ export function MediaLibraryView({
       ) : filteredItems.length === 0 ? (
         <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center text-[15px] text-[#6E6E73]">
           {items.length === 0
-            ? 'No saved photos yet. Upload from your device, pick from Google Drive, or add an image URL above.'
+            ? 'No saved photos yet. Upload from your device or add an image URL above.'
             : 'No photos match your search.'}
         </div>
       ) : (
