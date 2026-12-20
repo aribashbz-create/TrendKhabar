@@ -39,7 +39,7 @@ const FIRESTORE_DATABASE_ID =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
   'ai-studio-themeridiandispa-39acd049-b5b5-415e-a0da-84b0ea9e4b33';
 
-export const AUTHORIZED_ADMIN_UID = '7FQlZKTEnKUhwy4xnqveyflAJx32' as const;
+export const AUTHORIZED_ADMIN_UID = '7FQIZKTEnKUhwy4xnqveyflAJx32' as const;
 export const AUTHORIZED_ADMIN_EMAIL = 'aribashbz@gmail.com' as const;
 export const UNAUTHORIZED_ADMIN_EMAIL_MESSAGE =
   'This email address is not authorized to access the Admin Panel.';

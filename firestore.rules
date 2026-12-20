@@ -32,7 +32,7 @@ service cloud.firestore {
     function isAdmin() {
       return isNonAnonymousSignedIn()
         && isVerifiedUser()
-        && request.auth.uid == '7FQlZKTEnKUhwy4xnqveyflAJx32'
+        && request.auth.uid == '7FQIZKTEnKUhwy4xnqveyflAJx32'
         && 'email' in request.auth.token
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'aribashbz@gmail.com';

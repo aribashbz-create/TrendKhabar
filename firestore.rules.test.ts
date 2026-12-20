@@ -36,7 +36,7 @@ export const DIRTY_DOZEN_CASES: RuleCheckCase[] = [
 const rules = readFileSync(new URL('./firestore.rules', import.meta.url), 'utf8');
 const contracts: Array<[string, RegExp]> = [
   ['deny all unmatched document paths', /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/],
-  ['pin the admin UID to the authorized account', /request\.auth\.uid\s*==\s*'7FQlZKTEnKUhwy4xnqveyflAJx32'/],
+  ['pin the admin UID to the authorized account', /request\.auth\.uid\s*==\s*'7FQIZKTEnKUhwy4xnqveyflAJx32'/],
   ['require the verified admin email claim', /request\.auth\.token\.email\.lower\(\)\s*==\s*'aribashbz@gmail\.com'/],
   ['limit post creation to the admin', /match \/posts\/\{postId\}[\s\S]*?allow create: if isAdmin\(\)/],
   ['limit post updates to the admin', /match \/posts\/\{postId\}[\s\S]*?allow update: if \(\s*isAdmin\(\)/],
