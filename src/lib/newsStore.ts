@@ -1014,6 +1014,21 @@ async function assertFirebaseAdminWrite(): Promise<User> {
       null,
     );
   }
+
+  // Firebase Auth's in-memory emailVerified flag can be newer than the
+  // email_verified claim in the ID token sent to Firestore. Reload the user
+  // and force-refresh the ID token before any Admin read/write request.
+  try {
+    await current.reload();
+    await current.getIdToken(true);
+  } catch {
+    throw new FirebaseAdminAuthError(
+      'Unable to refresh the Admin authentication token. Please sign out and sign in again, then retry.',
+      'auth-required',
+      current.email || null,
+    );
+  }
+
   if (await checkIsAuthorizedFirebaseAdmin(current)) {
     return current;
   }
@@ -1032,28 +1047,19 @@ export async function getOrCreateAdminProfile(user: {
   email?: string | null;
   photoURL?: string | null;
 }): Promise<Profile> {
-  if (!hasActiveAdminSession(user.uid)) {
-    throw new Error('Authorized publisher session required.');
-  }
-  if (!isFirebaseAdminActive()) {
-    const fallbackName =
-      user.displayName && !isGenericAdminAuthor(user.displayName)
-        ? user.displayName
-        : DEFAULT_PUBLIC_AUTHOR.name;
-    return {
-      id: user.uid,
-      uid: user.uid,
-      email: PUBLIC_EDITORIAL_EMAIL,
-      fullName: fallbackName.slice(0, BLUEPRINT_LIMITS.displayNameMaxLength),
-      photoURL: user.photoURL || DEFAULT_PUBLIC_AUTHOR.photo,
-      role: 'admin',
-      title: 'Senior Editor & Publisher',
-      bio: DEFAULT_PUBLIC_AUTHOR.bio,
-    };
+  // Refresh the Firebase ID token before touching admins/{uid}; this ensures
+  // Firestore receives the current email_verified claim, not a stale token.
+  const adminUser = await assertFirebaseAdminWrite();
+  if (adminUser.uid !== user.uid) {
+    throw new FirebaseAdminAuthError(
+      'The requested Admin profile does not match the active authenticated account.',
+      'unauthorized-account',
+      user.email || null,
+    );
   }
 
-  const path = `admins/${user.uid}`;
-  const ref = doc(db, 'admins', user.uid);
+  const path = `admins/${adminUser.uid}`;
+  const ref = doc(db, 'admins', adminUser.uid);
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
@@ -1074,7 +1080,7 @@ export async function getOrCreateAdminProfile(user: {
         uid: data.uid,
         email: data.email,
         fullName: resolvedName,
-        photoURL: data.photoURL || user.photoURL || DEFAULT_PUBLIC_AUTHOR.photo,
+        photoURL: data.photoURL || adminUser.photoURL || DEFAULT_PUBLIC_AUTHOR.photo,
         role: 'admin',
         title: data.title,
         bio: data.bio || DEFAULT_PUBLIC_AUTHOR.bio,
@@ -1082,23 +1088,23 @@ export async function getOrCreateAdminProfile(user: {
     }
 
     const initialName =
-      user.displayName && !isGenericAdminAuthor(user.displayName)
-        ? user.displayName
+      adminUser.displayName && !isGenericAdminAuthor(adminUser.displayName)
+        ? adminUser.displayName
         : DEFAULT_PUBLIC_AUTHOR.name;
     const initial = {
-      uid: user.uid,
+      uid: adminUser.uid,
       email: PUBLIC_EDITORIAL_EMAIL,
       fullName: initialName.slice(0, BLUEPRINT_LIMITS.displayNameMaxLength),
       title: 'Senior Editor & Publisher',
       bio: DEFAULT_PUBLIC_AUTHOR.bio,
-      photoURL: (user.photoURL || DEFAULT_PUBLIC_AUTHOR.photo).slice(0, 1000),
+      photoURL: (adminUser.photoURL || DEFAULT_PUBLIC_AUTHOR.photo).slice(0, 1000),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
     await setDoc(ref, initial);
     return {
-      id: user.uid,
-      uid: user.uid,
+      id: adminUser.uid,
+      uid: adminUser.uid,
       email: initial.email,
       fullName: initial.fullName,
       photoURL: initial.photoURL,
@@ -1110,7 +1116,6 @@ export async function getOrCreateAdminProfile(user: {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
-
 export async function updateAdminProfileRecord(
   user: { uid: string; photoURL?: string | null },
   input: { fullName: string; title: string; bio: string; photoURL?: string },
