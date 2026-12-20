@@ -1,3 +1,4 @@
+import sanitizeHtml from 'sanitize-html';
 import type { SiteSettings, Tag } from '../types/news.ts';
 
 export const PUBLIC_EDITORIAL_EMAIL = 'Admin@trendkhabar.com';
@@ -360,24 +361,11 @@ const ALLOWED_HTML_TAGS = new Set([
   'br',
 ]);
 
-const DROP_CONTENT_TAG_RE =
-  /<(script|style|iframe|object|embed|svg|math|template|noscript|video|audio|source|track|canvas)\b[^>]*>[\s\S]*?<\/\1>|<(script|style|iframe|object|embed|svg|math|template|noscript|video|audio|source|track|canvas)\b[^>]*\/?>/gi;
-
-const VOID_TAGS = new Set(['img', 'br', 'hr']);
-
 function extractAttr(attrs: string, attrName: string): string {
   const re = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + '`' + `]+))`, 'i');
   const m = attrs.match(re);
   if (!m) return '';
   return (m[1] ?? m[2] ?? m[3] ?? '').trim();
-}
-
-function escapeAttrVal(val: string): string {
-  return val
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
 }
 
 const STOP_WORDS = new Set([
@@ -523,9 +511,10 @@ export function cleanArticleBodyHtml(
   fallbackAlt = '',
 ): string {
   if (!rawHtml) return '';
-  let html = rawHtml.replace(DROP_CONTENT_TAG_RE, '');
+  const normalizedFallbackAlt = cleanImageAltText(fallbackAlt, articleTitle);
+  let html = sanitizeIsomorphicHtml(rawHtml, normalizedFallbackAlt);
 
-  // Remove first H2 if it duplicates the H1 headline
+  // Remove first H2 if it duplicates the H1 headline.
   if (articleTitle) {
     const firstH2Match = html.match(/<h2\b[^>]*>([\s\S]*?)<\/h2>/i);
     if (firstH2Match && typeof firstH2Match.index === 'number') {
@@ -538,7 +527,7 @@ export function cleanArticleBodyHtml(
     }
   }
 
-  // Unwrap auto-inserted / irrelevant <a> links while preserving deliberate editor citations
+  // Unwrap auto-inserted / irrelevant links while preserving deliberate citations.
   html = html.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (full, attrs, inner, offset) => {
     const href = extractAttr(attrs, 'href');
     const beforeCtx = stripHtmlToPlainText(html.slice(Math.max(0, offset - 140), offset));
@@ -551,69 +540,102 @@ export function cleanArticleBodyHtml(
     return full;
   });
 
-  return sanitizeIsomorphicHtml(html, cleanImageAltText(fallbackAlt, articleTitle));
+  // Run the vetted parser again after link transformations so the returned HTML
+  // is canonical and safe for both SSR and browser hydration.
+  return sanitizeIsomorphicHtml(html, normalizedFallbackAlt);
 }
 
 /**
- * Deterministic, zero-DOM isomorphic HTML sanitizer so server-rendered HTML and
- * client-hydrated HTML match 100% identically with zero hydration mismatches.
- * Also adds lazy loading and decoding hints to inline article body images.
+ * Parse and serialize article HTML with the same allowlist on the server and client.
+ * No DOM, window, or browser-only APIs are used, keeping SSR and hydration deterministic.
+ */
+function safeArticleLinkHref(rawHref?: string): string {
+  const href = (rawHref || '').trim();
+  if (!href) return '';
+  if (/^(?:https?:\/\/|mailto:)/i.test(href)) return href;
+  if (/^(?:\/(?!\/)|\.\.?\/|[?#])/i.test(href)) return href;
+  return '';
+}
+
+function safeArticleImageSrc(rawSrc?: string): string {
+  const src = (rawSrc || '').trim();
+  if (!src) return '';
+  if (/^https?:\/\//i.test(src)) return src;
+  if (/^(?:\/(?!\/)|\.\.?\/)/i.test(src)) return src;
+  return '';
+}
+
+/**
+ * Sanitizes article HTML using sanitize-html's htmlparser2-based allowlist parser.
+ * Only the previous article tags are retained. Links are restricted to HTTP(S),
+ * mailto, or non-protocol-relative relative URLs; images are HTTP(S) or relative.
+ * Images receive normalized alt text, dimensions, lazy loading, and async decoding.
  */
 export function sanitizeIsomorphicHtml(rawHtml: string, fallbackAlt = ''): string {
   if (!rawHtml) return '';
-  const withoutDangerousBlocks = rawHtml.replace(DROP_CONTENT_TAG_RE, '');
 
-  return withoutDangerousBlocks.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g, (_full, slash, rawTag, rawAttrs) => {
-    const tag = String(rawTag).toLowerCase();
-    if (!ALLOWED_HTML_TAGS.has(tag)) {
-      return '';
-    }
-    if (slash) {
-      return VOID_TAGS.has(tag) ? '' : `</${tag}>`;
-    }
-    if (tag === 'br' || tag === 'hr') {
-      return `<${tag} />`;
-    }
-    if (tag === 'a') {
-      const href = extractAttr(rawAttrs, 'href');
-      const target = extractAttr(rawAttrs, 'target');
-      const rel = extractAttr(rawAttrs, 'rel');
-      const parts: string[] = [];
-      if (href && /^(https?:\/\/|mailto:|\/)/i.test(href)) {
-        parts.push(`href="${escapeAttrVal(href)}"`);
-      }
-      if (target === '_blank' || target === '_self') {
-        parts.push(`target="${target}"`);
-      }
-      if (rel) {
-        parts.push(`rel="${escapeAttrVal(rel)}"`);
-      } else if (target === '_blank') {
-        parts.push('rel="noopener noreferrer"');
-      }
-      return parts.length > 0 ? `<a ${parts.join(' ')}>` : '<a>';
-    }
-    if (tag === 'img') {
-      const src = extractAttr(rawAttrs, 'src');
-      if (!src || !/^(https?:\/\/|\/)/i.test(src)) {
-        return '';
-      }
-      const rawAltAttr = extractAttr(rawAttrs, 'alt');
-      const alt = cleanImageAltText(rawAltAttr, fallbackAlt) || fallbackAlt;
-      const title = extractAttr(rawAttrs, 'title');
-      const width = extractAttr(rawAttrs, 'width');
-      const height = extractAttr(rawAttrs, 'height');
-      const parts: string[] = [
-        `src="${escapeAttrVal(src)}"`,
-        `alt="${escapeAttrVal(alt)}"`,
-        'loading="lazy"',
-        'decoding="async"',
-      ];
-      if (title) parts.push(`title="${escapeAttrVal(title)}"`);
-      parts.push(`width="${/^\d+$/.test(width) ? width : '1200'}"`);
-      parts.push(`height="${/^\d+$/.test(height) ? height : '675'}"`);
-      return `<img ${parts.join(' ')} />`;
-    }
-    return `<${tag}>`;
+  return sanitizeHtml(rawHtml, {
+    allowedTags: Array.from(ALLOWED_HTML_TAGS),
+    allowedAttributes: {
+      a: ['href', 'target', 'rel'],
+      img: ['src', 'alt', 'title', 'width', 'height', 'loading', 'decoding'],
+    },
+    allowedSchemes: ['http', 'https', 'mailto'],
+    allowedSchemesByTag: {
+      a: ['http', 'https', 'mailto'],
+      img: ['http', 'https'],
+    },
+    allowedSchemesAppliedToAttributes: ['href', 'src'],
+    allowProtocolRelative: false,
+    nonTextTags: [
+      'script', 'style', 'textarea', 'option', 'iframe', 'object', 'embed',
+      'svg', 'math', 'template', 'noscript', 'video', 'audio', 'source',
+      'track', 'canvas',
+    ],
+    transformTags: {
+      a: (_tagName, attribs) => {
+        const href = safeArticleLinkHref(attribs.href);
+        const target = attribs.target === '_blank' || attribs.target === '_self'
+          ? attribs.target
+          : '';
+        const allowedRelTokens = new Set(['noopener', 'noreferrer', 'nofollow', 'ugc', 'sponsored']);
+        const relTokens = (attribs.rel || '')
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((token) => allowedRelTokens.has(token));
+        if (target === '_blank') {
+          if (!relTokens.includes('noopener')) relTokens.push('noopener');
+          if (!relTokens.includes('noreferrer')) relTokens.push('noreferrer');
+        }
+        return {
+          tagName: 'a',
+          attribs: {
+            ...(href ? { href } : {}),
+            ...(target ? { target } : {}),
+            ...(relTokens.length ? { rel: relTokens.join(' ') } : {}),
+          },
+        };
+      },
+      img: (_tagName, attribs) => {
+        const src = safeArticleImageSrc(attribs.src);
+        const alt = cleanImageAltText(attribs.alt, fallbackAlt) || fallbackAlt;
+        const width = /^\d+$/.test(attribs.width || '') ? attribs.width : '1200';
+        const height = /^\d+$/.test(attribs.height || '') ? attribs.height : '675';
+        return {
+          tagName: 'img',
+          attribs: {
+            ...(src ? { src } : {}),
+            alt,
+            loading: 'lazy',
+            decoding: 'async',
+            ...(attribs.title?.trim() ? { title: attribs.title.trim() } : {}),
+            width,
+            height,
+          },
+        };
+      },
+    },
+    exclusiveFilter: (frame) => frame.tag === 'img' && !frame.attribs.src,
   });
 }
 
