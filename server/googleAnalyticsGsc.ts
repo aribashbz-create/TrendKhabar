@@ -1546,12 +1546,28 @@ export function recordInMemorySubmissionLog(entry: SitemapSubmissionLogEntry) {
   }
 }
 
+interface FirestoreAuthOptions {
+  adminBearerHeader?: string;
+  /**
+   * Set only after verifyAuthorizedFirebaseAdminBearer() succeeds at the
+   * calling route. Unverified headers (including CRON_SECRET) are never
+   * forwarded to the Firestore REST API.
+   */
+  adminBearerIsVerified?: boolean;
+  env?: RuntimeEnvMap;
+}
+
 async function resolveFirestoreWriteAuth(
   adminBearerHeader?: string,
+  adminBearerIsVerified = false,
   env?: RuntimeEnvMap,
 ): Promise<string | null> {
-  if (adminBearerHeader && adminBearerHeader.startsWith('Bearer ')) {
-    return adminBearerHeader.slice(7).trim();
+  const verifiedFirebaseIdToken =
+    adminBearerIsVerified && adminBearerHeader?.startsWith('Bearer ')
+      ? adminBearerHeader.slice(7).trim()
+      : '';
+  if (verifiedFirebaseIdToken) {
+    return verifiedFirebaseIdToken;
   }
   const cfg = resolveGoogleEnvConfig(env);
   if (!cfg.serviceAccountRaw) return null;
@@ -1572,9 +1588,9 @@ export async function writeSeoReportDocToFirestore(
     message: string;
     data: Record<string, unknown>;
   },
-  options?: { adminBearerHeader?: string; env?: RuntimeEnvMap },
+  options?: FirestoreAuthOptions,
 ): Promise<boolean> {
-  const bearer = await resolveFirestoreWriteAuth(options?.adminBearerHeader, options?.env);
+  const bearer = await resolveFirestoreWriteAuth(options?.adminBearerHeader, options?.adminBearerIsVerified, options?.env);
   if (!bearer) return false;
   const { commitUrl, docName } = getFirestoreDocEndpoint(reportId);
   try {
@@ -1669,6 +1685,7 @@ export async function runFullSeoSync(opts: {
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null;
   env?: RuntimeEnvMap;
   adminBearerHeader?: string;
+  adminBearerIsVerified?: boolean;
 }): Promise<SeoDashboardReport> {
   const nowMs = Date.now();
   const [health, traffic, search, sitemapsRes, inspectionRes, subLogsDoc] = await Promise.all([
@@ -1679,6 +1696,7 @@ export async function runFullSeoSync(opts: {
     inspectRecentArticlesInGsc(opts.articles, opts.baseUrl, opts.env, opts.settingsFallback),
     readSeoReportDocFromFirestore('submission-log', {
       adminBearerHeader: opts.adminBearerHeader,
+      adminBearerIsVerified: opts.adminBearerIsVerified,
       env: opts.env,
     }),
   ]);
@@ -1714,7 +1732,7 @@ export async function runFullSeoSync(opts: {
         message: traffic.message,
         data: traffic as unknown as Record<string, unknown>,
       },
-      { adminBearerHeader: opts.adminBearerHeader, env: opts.env },
+      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: opts.env },
     ),
     writeSeoReportDocToFirestore(
       'search',
@@ -1774,6 +1792,7 @@ export async function loadCachedSeoReport(opts: {
   env?: RuntimeEnvMap;
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null;
   adminBearerHeader?: string;
+  adminBearerIsVerified?: boolean;
 }): Promise<SeoDashboardReport> {
   const health = await checkGoogleConnectionsHealth(opts.env, opts.settingsFallback);
   const [trafficDoc, searchDoc, indexingDoc, sitemapsDoc, subLogDoc] = await Promise.all([
