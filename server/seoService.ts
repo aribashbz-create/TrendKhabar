@@ -1,15 +1,28 @@
 import crypto from 'crypto';
 import firebaseConfig from '../firebase-applet-config.json';
+import {
+  GTM_CONTAINER_ID,
+  checkGtmContainerForGa4,
+  normalizeGa4MeasurementId as normalizeEnvGa4Id,
+  resolveGoogleEnvConfig,
+  type RuntimeEnvMap,
+} from './googleAnalyticsGsc.ts';
 import { renderPublicAppHtml } from '../src/entry-server.tsx';
 import {
+  authorToSlug,
+  cleanArticleBodyHtml,
+  cleanImageCaption,
   DEFAULT_CATEGORIES_SEED,
   DEFAULT_NAVIGATION_SEED,
+  DEFAULT_PUBLIC_AUTHOR,
   DEFAULT_SITE_SETTINGS_PUBLIC,
   estimateReadingTimeMinutes,
   formatMetaDescription,
   formatMetaTitle,
+  normalizeAssetUrl,
   normalizeSingleSpaces,
-  sanitizeIsomorphicHtml,
+  normalizeTagList,
+  resolvePublicAuthor,
   sanitizePublicEmail,
 } from '../src/lib/sharedUtils.ts';
 import type {
@@ -47,6 +60,9 @@ export interface FirestoreSiteSettings {
   ga4MeasurementId: string;
   gscVerificationTag: string;
   gscSiteUrl: string;
+  defaultAuthorName: string;
+  defaultAuthorBio: string;
+  defaultAuthorPhoto: string;
 }
 
 export interface FirestoreCategory {
@@ -79,6 +95,8 @@ export interface FirestorePost {
   tagSlugs: string[];
   tagNames: string[];
   authorName: string;
+  authorBio: string;
+  authorPhoto: string;
   seoTitle: string;
   seoDescription: string;
   publishedAtMs: number;
@@ -120,6 +138,9 @@ const DEFAULT_SETTINGS: FirestoreSiteSettings = {
   ga4MeasurementId: '',
   gscVerificationTag: '',
   gscSiteUrl: 'https://www.trendkhabar.com/',
+  defaultAuthorName: DEFAULT_PUBLIC_AUTHOR.name,
+  defaultAuthorBio: DEFAULT_PUBLIC_AUTHOR.bio,
+  defaultAuthorPhoto: DEFAULT_PUBLIC_AUTHOR.photo,
 };
 
 let cachedFirebaseConfig: {
@@ -466,16 +487,19 @@ function normalizeNewsText(value: string): string {
     .trim();
 }
 
-export function authorToSlug(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9\s-]/g, '')
-      .replace(/\s+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '') || 'editorial-desk'
-  );
+export { authorToSlug };
+
+function resolvePostAuthor(
+  post: Pick<FirestorePost, 'authorName' | 'authorBio' | 'authorPhoto' | 'categoryName'>,
+  settings: FirestoreSiteSettings,
+) {
+  return resolvePublicAuthor({
+    authorName: post.authorName,
+    authorBio: post.authorBio,
+    authorPhoto: post.authorPhoto,
+    categoryName: post.categoryName,
+    settings,
+  });
 }
 
 export function stripHtmlToPlainText(html: string): string {
@@ -691,6 +715,15 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
         ga4MeasurementId: readStr(f, 'ga4MeasurementId', ''),
         gscVerificationTag: readStr(f, 'gscVerificationTag', ''),
         gscSiteUrl: readStr(f, 'gscSiteUrl', '') || DEFAULT_SETTINGS.gscSiteUrl,
+        defaultAuthorName:
+          normalizeSingleSpaces(readStr(f, 'defaultAuthorName', DEFAULT_SETTINGS.defaultAuthorName)) ||
+          DEFAULT_SETTINGS.defaultAuthorName,
+        defaultAuthorBio:
+          normalizeSingleSpaces(readStr(f, 'defaultAuthorBio', DEFAULT_SETTINGS.defaultAuthorBio)) ||
+          DEFAULT_SETTINGS.defaultAuthorBio,
+        defaultAuthorPhoto:
+          normalizeAssetUrl(readStr(f, 'defaultAuthorPhoto', DEFAULT_SETTINGS.defaultAuthorPhoto)) ||
+          DEFAULT_SETTINGS.defaultAuthorPhoto,
       };
     }
   }
@@ -732,7 +765,7 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
       const href = readStr(f, 'href', '').trim();
       const rawLoc = readStr(f, 'location', 'header');
       const location: 'header' | 'footer' = rawLoc === 'footer' ? 'footer' : 'header';
-      if (!navId || !label || !href) continue;
+      if (!navId || !label || !href || /^\/admin(?:\/|$)/i.test(href)) continue;
       navigation.push({
         id: navId,
         label,
@@ -785,7 +818,9 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
         categoryName: normalizeSingleSpaces(readStr(f, 'categoryName', '')),
         tagSlugs: readStrArray(f, 'tagSlugs'),
         tagNames: readStrArray(f, 'tagNames'),
-        authorName: normalizeSingleSpaces(readStr(f, 'authorName', 'Editorial Desk')) || 'Editorial Desk',
+        authorName: normalizeSingleSpaces(readStr(f, 'authorName', '')),
+        authorBio: normalizeSingleSpaces(readStr(f, 'authorBio', '')),
+        authorPhoto: normalizeAssetUrl(readStr(f, 'authorPhoto', '')),
         seoTitle: normalizeSingleSpaces(readStr(f, 'seoTitle', '')),
         seoDescription: normalizeSingleSpaces(readStr(f, 'seoDescription', '')),
         publishedAtMs,
@@ -954,7 +989,7 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
 
   const authorsSeen = new Map<string, string>();
   for (const post of snap.posts) {
-    const aSlug = authorToSlug(post.authorName);
+    const aSlug = resolvePostAuthor(post, snap.settings).slug;
     if (!authorsSeen.has(aSlug)) {
       authorsSeen.set(aSlug, post.updatedAtIso);
     }
@@ -1147,6 +1182,59 @@ export function buildNewsSitemapXml(
   return buildNewsSitemapResult(baseUrl, snap, nowMs).xml;
 }
 
+export function buildRssXml(baseUrl: string, snap: PublicCatalogSnapshot): string {
+  const siteName = normalizeSingleSpaces(snap.settings.siteName) || 'Trend Khabar';
+  const siteDesc = formatMetaDescription(snap.settings.defaultSeoDescription, '', 200);
+  const nowRfc822 = new Date().toUTCString();
+  const normalizedBase = baseUrl.replace(/\/+$/, '');
+  const latestPosts = snap.posts.slice(0, 50);
+
+  const itemsXml = latestPosts
+    .map((post) => {
+      const postUrl = `${normalizedBase}/post/${encodeURIComponent(post.slug)}`;
+      const pubDate = new Date(
+        post.publishedAtMs || Date.parse(post.publishedAtIso) || Date.parse(post.createdAtIso) || Date.now(),
+      ).toUTCString();
+      const author = resolvePostAuthor(post, snap.settings);
+      const rawExcerpt = post.excerpt || stripHtmlToPlainText(post.content).slice(0, 300);
+      const cleanExcerpt = normalizeSingleSpaces(rawExcerpt);
+      const categoryName = post.categoryName || 'News';
+
+      const enclosure = post.featuredImage
+        ? `\n      <enclosure url="${escapeXml(resolvePublicImageUrl(post.featuredImage, normalizedBase))}" length="0" type="image/jpeg" />`
+        : '';
+
+      return [
+        '    <item>',
+        `      <title>${escapeXml(post.title)}</title>`,
+        `      <link>${escapeXml(postUrl)}</link>`,
+        `      <guid isPermaLink="true">${escapeXml(postUrl)}</guid>`,
+        `      <pubDate>${pubDate}</pubDate>`,
+        `      <dc:creator>${escapeXml(author.name)}</dc:creator>`,
+        `      <category>${escapeXml(categoryName)}</category>`,
+        `      <description>${escapeXml(cleanExcerpt)}</description>${enclosure}`,
+        '    </item>',
+      ].join('\n');
+    })
+    .join('\n');
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">',
+    '  <channel>',
+    `    <title>${escapeXml(siteName)}</title>`,
+    `    <link>${escapeXml(normalizedBase)}</link>`,
+    `    <description>${escapeXml(siteDesc)}</description>`,
+    `    <language>en</language>`,
+    `    <lastBuildDate>${nowRfc822}</lastBuildDate>`,
+    `    <atom:link href="${escapeXml(`${normalizedBase}/rss.xml`)}" rel="self" type="application/rss+xml" />`,
+    itemsXml,
+    '  </channel>',
+    '</rss>',
+    '',
+  ].join('\n');
+}
+
 export function buildLlmsTxt(baseUrl: string, snap: PublicCatalogSnapshot): string {
   const siteName = snap.settings.siteName || 'Trend Khabar';
   const lines: string[] = [
@@ -1158,6 +1246,8 @@ export function buildLlmsTxt(baseUrl: string, snap: PublicCatalogSnapshot): stri
     '',
     `- Full AI Digest: [llms-full.txt](${baseUrl}/llms-full.txt)`,
     `- XML Sitemap: [sitemap.xml](${baseUrl}/sitemap.xml)`,
+    `- News Sitemap: [news-sitemap.xml](${baseUrl}/news-sitemap.xml)`,
+    `- RSS Feed: [rss.xml](${baseUrl}/rss.xml)`,
     '',
     '## Editorial Standards & Publication Info',
     '',
@@ -1184,16 +1274,17 @@ export function buildLlmsTxt(baseUrl: string, snap: PublicCatalogSnapshot): stri
     for (const post of latestPosts) {
       const summary = post.excerpt || stripHtmlToPlainText(post.content).slice(0, 220);
       const dateStr = (post.publishedAtIso || post.createdAtIso).slice(0, 10);
+      const author = resolvePostAuthor(post, snap.settings);
       lines.push(
-        `- [${post.title}](${baseUrl}/post/${post.slug}): ${summary} (${post.categoryName || 'News'}, ${dateStr}, by ${post.authorName})`,
+        `- [${post.title}](${baseUrl}/post/${post.slug}): ${summary} (${post.categoryName || 'News'}, ${dateStr}, by ${author.name})`,
       );
     }
   }
 
   const authors = new Map<string, string>();
   for (const post of snap.posts) {
-    const aSlug = authorToSlug(post.authorName);
-    if (!authors.has(aSlug)) authors.set(aSlug, post.authorName);
+    const author = resolvePostAuthor(post, snap.settings);
+    if (!authors.has(author.slug)) authors.set(author.slug, author.name);
   }
   if (authors.size > 0) {
     lines.push('', '## Journalists & Authors', '');
@@ -1237,15 +1328,17 @@ export function buildLlmsFullTxt(baseUrl: string, snap: PublicCatalogSnapshot): 
   const digestPosts = snap.posts.slice(0, 40);
   for (const post of digestPosts) {
     const plainBody = stripHtmlToPlainText(post.content).slice(0, 3500);
+    const author = resolvePostAuthor(post, snap.settings);
+    const cleanTags = normalizeTagList(post.tagNames, post.tagSlugs).map((t) => t.name);
     lines.push(
       `### ${post.title}`,
       '',
       `- URL: ${baseUrl}/post/${post.slug}`,
       `- Section: ${post.categoryName || 'News'}`,
-      `- Author: ${post.authorName} (${baseUrl}/author/${authorToSlug(post.authorName)})`,
+      `- Author: ${author.name} (${baseUrl}/author/${author.slug})`,
       `- Published: ${post.publishedAtIso}`,
       `- Updated: ${post.updatedAtIso}`,
-      ...(post.tagNames.length > 0 ? [`- Topics: ${post.tagNames.join(', ')}`] : []),
+      ...(cleanTags.length > 0 ? [`- Topics: ${cleanTags.join(', ')}`] : []),
       '',
       post.excerpt ? `**Summary:** ${post.excerpt}` : '',
       '',
@@ -1312,7 +1405,11 @@ export function routeExistsInSnapshot(
   const authorMatch = pathname.match(/^\/author\/([^/]+)$/);
   if (authorMatch) {
     const slug = safeDecodeSegment(authorMatch[1] || '').toLowerCase();
-    return snap.posts.some((post) => authorToSlug(post.authorName) === slug);
+    const targetSlug =
+      slug === 'admin'
+        ? authorToSlug(snap.settings.defaultAuthorName || DEFAULT_PUBLIC_AUTHOR.name)
+        : slug;
+    return snap.posts.some((post) => resolvePostAuthor(post, snap.settings).slug === targetSlug);
   }
 
   return false;
@@ -1332,6 +1429,7 @@ function toPublicArticle(
   post: FirestorePost,
   catMap: Map<string, Category>,
   nowMs: number,
+  settings: FirestoreSiteSettings,
 ): Article {
   const expiresMs = post.trendingExpiresAtMs || 0;
   const startedMs = post.trendingStartedAtMs || 0;
@@ -1351,22 +1449,17 @@ function toPublicArticle(
       }
     : null;
 
-  const tagSlugs =
-    post.tagSlugs && post.tagSlugs.length > 0
-      ? post.tagSlugs
-      : post.tagNames.map((n) => authorToSlug(n));
-  const tags: Tag[] = tagSlugs.map((tSlug, idx) => ({
-    id: tSlug,
-    slug: tSlug,
-    name: post.tagNames?.[idx] || tSlug,
-  }));
+  const tags: Tag[] = normalizeTagList(post.tagNames, post.tagSlugs);
 
   const createdMs = Date.parse(post.createdAtIso) || nowMs;
   const effectivePublishedMs = post.publishedAtMs > 0 ? post.publishedAtMs : createdMs;
-  const sanitizedContent = sanitizeIsomorphicHtml(
+  const cleanedCaption = cleanImageCaption(post.featuredImageAlt);
+  const sanitizedContent = cleanArticleBodyHtml(
     post.content,
-    post.featuredImageAlt || post.title,
+    post.title,
+    post.featuredImageAlt,
   );
+  const resolvedAuthor = resolvePostAuthor(post, settings);
 
   return {
     id: post.id,
@@ -1375,13 +1468,15 @@ function toPublicArticle(
     excerpt: post.excerpt,
     content: sanitizedContent,
     featuredImage: post.featuredImage,
-    featuredImageAlt: post.featuredImageAlt,
+    featuredImageAlt: cleanedCaption,
     categoryId: post.categorySlug || null,
     categorySlug: post.categorySlug,
     categoryName: post.categoryName || categoryObj?.name || '',
     authorUid: 'editorial-desk',
-    authorName: post.authorName,
+    authorName: resolvedAuthor.name,
     authorEmail: '',
+    authorBio: resolvedAuthor.bio,
+    authorPhoto: resolvedAuthor.photo,
     status: 'published',
     isTrending: post.isTrending,
     isTrendingActive,
@@ -1415,14 +1510,16 @@ function buildBootstrapFromSnapshot(
   articles: Article[],
 ): BootstrapData {
   const categories = snap.categories.map(toPublicCategory);
-  const navigation: NavItem[] = snap.navigation.map((n) => ({
-    id: n.id,
-    label: n.label,
-    href: n.href,
-    location: n.location,
-    displayOrder: n.displayOrder,
-    isActive: n.isActive,
-  }));
+  const navigation: NavItem[] = snap.navigation
+    .filter((n) => !/^\/admin(?:\/|$)/i.test((n.href || '').trim()))
+    .map((n) => ({
+      id: n.id,
+      label: n.label,
+      href: n.href,
+      location: n.location,
+      displayOrder: n.displayOrder,
+      isActive: n.isActive,
+    }));
   const settings: SiteSettings = {
     id: 'site',
     siteName: snap.settings.siteName,
@@ -1441,6 +1538,9 @@ function buildBootstrapFromSnapshot(
     ga4MeasurementId: snap.settings.ga4MeasurementId,
     gscVerificationTag: snap.settings.gscVerificationTag,
     gscSiteUrl: snap.settings.gscSiteUrl,
+    defaultAuthorName: snap.settings.defaultAuthorName,
+    defaultAuthorBio: snap.settings.defaultAuthorBio,
+    defaultAuthorPhoto: snap.settings.defaultAuthorPhoto,
   };
   return {
     settings,
@@ -1514,11 +1614,12 @@ export function buildSsrPayloadForRequest(
   baseUrl: string,
   snap: PublicCatalogSnapshot,
   nowMs = Date.now(),
+  options?: { ga4MeasurementId?: string; gtmHasGa4?: boolean },
 ): SsrPayload {
   const { pathname, search, params } = parseReqUrl(reqPath);
   const catList = snap.categories.map(toPublicCategory);
   const catMap = new Map(catList.map((c) => [c.slug, c]));
-  const published = snap.posts.map((p) => toPublicArticle(p, catMap, nowMs));
+  const published = snap.posts.map((p) => toPublicArticle(p, catMap, nowMs, snap.settings));
   const bootstrap = buildBootstrapFromSnapshot(snap, published);
 
   let route: SsrRouteData = { kind: 'not-found' };
@@ -1572,18 +1673,30 @@ export function buildSsrPayloadForRequest(
   } else if (pathname.startsWith('/author/')) {
     const slug = safeDecodeSegment(pathname.replace('/author/', '').split('/')[0] || '').toLowerCase();
     const page = parsePageParam(params);
-    const matching = published.filter((a) => authorToSlug(a.authorName) === slug);
+    const targetAuthorSlug =
+      slug === 'admin'
+        ? authorToSlug(snap.settings.defaultAuthorName || DEFAULT_PUBLIC_AUTHOR.name)
+        : slug;
+    const matching = published.filter((a) => authorToSlug(a.authorName) === targetAuthorSlug);
     if (matching.length === 0) {
       route = { kind: 'author', slug, page, data: null };
     } else {
-      const authorName = matching[0].authorName || slug.replace(/-/g, ' ');
+      const resolvedAuthor = resolvePublicAuthor({
+        authorName: matching[0].authorName,
+        authorBio: matching[0].authorBio,
+        authorPhoto: matching[0].authorPhoto,
+        categoryName: matching[0].category?.name,
+        settings: bootstrap.settings,
+      });
       const pageSize = 9;
       const total = matching.length;
       const totalPages = Math.max(1, Math.ceil(total / pageSize));
       const items = matching.slice((page - 1) * pageSize, page * pageSize);
       const data: AuthorDetailData = {
-        authorName,
-        authorSlug: slug,
+        authorName: resolvedAuthor.name,
+        authorSlug: resolvedAuthor.slug,
+        authorBio: resolvedAuthor.bio,
+        authorPhoto: resolvedAuthor.photo,
         items,
         total,
         page,
@@ -1599,14 +1712,22 @@ export function buildSsrPayloadForRequest(
     if (!target) {
       route = { kind: 'article', slug, data: null };
     } else {
-      const sameCategoryRelated = published.filter(
-        (a) => a.id !== target.id && a.categorySlug === target.categorySlug,
-      );
-      const sameCategoryIds = new Set(sameCategoryRelated.map((a) => a.id));
-      const fallbackRelated = published.filter(
-        (a) => a.id !== target.id && !sameCategoryIds.has(a.id),
-      );
-      const related = [...sameCategoryRelated, ...fallbackRelated].slice(0, 4);
+      const targetTagSlugs = new Set(target.tags.map((t) => t.slug));
+      const related = published
+        .filter((a) => {
+          if (a.id === target.id) return false;
+          const sameCategory = Boolean(target.categorySlug && a.categorySlug === target.categorySlug);
+          const sharedTag = a.tags.some((t) => targetTagSlugs.has(t.slug));
+          return sameCategory || sharedTag;
+        })
+        .map((a) => {
+          const sameCategoryScore = target.categorySlug && a.categorySlug === target.categorySlug ? 10 : 0;
+          const sharedTagScore = a.tags.filter((t) => targetTagSlugs.has(t.slug)).length;
+          return { article: a, score: sameCategoryScore + sharedTagScore };
+        })
+        .sort((a, b) => b.score - a.score)
+        .map((entry) => entry.article)
+        .slice(0, 4);
       const trending = published
         .filter((a) => a.isTrendingActive && a.id !== target.id)
         .slice(0, 5);
@@ -1673,6 +1794,8 @@ export function buildSsrPayloadForRequest(
     origin: baseUrl,
     bootstrap,
     route,
+    ga4MeasurementId: options?.ga4MeasurementId,
+    gtmHasGa4: options?.gtmHasGa4,
   };
 }
 
@@ -1772,8 +1895,10 @@ function buildRouteHeadMetadata(
       snap.settings.defaultSeoDescription,
       160,
     );
-    const authorName = normalizeSingleSpaces(post.authorName) || 'Editorial Desk';
-    const authorUrl = `${baseUrl}/author/${authorToSlug(authorName)}`;
+    const resolvedAuthor = resolvePostAuthor(post, snap.settings);
+    const authorName = resolvedAuthor.name;
+    const authorUrl = `${baseUrl}/author/${resolvedAuthor.slug}`;
+    const authorPhotoUrl = resolvePublicImageUrl(resolvedAuthor.photo, baseUrl);
     const publishedTime = post.publishedAtIso || post.createdAtIso;
     const modifiedTime = post.updatedAtIso || publishedTime;
 
@@ -1789,6 +1914,8 @@ function buildRouteHeadMetadata(
         '@type': 'Person',
         name: authorName,
         url: authorUrl,
+        description: resolvedAuthor.bio,
+        image: authorPhotoUrl,
       },
       publisher: {
         '@type': 'NewsMediaOrganization',
@@ -1907,7 +2034,13 @@ function buildRouteHeadMetadata(
   // Author Archive Route (/author/:slug)
   if (cleanPath.startsWith('/author/')) {
     const aSlug = safeDecodeSegment(cleanPath.replace('/author/', '').split('/')[0]).toLowerCase();
-    const matchedPost = snap.posts.find((p) => authorToSlug(p.authorName) === aSlug);
+    const targetAuthorSlug =
+      aSlug === 'admin'
+        ? authorToSlug(snap.settings.defaultAuthorName || DEFAULT_PUBLIC_AUTHOR.name)
+        : aSlug;
+    const matchedPost = snap.posts.find(
+      (p) => resolvePostAuthor(p, snap.settings).slug === targetAuthorSlug,
+    );
     if (!matchedPost) {
       return {
         title: formatMetaTitle('Author Archive Not Found', siteName, 60),
@@ -1923,8 +2056,11 @@ function buildRouteHeadMetadata(
         schemas: [orgSchema],
       };
     }
-    const authorName = matchedPost.authorName;
-    const canonicalPath = page > 1 ? `/author/${aSlug}?page=${page}` : `/author/${aSlug}`;
+    const resolvedAuthor = resolvePostAuthor(matchedPost, snap.settings);
+    const authorName = resolvedAuthor.name;
+    const authorPhotoUrl = resolvePublicImageUrl(resolvedAuthor.photo, baseUrl);
+    const canonicalSlug = resolvedAuthor.slug;
+    const canonicalPath = page > 1 ? `/author/${canonicalSlug}?page=${page}` : `/author/${canonicalSlug}`;
     const canonicalUrl = `${baseUrl}${canonicalPath}`;
     const title = formatMetaTitle(
       page > 1 ? `Articles by ${authorName} — Page ${page}` : `Articles by ${authorName}`,
@@ -1932,8 +2068,8 @@ function buildRouteHeadMetadata(
       60,
     );
     const description = formatMetaDescription(
+      resolvedAuthor.bio,
       `Published articles and investigations attributed to ${authorName} at ${siteName}.`,
-      '',
       160,
     );
     return {
@@ -1941,7 +2077,7 @@ function buildRouteHeadMetadata(
       description,
       canonicalUrl,
       ogType: 'website',
-      ogImage: resolvePublicImageUrl(matchedPost.featuredImage || '', baseUrl),
+      ogImage: authorPhotoUrl,
       authorName,
       schemas: [
         {
@@ -1951,7 +2087,9 @@ function buildRouteHeadMetadata(
           mainEntity: {
             '@type': 'Person',
             name: authorName,
-            url: `${baseUrl}/author/${aSlug}`,
+            url: `${baseUrl}/author/${canonicalSlug}`,
+            description: resolvedAuthor.bio,
+            image: authorPhotoUrl,
             worksFor: { '@type': 'NewsMediaOrganization', name: siteName, url: baseUrl },
           },
         },
@@ -1960,7 +2098,7 @@ function buildRouteHeadMetadata(
           '@type': 'BreadcrumbList',
           itemListElement: [
             { '@type': 'ListItem', position: 1, name: 'Home', item: baseUrl },
-            { '@type': 'ListItem', position: 2, name: authorName, item: `${baseUrl}/author/${aSlug}` },
+            { '@type': 'ListItem', position: 2, name: authorName, item: `${baseUrl}/author/${canonicalSlug}` },
           ],
         },
       ],
@@ -2186,23 +2324,31 @@ function buildRouteHeadMetadata(
   };
 }
 
-export function injectSeoIntoHtml(
+export async function injectSeoIntoHtml(
   html: string,
   reqPath: string,
   baseUrl: string,
   snap: PublicCatalogSnapshot,
   isNotFound = false,
-): string {
+  env?: RuntimeEnvMap,
+): Promise<string> {
   const { pathname: cleanPath } = parseReqUrl(reqPath);
 
-  // Never inject public SEO/GA4/SSR into /admin console HTML
+  // Never inject public SEO/GA4/SSR into /admin console HTML and strictly exclude all GTM/GA4 tracking scripts on admin
   if (cleanPath === '/admin' || cleanPath.startsWith('/admin/')) {
-    return html.replace('</head>', '<meta name="robots" content="noindex,follow" /></head>');
+    const stripped = html
+      .replace(/<!-- Google Tag Manager -->[\s\S]*?<!-- End Google Tag Manager -->/gi, '')
+      .replace(/<!-- Google Tag Manager \(noscript\) -->[\s\S]*?<!-- End Google Tag Manager \(noscript\) -->/gi, '')
+      .replace(/<script[^>]*id="tk-ga4-[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<script[^>]*src="[^"]*googletagmanager\.com\/(?:gtm|gtag)[^"]*"[^>]*><\/script>/gi, '');
+    return stripped.replace('</head>', '<meta name="robots" content="noindex,follow" /></head>');
   }
 
   const meta = buildRouteHeadMetadata(reqPath, baseUrl, snap, isNotFound);
   const siteName = normalizeSingleSpaces(snap.settings.siteName) || 'Trend Khabar';
-  const ga4Id = normalizeGa4Id(snap.settings.ga4MeasurementId);
+  const cfg = resolveGoogleEnvConfig(env, snap.settings);
+  const gtmCheck = await checkGtmContainerForGa4(GTM_CONTAINER_ID, cfg.ga4MeasurementId);
+  const effectiveGa4Id = cfg.ga4MeasurementId || gtmCheck.detectedMeasurementIds[0] || '';
   const gscToken = normalizeGscToken(snap.settings.gscVerificationTag);
   const twitterSite = (snap.settings.twitterHandle || '').trim();
 
@@ -2219,6 +2365,7 @@ export function injectSeoIntoHtml(
 
   const headAdditions: string[] = [
     `<link rel="canonical" href="${escapeHtmlAttr(meta.canonicalUrl)}" />`,
+    `<link rel="alternate" type="application/rss+xml" title="${escapeHtmlAttr(siteName)} RSS Feed" href="${escapeHtmlAttr(`${baseUrl}/rss.xml`)}" />`,
     `<meta property="og:title" content="${escapeHtmlAttr(meta.title)}" />`,
     `<meta property="og:description" content="${escapeHtmlAttr(meta.description)}" />`,
     `<meta property="og:type" content="${meta.ogType}" />`,
@@ -2263,10 +2410,11 @@ export function injectSeoIntoHtml(
       `<meta name="google-site-verification" content="${escapeHtmlAttr(gscToken)}" data-managed-by="trend-khabar-admin" />`,
     );
   }
-  if (ga4Id) {
+  // Only inject direct gtag script if GTM container does NOT already load GA4 or target GA4 ID is not matched by GTM
+  if (cfg.ga4MeasurementId && (!gtmCheck.hasGa4Tag || !gtmCheck.matchesTarget)) {
     headAdditions.push(
-      `<script id="tk-ga4-gtag-src" async src="https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(ga4Id)}"></script>`,
-      `<script id="tk-ga4-gtag-init" data-ga4-id="${escapeHtmlAttr(ga4Id)}">window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);} gtag('js', new Date()); gtag('config', ${JSON.stringify(ga4Id)}, { send_page_view: false });</script>`,
+      `<script id="tk-ga4-gtag-src" async src="https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(cfg.ga4MeasurementId)}"></script>`,
+      `<script id="tk-ga4-gtag-init" data-ga4-id="${escapeHtmlAttr(cfg.ga4MeasurementId)}">window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);} gtag('js', new Date()); gtag('config', ${JSON.stringify(cfg.ga4MeasurementId)}, { send_page_view: false });</script>`,
     );
   }
   if (meta.schemas.length > 0) {
@@ -2278,7 +2426,10 @@ export function injectSeoIntoHtml(
   out = out.replace('</head>', `    ${headAdditions.join('\n    ')}\n  </head>`);
 
   // Render full public React tree on the server for crawlers and instant First Contentful Paint
-  const ssrPayload = buildSsrPayloadForRequest(reqPath, baseUrl, snap, Date.now());
+  const ssrPayload = buildSsrPayloadForRequest(reqPath, baseUrl, snap, Date.now(), {
+    ga4MeasurementId: effectiveGa4Id,
+    gtmHasGa4: gtmCheck.hasGa4Tag,
+  });
   try {
     const appHtml = renderPublicAppHtml(ssrPayload);
     if (appHtml) {

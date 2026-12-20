@@ -23,7 +23,6 @@ import {
 import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import type { Category, NavItem, Profile, SiteSettings, Tag } from '../../types/news.ts';
 import { normalizeGa4MeasurementId } from '../GoogleIntegrationsHead.tsx';
-import { IndexingServiceAccountBox } from './IndexingServiceAccountBox.tsx';
 
 function ErrorAlert({ message }: { message: string }) {
   if (!message) return null;
@@ -929,6 +928,62 @@ export function SettingsPanel({
                 className="w-full rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
               />
             </div>
+
+            <div className="pt-4 border-t border-[#E5E5EA] space-y-4">
+              <div>
+                <h3 className="text-base font-semibold text-[#1D1D1F]">
+                  Default Author Profile
+                </h3>
+                <p className="text-xs text-[#6E6E73] mt-0.5">
+                  Shown on article bylines and author archive pages when no custom journalist profile is set.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                    Default Author Name
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.defaultAuthorName || ''}
+                    onChange={(e) =>
+                      setSettings({ ...settings, defaultAuthorName: e.target.value })
+                    }
+                    placeholder="Tariq Mahmood"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                    Default Author Photo URL
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.defaultAuthorPhoto || ''}
+                    onChange={(e) =>
+                      setSettings({ ...settings, defaultAuthorPhoto: e.target.value })
+                    }
+                    placeholder="/author-portrait.jpg"
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                  Default Author Short Bio
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={400}
+                  value={settings.defaultAuthorBio || ''}
+                  onChange={(e) =>
+                    setSettings({ ...settings, defaultAuthorBio: e.target.value })
+                  }
+                  placeholder="Senior editor covering global politics, diplomacy, and economic policy."
+                  className="w-full rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
+                />
+              </div>
+            </div>
           </div>
         )}
 
@@ -948,7 +1003,6 @@ export function SettingsPanel({
           )}
         </div>
       </form>
-      {mode === 'seo' && <IndexingServiceAccountBox />}
     </div>
   );
 }
@@ -963,6 +1017,7 @@ export function AdminProfileView({
   const [fullName, setFullName] = useState(profile.fullName);
   const [title, setTitle] = useState(profile.title);
   const [bio, setBio] = useState(profile.bio);
+  const [photoURL, setPhotoURL] = useState(profile.photoURL || '');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
@@ -973,6 +1028,7 @@ export function AdminProfileView({
     setFullName(profile.fullName);
     setTitle(profile.title);
     setBio(profile.bio);
+    setPhotoURL(profile.photoURL || '');
   }, [profile]);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -986,7 +1042,7 @@ export function AdminProfileView({
     setSaved(false);
     setError('');
     try {
-      const updated = await updateAdminProfileRecord(user, { fullName, title, bio });
+      const updated = await updateAdminProfileRecord(user, { fullName, title, bio, photoURL });
       onProfileUpdated(updated);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
@@ -1028,6 +1084,16 @@ export function AdminProfileView({
           type="text"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
+          className={inputClass}
+        />
+      </div>
+      <div>
+        <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">Profile Photo URL</label>
+        <input
+          type="text"
+          value={photoURL}
+          onChange={(e) => setPhotoURL(e.target.value)}
+          placeholder="/author-portrait.jpg"
           className={inputClass}
         />
       </div>

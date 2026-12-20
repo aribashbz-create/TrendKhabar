@@ -7,7 +7,12 @@ import { SeoHead } from '../components/SeoHead.tsx';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { Link, useRouter } from '../lib/router.tsx';
 import { getCanonicalOrigin } from '../lib/seo.ts';
-import { formatMetaDescription, formatMetaTitle, normalizeSingleSpaces } from '../lib/sharedUtils.ts';
+import {
+  formatMetaDescription,
+  formatMetaTitle,
+  normalizeSingleSpaces,
+  resolvePublicAuthor,
+} from '../lib/sharedUtils.ts';
 import { useSsrData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData } from '../types/news.ts';
 
@@ -37,6 +42,8 @@ export function AuthorPage({
       : undefined;
 
   const [authorName, setAuthorName] = useState(ssrAuthor?.authorName ?? '');
+  const [authorBio, setAuthorBio] = useState(ssrAuthor?.authorBio ?? '');
+  const [authorPhoto, setAuthorPhoto] = useState(ssrAuthor?.authorPhoto ?? '');
   const [items, setItems] = useState<Article[]>(ssrAuthor?.items ?? []);
   const [totalPages, setTotalPages] = useState(ssrAuthor?.totalPages ?? 1);
   const [total, setTotal] = useState(ssrAuthor?.total ?? 0);
@@ -65,6 +72,8 @@ export function AuthorPage({
           return;
         }
         setAuthorName(res.authorName);
+        setAuthorBio(res.authorBio || '');
+        setAuthorPhoto(res.authorPhoto || '');
         setItems(res.items);
         setTotalPages(res.totalPages);
         setTotal(res.total);
@@ -84,7 +93,17 @@ export function AuthorPage({
   const origin = getCanonicalOrigin(ssrData?.origin);
   const canonicalPath = page > 1 ? `/author/${slug}?page=${page}` : `/author/${slug}`;
   const canonicalUrl = `${origin}${canonicalPath}`;
-  const displayAuthor = normalizeSingleSpaces(authorName) || slug.replace(/-/g, ' ');
+  const resolvedAuthor = resolvePublicAuthor({
+    authorName: authorName || items[0]?.authorName || slug.replace(/-/g, ' '),
+    authorBio: authorBio || items[0]?.authorBio,
+    authorPhoto: authorPhoto || items[0]?.authorPhoto,
+    categoryName: items[0]?.category?.name,
+    settings: bootstrap?.settings,
+  });
+  const displayAuthor = resolvedAuthor.name;
+  const displayBio = resolvedAuthor.bio;
+  const displayPhoto = resolvedAuthor.photo;
+  const resolvedPhotoUrl = displayPhoto.startsWith('http') ? displayPhoto : `${origin}${displayPhoto}`;
 
   if (notFound) {
     return (
@@ -122,6 +141,8 @@ export function AuthorPage({
         '@type': 'Person',
         name: displayAuthor,
         url: `${origin}/author/${slug}`,
+        description: displayBio,
+        image: resolvedPhotoUrl,
         worksFor: {
           '@type': 'NewsMediaOrganization',
           name: siteName,
@@ -144,12 +165,12 @@ export function AuthorPage({
       <SeoHead
         title={formatMetaTitle(`Articles by ${displayAuthor}`, siteName, 60)}
         description={formatMetaDescription(
+          displayBio,
           `Published articles and investigations attributed to ${displayAuthor} at ${siteName}.`,
-          '',
           160,
         )}
         canonicalPath={canonicalPath}
-        image={items[0]?.featuredImage}
+        image={displayPhoto}
         siteName={siteName}
         twitterSite={bootstrap?.settings?.twitterHandle}
         author={displayAuthor}
@@ -157,22 +178,33 @@ export function AuthorPage({
       />
 
       <section className="aurora-hero-backdrop text-white pt-12 pb-14 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
-        <div className="max-w-[1400px] mx-auto relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-white text-xs font-bold uppercase tracking-wider mb-3 backdrop-blur-md border border-white/15">
-              <UserCheck className="w-3.5 h-3.5 text-[#FF9138]" />
-              <span>Author Archive</span>
+        <div className="max-w-[1400px] mx-auto relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-6">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5">
+            <img
+              src={displayPhoto}
+              alt={displayAuthor}
+              width={84}
+              height={84}
+              loading="eager"
+              decoding="async"
+              className="w-20 h-20 sm:w-[84px] sm:h-[84px] rounded-full object-cover border-2 border-white/25 shadow-lg shrink-0"
+            />
+            <div>
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-white text-xs font-bold uppercase tracking-wider mb-3 backdrop-blur-md border border-white/15">
+                <UserCheck className="w-3.5 h-3.5 text-[#FF9138]" />
+                <span>Author Archive</span>
+              </div>
+              <h1 className="font-headline text-[36px] sm:text-[48px] font-black leading-[1.08] tracking-[-0.03em] text-white">
+                {displayAuthor}
+              </h1>
+              <p className="mt-2.5 text-base sm:text-lg text-white/75 leading-relaxed max-w-2xl font-normal">
+                {displayBio}{' '}
+                <Link to="/editorial-policy" className="text-[#FF9138] hover:underline font-semibold">
+                  Editorial Policy &amp; Verification Standards
+                </Link>
+                .
+              </p>
             </div>
-            <h1 className="font-headline text-[36px] sm:text-[48px] font-black leading-[1.08] tracking-[-0.03em] text-white">
-              {displayAuthor}
-            </h1>
-            <p className="mt-2.5 text-base sm:text-lg text-white/75 leading-relaxed max-w-2xl font-normal">
-              Published articles attributed to {displayAuthor} at {siteName}. Our{' '}
-              <Link to="/editorial-policy" className="text-[#FF9138] hover:underline font-semibold">
-                Editorial Policy &amp; Verification Standards
-              </Link>
-              .
-            </p>
           </div>
 
           <span className="font-tabular text-xs font-bold uppercase tracking-wider text-white/60 bg-white/10 px-4 py-2 rounded-full border border-white/15 shrink-0">

@@ -21,6 +21,8 @@ export interface CategoryDetailData {
 export interface AuthorDetailData {
   authorName: string;
   authorSlug: string;
+  authorBio: string;
+  authorPhoto: string;
   items: Article[];
   total: number;
   page: number;
@@ -65,6 +67,8 @@ export interface SsrPayload {
   origin: string;
   bootstrap: BootstrapData;
   route: SsrRouteData;
+  ga4MeasurementId?: string;
+  gtmHasGa4?: boolean;
 }
 
 const SsrDataContext = createContext<SsrPayload | null>(null);

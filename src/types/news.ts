@@ -26,6 +26,8 @@ export interface Article {
   categoryName: string;
   authorUid?: string;
   authorName: string;
+  authorBio?: string;
+  authorPhoto?: string;
   authorEmail?: string;
   status: 'draft' | 'published' | 'scheduled';
   isTrending: boolean;
@@ -72,6 +74,9 @@ export interface SiteSettings {
   ga4MeasurementId?: string;
   gscVerificationTag?: string;
   gscSiteUrl?: string;
+  defaultAuthorName?: string;
+  defaultAuthorBio?: string;
+  defaultAuthorPhoto?: string;
 }
 
 export interface NavItem {
@@ -250,3 +255,191 @@ export interface ArticleComment {
   createdAt: string | null;
   updatedAt: string | null;
 }
+
+export type ConnectionStatusKind =
+  | 'connected'
+  | 'unconfigured'
+  | 'permission_denied'
+  | 'error';
+
+export type ReportSectionStatus = 'ok' | 'unconfigured' | 'permission_denied' | 'error';
+
+export interface GoogleIntegrationHealth {
+  serviceAccountConfigured: boolean;
+  serviceAccountEmail: string | null;
+  serviceAccountError: string | null;
+  ga4PropertyId: string;
+  ga4MeasurementId: string;
+  gtmContainerId: string;
+  gtmHasGa4: boolean;
+  gtmDetectedIds: string[];
+  ga4Status: ConnectionStatusKind;
+  ga4Message: string;
+  gscSiteUrl: string;
+  gscStatus: ConnectionStatusKind;
+  gscMessage: string;
+  checkedAtMs: number;
+}
+
+export interface Ga4RealtimeSnapshot {
+  status: ReportSectionStatus;
+  message: string;
+  activeUsers: number;
+  topPages: Array<{ path: string; title: string; activeUsers: number }>;
+  topCountries: Array<{ country: string; activeUsers: number }>;
+  devices: Array<{ device: string; activeUsers: number }>;
+  fetchedAtMs: number;
+}
+
+export interface Ga4PeriodStats {
+  views: number;
+  users: number;
+  sessions: number;
+}
+
+export interface Ga4TrafficSnapshot {
+  status: ReportSectionStatus;
+  message: string;
+  periods: {
+    today: Ga4PeriodStats;
+    last7d: Ga4PeriodStats;
+    last28d: Ga4PeriodStats;
+  };
+  topArticles: Array<{
+    path: string;
+    title: string;
+    views: number;
+    users: number;
+    avgEngagementSeconds: number;
+  }>;
+  sources: Array<{
+    source: string;
+    sessions: number;
+    users: number;
+    views: number;
+  }>;
+  countries: Array<{
+    country: string;
+    countryCode: string;
+    users: number;
+    views: number;
+  }>;
+  devices: Array<{
+    device: string;
+    users: number;
+    views: number;
+  }>;
+  syncedAtMs: number;
+}
+
+export interface GscSearchAnalyticsSnapshot {
+  status: ReportSectionStatus;
+  message: string;
+  totals: {
+    clicks: number;
+    impressions: number;
+    ctr: number;
+    position: number;
+  };
+  daily: Array<{
+    date: string;
+    clicks: number;
+    impressions: number;
+    ctr: number;
+    position: number;
+  }>;
+  topQueries: Array<{
+    query: string;
+    clicks: number;
+    impressions: number;
+    ctr: number;
+    position: number;
+  }>;
+  topPages: Array<{
+    page: string;
+    path: string;
+    clicks: number;
+    impressions: number;
+    ctr: number;
+    position: number;
+  }>;
+  countries: Array<{
+    country: string;
+    clicks: number;
+    impressions: number;
+  }>;
+  devices: Array<{
+    device: string;
+    clicks: number;
+    impressions: number;
+  }>;
+  syncedAtMs: number;
+}
+
+export type ArticleIndexingStatusKind =
+  | 'indexed'
+  | 'crawled-not-indexed'
+  | 'discovered-not-indexed'
+  | 'errors'
+  | 'pending';
+
+export interface ArticleInspectionItem {
+  slug: string;
+  url: string;
+  title: string;
+  publishedAtMs: number;
+  status: ArticleIndexingStatusKind;
+  verdict: string;
+  coverageState: string;
+  lastCrawlTime: string | null;
+  robotsTxtState: string;
+  pageFetchState: string;
+  indexingState: string;
+  googleCanonical: string;
+  issueSummary: string;
+  inspectedAtMs: number;
+}
+
+export interface GscSitemapInfo {
+  path: string;
+  lastSubmitted: string | null;
+  lastDownloaded: string | null;
+  isPending: boolean;
+  isSitemapsIndex: boolean;
+  warnings: number;
+  errors: number;
+  submittedCount: number;
+  indexedCount: number;
+}
+
+export interface SitemapSubmissionLogEntry {
+  timestampMs: number;
+  trigger: string;
+  sitemaps: Array<{
+    url: string;
+    ok: boolean;
+    statusCode: number;
+    error?: string;
+  }>;
+}
+
+export interface SeoDashboardReport {
+  syncedAtMs: number;
+  health: GoogleIntegrationHealth;
+  traffic: Ga4TrafficSnapshot;
+  search: GscSearchAnalyticsSnapshot;
+  indexing: {
+    status: ReportSectionStatus;
+    message: string;
+    items: ArticleInspectionItem[];
+    syncedAtMs: number;
+  };
+  sitemaps: {
+    status: ReportSectionStatus;
+    message: string;
+    items: GscSitemapInfo[];
+    recentSubmissions: SitemapSubmissionLogEntry[];
+    syncedAtMs: number;
+  };
+}
+

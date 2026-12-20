@@ -394,6 +394,20 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: SeoReport
+    function isValidSeoReport(data, reportId) {
+      return isValidSlug(reportId, 80)
+        && data.keys().hasAll(['reportType', 'status', 'syncedAtMs', 'dateRange', 'message', 'data', 'updatedAt'])
+        && data.keys().hasOnly(['reportType', 'status', 'syncedAtMs', 'dateRange', 'message', 'data', 'updatedAt'])
+        && data.reportType is string && data.reportType in ['summary', 'traffic', 'search', 'indexing', 'sitemaps', 'submission-log']
+        && data.status is string && data.status in ['ok', 'partial', 'unconfigured', 'error']
+        && data.syncedAtMs is int && data.syncedAtMs >= 0
+        && data.dateRange is string && data.dateRange.size() <= 40
+        && data.message is string && data.message.size() <= 600
+        && data.data is map
+        && data.updatedAt is timestamp;
+    }
+
     // Blog Posts Collection
     match /posts/{postId} {
       allow get: if isValidSlug(postId, 128) && (resource == null || existing().status == 'published' || isAdmin());
@@ -744,6 +758,22 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['dwellSeconds', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(visitId);
+    }
+
+    // Cached Search Console, URL Inspection, Sitemap, & GA4 Reports (Admin Only)
+    match /seo_reports/{reportId} {
+      allow get: if isAdmin() && isValidSlug(reportId, 80);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidSeoReport(incoming(), reportId)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidSeoReport(incoming(), reportId)
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidSlug(reportId, 80);
     }
   }
 }

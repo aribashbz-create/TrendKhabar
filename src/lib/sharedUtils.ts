@@ -1,6 +1,12 @@
-import type { SiteSettings } from '../types/news.ts';
+import type { SiteSettings, Tag } from '../types/news.ts';
 
 export const PUBLIC_EDITORIAL_EMAIL = 'Admin@trendkhabar.com';
+
+export const DEFAULT_PUBLIC_AUTHOR = {
+  name: 'Tariq Mahmood',
+  bio: 'Senior Newsroom Editor at Trend Khabar covering U.S. policy, global affairs, and international economic developments with primary-source verification.',
+  photo: '/author-portrait.jpg',
+} as const;
 
 export function normalizeSingleSpaces(value?: string | null): string {
   if (!value) return '';
@@ -22,7 +28,10 @@ export function truncateAtWordBoundary(text: string, maxLen: number): string {
 }
 
 /**
- * Formats a page <title> with single-space normalization and strict max 60 char limit.
+ * Formats a page <title> with single-space normalization.
+ * Never truncates with "…" and never cuts a headline mid-phrase:
+ * uses full headline + brand suffix when <= 60 chars, otherwise shortens the
+ * brand suffix (" — TK") or drops the brand suffix completely.
  */
 export function formatMetaTitle(
   rawTitle: string,
@@ -31,25 +40,30 @@ export function formatMetaTitle(
 ): string {
   const cleanSite = normalizeSingleSpaces(siteName) || 'Trend Khabar';
   const cleanTitle = normalizeSingleSpaces(rawTitle);
-  if (!cleanTitle) return truncateAtWordBoundary(cleanSite, maxLen);
+  if (!cleanTitle) return cleanSite;
 
-  // If rawTitle already mentions the site brand, normalize and enforce maxLen without duplicating it
   if (cleanTitle.toLowerCase().includes(cleanSite.toLowerCase())) {
-    if (cleanTitle.length <= maxLen) return cleanTitle;
-    return `${truncateAtWordBoundary(cleanTitle, maxLen - 1)}…`;
+    return cleanTitle;
   }
 
-  const suffix = ` — ${cleanSite}`;
-  if (cleanTitle.length + suffix.length <= maxLen) {
-    return `${cleanTitle}${suffix}`;
+  const fullSuffix = ` — ${cleanSite}`;
+  if (cleanTitle.length + fullSuffix.length <= maxLen) {
+    return `${cleanTitle}${fullSuffix}`;
   }
 
-  const budget = maxLen - suffix.length;
-  if (budget >= 22) {
-    return `${truncateAtWordBoundary(cleanTitle, budget - 1)}…${suffix}`;
+  const shortBrand = cleanSite
+    .split(/\s+/)
+    .map((word) => word[0] || '')
+    .join('')
+    .toUpperCase();
+  if (shortBrand && shortBrand !== cleanSite.toUpperCase()) {
+    const shortSuffix = ` — ${shortBrand}`;
+    if (cleanTitle.length + shortSuffix.length <= maxLen) {
+      return `${cleanTitle}${shortSuffix}`;
+    }
   }
-  if (cleanTitle.length <= maxLen) return cleanTitle;
-  return `${truncateAtWordBoundary(cleanTitle, maxLen - 1)}…`;
+
+  return cleanTitle;
 }
 
 /**
@@ -75,16 +89,190 @@ export function sanitizePublicEmail(email?: string | null): string {
   return trimmed || PUBLIC_EDITORIAL_EMAIL;
 }
 
-export function authorToSlug(name: string): string {
+export function slugifyTag(name: string, maxLen = 80): string {
+  return name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, maxLen)
+    .replace(/-+$/g, '');
+}
+
+/**
+ * Splits any comma-separated tag names into separate Tag entries with clean slugs.
+ */
+export function normalizeTagList(
+  rawTagNames?: string[] | null,
+  rawTagSlugs?: string[] | null,
+): Tag[] {
+  const names = Array.isArray(rawTagNames) ? rawTagNames : [];
+  const slugs = Array.isArray(rawTagSlugs) ? rawTagSlugs : [];
+  const count = Math.max(names.length, slugs.length);
+  const seen = new Set<string>();
+  const result: Tag[] = [];
+
+  for (let i = 0; i < count; i += 1) {
+    const rawName = normalizeSingleSpaces(names[i]);
+    const rawSlug = normalizeSingleSpaces(slugs[i]);
+    const source = rawName || rawSlug.replace(/-/g, ' ');
+    if (!source) continue;
+
+    const parts = source
+      .split(',')
+      .map((part) => normalizeSingleSpaces(part))
+      .filter(Boolean);
+
+    if (parts.length === 1 && !rawName.includes(',') && rawSlug) {
+      const cleanSlug = slugifyTag(rawSlug) || slugifyTag(parts[0]);
+      if (cleanSlug && !seen.has(cleanSlug)) {
+        seen.add(cleanSlug);
+        result.push({ id: cleanSlug, slug: cleanSlug, name: parts[0] });
+      }
+      continue;
+    }
+
+    for (const part of parts) {
+      const cleanSlug = slugifyTag(part);
+      if (!cleanSlug || seen.has(cleanSlug)) continue;
+      seen.add(cleanSlug);
+      result.push({ id: cleanSlug, slug: cleanSlug, name: part });
+    }
+  }
+
+  return result;
+}
+
+export function isGenericAdminAuthor(name?: string | null): boolean {
+  const clean = normalizeSingleSpaces(name).toLowerCase();
   return (
-    name
+    !clean ||
+    clean === 'admin' ||
+    clean === 'administrator' ||
+    clean === 'trend khabar admin' ||
+    clean === 'editorial desk' ||
+    clean === 'staff'
+  );
+}
+
+export function authorToSlug(name: string): string {
+  const clean = isGenericAdminAuthor(name) ? DEFAULT_PUBLIC_AUTHOR.name : name;
+  return (
+    clean
       .toLowerCase()
       .trim()
       .replace(/[^a-z0-9\s-]/g, '')
       .replace(/\s+/g, '-')
       .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '') || 'editorial-desk'
+      .replace(/^-|-$/g, '') || 'tariq-mahmood'
   );
+}
+
+export function resolvePublicAuthor(input: {
+  authorName?: string | null;
+  authorBio?: string | null;
+  authorPhoto?: string | null;
+  categoryName?: string | null;
+  settings?: Partial<SiteSettings> | null;
+}): {
+  name: string;
+  slug: string;
+  bio: string;
+  photo: string;
+} {
+  const settingsAuthorName = normalizeSingleSpaces(input.settings?.defaultAuthorName);
+  const configuredDefaultName =
+    settingsAuthorName && !isGenericAdminAuthor(settingsAuthorName)
+      ? settingsAuthorName
+      : DEFAULT_PUBLIC_AUTHOR.name;
+  const configuredDefaultBio =
+    normalizeSingleSpaces(input.settings?.defaultAuthorBio) || DEFAULT_PUBLIC_AUTHOR.bio;
+  const configuredDefaultPhoto =
+    normalizeAssetUrl(input.settings?.defaultAuthorPhoto) || DEFAULT_PUBLIC_AUTHOR.photo;
+
+  const rawName = normalizeSingleSpaces(input.authorName);
+  const useDefault = isGenericAdminAuthor(rawName);
+  const name = useDefault ? configuredDefaultName : rawName;
+  const matchesDefaultAuthor = useDefault || name.toLowerCase() === configuredDefaultName.toLowerCase();
+
+  const rawBio = normalizeSingleSpaces(input.authorBio);
+  const bio =
+    rawBio ||
+    (matchesDefaultAuthor
+      ? configuredDefaultBio
+      : `Journalist at Trend Khabar covering ${normalizeSingleSpaces(input.categoryName).toLowerCase() || 'global'} news, policy developments, and primary-source reporting.`);
+
+  const rawPhoto = normalizeAssetUrl(input.authorPhoto);
+  const photo =
+    rawPhoto || (matchesDefaultAuthor ? configuredDefaultPhoto : DEFAULT_PUBLIC_AUTHOR.photo);
+
+  return {
+    name,
+    slug: authorToSlug(name),
+    bio,
+    photo,
+  };
+}
+
+/**
+ * Cleans an image caption by replacing underscores with spaces, stripping file
+ * extensions/camera filename patterns, and discarding pure filenames/IDs.
+ */
+export function cleanImageCaption(rawAlt?: string | null): string {
+  let text = normalizeSingleSpaces(rawAlt);
+  if (!text) return '';
+
+  // Strip trailing file extension
+  text = text.replace(/\.(?:jpe?g|png|webp|gif|avif|svg|bmp)$/i, '').trim();
+
+  // If it still looks like a raw slug/filename with no spaces (e.g. "epstein-files_veto"), expand separators
+  const hasSpaces = /\s/.test(text);
+  text = text.replace(/_+/g, ' ');
+  if (!hasSpaces && text.includes('-')) {
+    text = text.replace(/-+/g, ' ');
+  }
+  text = normalizeSingleSpaces(text);
+
+  if (!text) return '';
+
+  const lower = text.toLowerCase();
+  const isGenericOrFileId =
+    /^(?:img|dsc|pxl|image|photo|pic|screenshot|screen shot|whatsapp image|capture|file|banner|cover|cover preview|thumbnail|untitled|default|media)(?:\s+\d+|\s+at\s+\d+)*$/i.test(
+      lower,
+    ) ||
+    /^\d[\d\s.-]*$/.test(lower) ||
+    /^(?:[a-f0-9]{12,}|[a-z0-9]{1,4}\d{4,})$/i.test(lower);
+
+  if (isGenericOrFileId) return '';
+  return text;
+}
+
+/**
+ * Builds descriptive, human-readable image alt text without underscores or filenames.
+ */
+export function cleanImageAltText(
+  rawAlt?: string | null,
+  fallbackHeadline?: string | null,
+): string {
+  const caption = cleanImageCaption(rawAlt);
+  const headline = normalizeSingleSpaces(fallbackHeadline);
+
+  if (!caption) {
+    return headline ? `Editorial illustration for ${headline}` : '';
+  }
+
+  if (
+    caption.length < 32 &&
+    headline &&
+    !caption.toLowerCase().includes(headline.toLowerCase()) &&
+    !headline.toLowerCase().includes(caption.toLowerCase())
+  ) {
+    return `${caption} — ${headline}`;
+  }
+
+  return caption;
 }
 
 export function formatEditorialDate(dateStr?: string | null): string {
@@ -192,6 +380,180 @@ function escapeAttrVal(val: string): string {
     .replace(/>/g, '&gt;');
 }
 
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'about',
+  'news', 'post', 'article', 'story', 'category', 'politics', 'world', 'sports',
+  'html', 'php', 'com', 'org', 'net', 'www', 'http', 'https', 'edition', 'index',
+  'page', 'watch', 'read', 'more', 'here', 'source', 'interview', 'collected',
+  'reported', 'crimes', 'franchise', 'franchises', 'premier', 'league',
+]);
+
+function normalizeAlphaTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+}
+
+function isSameTextOrNearDuplicate(headingText: string, articleTitle: string): boolean {
+  const normHeading = headingText
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const normTitle = articleTitle
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normHeading || !normTitle) return false;
+  if (normHeading === normTitle) return true;
+
+  const shorter = Math.min(normHeading.length, normTitle.length);
+  const longer = Math.max(normHeading.length, normTitle.length);
+  if (
+    shorter / longer >= 0.78 &&
+    (normHeading.includes(normTitle) || normTitle.includes(normHeading))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+const TRUSTED_PRIMARY_SOURCE_HOST_RE =
+  /(?:^|\.)(?:gov|edu|mil|gov\.pk|gov\.uk|youtube\.com|youtu\.be|vimeo\.com|x\.com|twitter\.com|wikipedia\.org|un\.org|who\.int)$/i;
+
+function isAutoInsertedOrIrrelevantLink(
+  href: string,
+  anchorInnerHtml: string,
+  surroundingPlainText: string,
+  articleTitle: string,
+): boolean {
+  const cleanHref = href.trim();
+  if (!cleanHref) return true;
+  if (/^mailto:/i.test(cleanHref)) return false;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(cleanHref, 'https://www.trendkhabar.com');
+  } catch {
+    return true;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname.toLowerCase();
+  const isInternal = host === 'trendkhabar.com' || host === 'www.trendkhabar.com';
+
+  // Always strip auto-linked category/tag/search keyword links inside article prose
+  if (isInternal) {
+    if (
+      pathname.startsWith('/category/') ||
+      pathname.startsWith('/tag/') ||
+      pathname === '/search' ||
+      pathname.startsWith('/search/')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  if (TRUSTED_PRIMARY_SOURCE_HOST_RE.test(host)) {
+    return false;
+  }
+
+  const anchorText = stripHtmlToPlainText(anchorInnerHtml);
+  const anchorTokens = normalizeAlphaTokens(anchorText);
+  const titleTokens = new Set(normalizeAlphaTokens(articleTitle));
+
+  const hostParts = host.replace(/^www\./, '').split('.');
+  const domainBrand = hostParts.length >= 2 ? hostParts[hostParts.length - 2] : hostParts[0] || '';
+  const pathWords = pathname
+    .replace(/\.[a-z0-9]{1,5}$/i, '')
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w) && !/^\d+$/.test(w));
+  const urlTokens = [
+    ...host.split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !STOP_WORDS.has(w)),
+    ...pathWords,
+  ];
+
+  // Keep if domain/outlet is explicitly mentioned in anchor or surrounding text (e.g., "according to Dawn")
+  const contextLower = `${anchorText} ${surroundingPlainText}`.toLowerCase();
+  if (domainBrand && domainBrand.length >= 3 && contextLower.includes(domainBrand)) {
+    return false;
+  }
+
+  // Keep if anchor words meaningfully overlap with domain or path keywords (e.g., "PSL franchises" -> psl-t20.com)
+  const anchorMatchesUrl = anchorTokens.some((tok) =>
+    urlTokens.some((uTok) => uTok.includes(tok) || tok.includes(uTok)),
+  );
+  if (anchorMatchesUrl) {
+    return false;
+  }
+
+  // External link with bare numeric ID path (e.g. /news/1971582) or off-topic slug whose keywords don't meaningfully match the article title
+  const isBareNumericNewsUrl = /^\/(?:news|article|story|post)\/\d+\/?$/i.test(pathname);
+  const hasDatedNewsPath = /\/\d{4}\/\d{2}\//.test(pathname);
+  const matchingTitleWords = pathWords.filter((w) => titleTokens.has(w)).length;
+  const requiredTitleMatches = pathWords.length >= 2 ? 2 : 1;
+  const pathMatchesTitle = pathWords.length > 0 && matchingTitleWords >= requiredTitleMatches;
+
+  if (
+    isBareNumericNewsUrl ||
+    (hasDatedNewsPath && !pathMatchesTitle) ||
+    (pathWords.length >= 2 && !pathMatchesTitle)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Normalizes and cleans article body HTML for both SSR and client rendering:
+ * 1. Strips dangerous script/embed tags.
+ * 2. Removes leading <h2> if it duplicates the article's <h1> title.
+ * 3. Unwraps auto-inserted category keyword links & unrelated off-topic external links.
+ * 4. Normalizes image alt text (no underscores or raw filenames) and ensures width/height/lazy attrs.
+ */
+export function cleanArticleBodyHtml(
+  rawHtml: string,
+  articleTitle = '',
+  fallbackAlt = '',
+): string {
+  if (!rawHtml) return '';
+  let html = rawHtml.replace(DROP_CONTENT_TAG_RE, '');
+
+  // Remove first H2 if it duplicates the H1 headline
+  if (articleTitle) {
+    const firstH2Match = html.match(/<h2\b[^>]*>([\s\S]*?)<\/h2>/i);
+    if (firstH2Match && typeof firstH2Match.index === 'number') {
+      const headingPlain = stripHtmlToPlainText(firstH2Match[1]);
+      if (isSameTextOrNearDuplicate(headingPlain, articleTitle)) {
+        html =
+          html.slice(0, firstH2Match.index) +
+          html.slice(firstH2Match.index + firstH2Match[0].length);
+      }
+    }
+  }
+
+  // Unwrap auto-inserted / irrelevant <a> links while preserving deliberate editor citations
+  html = html.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (full, attrs, inner, offset) => {
+    const href = extractAttr(attrs, 'href');
+    const beforeCtx = stripHtmlToPlainText(html.slice(Math.max(0, offset - 140), offset));
+    const afterCtx = stripHtmlToPlainText(
+      html.slice(offset + full.length, offset + full.length + 140),
+    );
+    if (isAutoInsertedOrIrrelevantLink(href, inner, `${beforeCtx} ${afterCtx}`, articleTitle)) {
+      return inner;
+    }
+    return full;
+  });
+
+  return sanitizeIsomorphicHtml(html, cleanImageAltText(fallbackAlt, articleTitle));
+}
+
 /**
  * Deterministic, zero-DOM isomorphic HTML sanitizer so server-rendered HTML and
  * client-hydrated HTML match 100% identically with zero hydration mismatches.
@@ -201,7 +563,7 @@ export function sanitizeIsomorphicHtml(rawHtml: string, fallbackAlt = ''): strin
   if (!rawHtml) return '';
   const withoutDangerousBlocks = rawHtml.replace(DROP_CONTENT_TAG_RE, '');
 
-  return withoutDangerousBlocks.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g, (full, slash, rawTag, rawAttrs) => {
+  return withoutDangerousBlocks.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g, (_full, slash, rawTag, rawAttrs) => {
     const tag = String(rawTag).toLowerCase();
     if (!ALLOWED_HTML_TAGS.has(tag)) {
       return '';
@@ -235,7 +597,8 @@ export function sanitizeIsomorphicHtml(rawHtml: string, fallbackAlt = ''): strin
       if (!src || !/^(https?:\/\/|\/)/i.test(src)) {
         return '';
       }
-      const alt = extractAttr(rawAttrs, 'alt') || fallbackAlt;
+      const rawAltAttr = extractAttr(rawAttrs, 'alt');
+      const alt = cleanImageAltText(rawAltAttr, fallbackAlt) || fallbackAlt;
       const title = extractAttr(rawAttrs, 'title');
       const width = extractAttr(rawAttrs, 'width');
       const height = extractAttr(rawAttrs, 'height');
@@ -279,6 +642,9 @@ export const DEFAULT_SITE_SETTINGS_PUBLIC: SiteSettings = {
   ga4MeasurementId: '',
   gscVerificationTag: '',
   gscSiteUrl: 'https://www.trendkhabar.com/',
+  defaultAuthorName: DEFAULT_PUBLIC_AUTHOR.name,
+  defaultAuthorBio: DEFAULT_PUBLIC_AUTHOR.bio,
+  defaultAuthorPhoto: DEFAULT_PUBLIC_AUTHOR.photo,
 };
 
 export const DEFAULT_CATEGORIES_SEED: {

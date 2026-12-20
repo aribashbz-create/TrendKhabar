@@ -44,7 +44,16 @@ import {
   toTimestampMs,
   waitForFirebaseAuthReady,
 } from './firebase.ts';
-import { normalizeSingleSpaces } from './sharedUtils.ts';
+import {
+  authorToSlug,
+  cleanArticleBodyHtml,
+  cleanImageCaption,
+  DEFAULT_PUBLIC_AUTHOR,
+  isGenericAdminAuthor,
+  normalizeSingleSpaces,
+  normalizeTagList,
+  resolvePublicAuthor,
+} from './sharedUtils.ts';
 import type {
   ActiveSessionRecord,
   AdminOverviewData,
@@ -96,17 +105,7 @@ export function slugify(input: string, maxLen = 128): string {
   return cleaned || `dispatch-${Date.now()}`;
 }
 
-export function authorToSlug(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9\s-]/g, '')
-      .replace(/\s+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '') || 'editorial-desk'
-  );
-}
+export { authorToSlug };
 
 export function countReadableWords(value: string): number {
   const text = value
@@ -163,7 +162,10 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   }),
   ga4MeasurementId: '',
   gscVerificationTag: '',
-  gscSiteUrl: 'https://trendkhabar.com/',
+  gscSiteUrl: 'https://www.trendkhabar.com/',
+  defaultAuthorName: DEFAULT_PUBLIC_AUTHOR.name,
+  defaultAuthorBio: DEFAULT_PUBLIC_AUTHOR.bio,
+  defaultAuthorPhoto: DEFAULT_PUBLIC_AUTHOR.photo,
 };
 
 export const DEFAULT_CATEGORIES_SEED: {
@@ -290,6 +292,8 @@ interface RawPostDoc {
   authorUid: string;
   authorName: string;
   authorEmail: string;
+  authorBio?: string;
+  authorPhoto?: string;
   status: 'draft' | 'published' | 'scheduled';
   isTrending: boolean;
   trendingStartedAtMs: number;
@@ -355,6 +359,7 @@ function hydrateArticle(
   id: string,
   raw: RawPostDoc,
   catLookup: Map<string, Category>,
+  settings?: Partial<SiteSettings> | null,
 ): Article {
   const now = Date.now();
   const expiresMs = raw.trendingExpiresAtMs || 0;
@@ -376,11 +381,7 @@ function hydrateArticle(
       }
     : null;
 
-  const tags: Tag[] = (raw.tagSlugs || []).map((tSlug, idx) => ({
-    id: tSlug,
-    slug: tSlug,
-    name: raw.tagNames?.[idx] || tSlug,
-  }));
+  const tags: Tag[] = normalizeTagList(raw.tagNames, raw.tagSlugs);
 
   const createdAtMs = toTimestampMs(raw.createdAt);
   const updatedAtMs = toTimestampMs(raw.updatedAt);
@@ -390,6 +391,14 @@ function hydrateArticle(
     Number.isFinite(raw.viewsCount) &&
     raw.viewsCount >= 0;
 
+  const resolvedAuthor = resolvePublicAuthor({
+    authorName: raw.authorName,
+    authorBio: raw.authorBio,
+    authorPhoto: raw.authorPhoto,
+    categoryName: raw.categoryName || categoryObj?.name,
+    settings,
+  });
+
   return {
     id,
     title: normalizeSingleSpaces(raw.title),
@@ -397,13 +406,15 @@ function hydrateArticle(
     excerpt: raw.excerpt,
     content: raw.content,
     featuredImage: normalizeAssetUrl(raw.featuredImage),
-    featuredImageAlt: raw.featuredImageAlt,
+    featuredImageAlt: cleanImageCaption(raw.featuredImageAlt),
     categoryId: raw.categorySlug || null,
     categorySlug: raw.categorySlug || '',
     categoryName: normalizeSingleSpaces(raw.categoryName || ''),
     authorUid: raw.authorUid,
-    authorName: normalizeSingleSpaces(raw.authorName) || 'Editorial Desk',
+    authorName: resolvedAuthor.name,
     authorEmail: raw.authorEmail,
+    authorBio: resolvedAuthor.bio,
+    authorPhoto: resolvedAuthor.photo,
     status: raw.status,
     isTrending: raw.isTrending,
     isTrendingActive,
@@ -469,12 +480,53 @@ async function fetchCategoriesMap(): Promise<{
   }
 }
 
-async function fetchPublishedPosts(catMap?: Map<string, Category>): Promise<Article[]> {
-  const resolvedMap = catMap || (await fetchCategoriesMap()).map;
+async function fetchSiteSettingsSafe(fromServer = false): Promise<SiteSettings> {
+  try {
+    const settingsRef = doc(db, 'settings', 'site');
+    const snap = fromServer ? await getDocFromServer(settingsRef) : await getDoc(settingsRef);
+    if (snap.exists()) {
+      const raw = snap.data() as Partial<Omit<SiteSettings, 'id'>>;
+      return {
+        ...DEFAULT_SITE_SETTINGS,
+        ...raw,
+        id: snap.id,
+        siteName: normalizeSingleSpaces(raw.siteName) || DEFAULT_SITE_SETTINGS.siteName,
+        logoText: normalizeSingleSpaces(raw.logoText) || DEFAULT_SITE_SETTINGS.logoText,
+        tagline: normalizeSingleSpaces(raw.tagline) || DEFAULT_SITE_SETTINGS.tagline,
+        defaultSeoTitle: normalizeSingleSpaces(raw.defaultSeoTitle) || DEFAULT_SITE_SETTINGS.defaultSeoTitle,
+        defaultSeoDescription:
+          normalizeSingleSpaces(raw.defaultSeoDescription) ||
+          DEFAULT_SITE_SETTINGS.defaultSeoDescription,
+        contactEmail: sanitizePublicEmail(raw.contactEmail),
+        ga4MeasurementId: raw.ga4MeasurementId || '',
+        gscVerificationTag: raw.gscVerificationTag || '',
+        gscSiteUrl: raw.gscSiteUrl || DEFAULT_SITE_SETTINGS.gscSiteUrl,
+        defaultAuthorName:
+          normalizeSingleSpaces(raw.defaultAuthorName) || DEFAULT_SITE_SETTINGS.defaultAuthorName,
+        defaultAuthorBio:
+          normalizeSingleSpaces(raw.defaultAuthorBio) || DEFAULT_SITE_SETTINGS.defaultAuthorBio,
+        defaultAuthorPhoto:
+          normalizeAssetUrl(raw.defaultAuthorPhoto) || DEFAULT_SITE_SETTINGS.defaultAuthorPhoto,
+      };
+    }
+  } catch {
+    // Fallback to public defaults
+  }
+  return DEFAULT_SITE_SETTINGS;
+}
+
+async function fetchPublishedPosts(
+  catMap?: Map<string, Category>,
+  settings?: Partial<SiteSettings> | null,
+): Promise<Article[]> {
+  const [resolvedMap, resolvedSettings] = await Promise.all([
+    catMap ? Promise.resolve(catMap) : fetchCategoriesMap().then((r) => r.map),
+    settings ? Promise.resolve(settings) : fetchSiteSettingsSafe(false),
+  ]);
   try {
     const docs = await fetchAllDocs('posts', [where('status', '==', 'published')]);
     return docs
-      .map((d) => hydrateArticle(d.id, d.data() as RawPostDoc, resolvedMap))
+      .map((d) => hydrateArticle(d.id, d.data() as RawPostDoc, resolvedMap, resolvedSettings))
       .sort(sortByPublishedDesc);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'posts');
@@ -484,34 +536,14 @@ async function fetchPublishedPosts(catMap?: Map<string, Category>): Promise<Arti
 export async function getPublicBootstrap(options?: {
   fromServer?: boolean;
 }): Promise<BootstrapData> {
-  const settingsRef = doc(db, 'settings', 'site');
-
   const [settingsResult, categoriesResult, navResult] = await Promise.allSettled([
-    options?.fromServer ? getDocFromServer(settingsRef) : getDoc(settingsRef),
+    fetchSiteSettingsSafe(Boolean(options?.fromServer)),
     fetchCategoriesMap(),
     fetchAllDocs('navigation'),
   ]);
 
-  let settings: SiteSettings | null = null;
-  if (settingsResult.status === 'fulfilled' && settingsResult.value.exists()) {
-    const raw = settingsResult.value.data() as Partial<Omit<SiteSettings, 'id'>>;
-    settings = {
-      ...DEFAULT_SITE_SETTINGS,
-      ...raw,
-      id: settingsResult.value.id,
-      siteName: normalizeSingleSpaces(raw.siteName) || DEFAULT_SITE_SETTINGS.siteName,
-      logoText: normalizeSingleSpaces(raw.logoText) || DEFAULT_SITE_SETTINGS.logoText,
-      tagline: normalizeSingleSpaces(raw.tagline) || DEFAULT_SITE_SETTINGS.tagline,
-      defaultSeoTitle: normalizeSingleSpaces(raw.defaultSeoTitle) || DEFAULT_SITE_SETTINGS.defaultSeoTitle,
-      defaultSeoDescription:
-        normalizeSingleSpaces(raw.defaultSeoDescription) ||
-        DEFAULT_SITE_SETTINGS.defaultSeoDescription,
-      contactEmail: sanitizePublicEmail(raw.contactEmail),
-      ga4MeasurementId: raw.ga4MeasurementId || '',
-      gscVerificationTag: raw.gscVerificationTag || '',
-      gscSiteUrl: raw.gscSiteUrl || DEFAULT_SITE_SETTINGS.gscSiteUrl,
-    };
-  }
+  const settings =
+    settingsResult.status === 'fulfilled' ? settingsResult.value : DEFAULT_SITE_SETTINGS;
 
   const categoriesList =
     categoriesResult.status === 'fulfilled' ? categoriesResult.value.list : [];
@@ -529,19 +561,20 @@ export async function getPublicBootstrap(options?: {
         const data = d.data() as Omit<NavItem, 'id'>;
         return { id: d.id, ...data };
       })
+      .filter((n) => !/^\/admin(?:\/|$)/i.test((n.href || '').trim()))
       .sort((a, b) => a.location.localeCompare(b.location) || a.displayOrder - b.displayOrder);
   }
 
   let breaking: Article[] = [];
   try {
-    const published = await fetchPublishedPosts(catMap);
+    const published = await fetchPublishedPosts(catMap, settings);
     breaking = published.filter((a) => a.isBreaking).slice(0, 5);
   } catch {
     breaking = [];
   }
 
   return {
-    settings: settings || DEFAULT_SITE_SETTINGS,
+    settings,
     categories:
       categoriesList.length > 0
         ? categoriesList
@@ -679,11 +712,22 @@ export async function getAuthorArticles(opts: {
   const cleanSlug = opts.slug.trim().toLowerCase();
   if (!cleanSlug) return null;
 
-  const published = await fetchPublishedPosts();
-  const matching = published.filter((a) => authorToSlug(a.authorName) === cleanSlug);
+  const settings = await fetchSiteSettingsSafe(false);
+  const published = await fetchPublishedPosts(undefined, settings);
+  const targetAuthorSlug =
+    cleanSlug === 'admin'
+      ? authorToSlug(settings.defaultAuthorName || DEFAULT_PUBLIC_AUTHOR.name)
+      : cleanSlug;
+  const matching = published.filter((a) => authorToSlug(a.authorName) === targetAuthorSlug);
   if (matching.length === 0) return null;
 
-  const authorName = matching[0].authorName || cleanSlug.replace(/-/g, ' ');
+  const resolvedAuthor = resolvePublicAuthor({
+    authorName: matching[0].authorName,
+    authorBio: matching[0].authorBio,
+    authorPhoto: matching[0].authorPhoto,
+    categoryName: matching[0].category?.name,
+    settings,
+  });
   const pageSize = opts.limit || 9;
   const page = Math.max(1, opts.page || 1);
   const total = matching.length;
@@ -691,8 +735,10 @@ export async function getAuthorArticles(opts: {
   const items = matching.slice((page - 1) * pageSize, page * pageSize);
 
   return {
-    authorName,
-    authorSlug: cleanSlug,
+    authorName: resolvedAuthor.name,
+    authorSlug: resolvedAuthor.slug,
+    authorBio: resolvedAuthor.bio,
+    authorPhoto: resolvedAuthor.photo,
     items,
     total,
     page,
@@ -712,13 +758,16 @@ export async function getArticleBySlug(slug: string): Promise<{
     return null;
   }
 
-  const { map: catMap } = await fetchCategoriesMap();
+  const [{ map: catMap }, settings] = await Promise.all([
+    fetchCategoriesMap(),
+    fetchSiteSettingsSafe(false),
+  ]);
   let targetDoc: Article | null = null;
 
   try {
     const snap = await getDoc(doc(db, 'posts', cleanSlug));
     if (snap.exists()) {
-      const hydrated = hydrateArticle(snap.id, snap.data() as RawPostDoc, catMap);
+      const hydrated = hydrateArticle(snap.id, snap.data() as RawPostDoc, catMap, settings);
       if (hydrated.status === 'published') {
         targetDoc = hydrated;
       }
@@ -727,20 +776,29 @@ export async function getArticleBySlug(slug: string): Promise<{
     handleFirestoreError(error, OperationType.GET, `posts/${cleanSlug}`);
   }
 
-  const published = await fetchPublishedPosts(catMap);
+  const published = await fetchPublishedPosts(catMap, settings);
   if (!targetDoc) {
     targetDoc = published.find((a) => a.slug === cleanSlug) || null;
   }
   if (!targetDoc) return null;
 
-  const sameCategoryRelated = published.filter(
-    (a) => a.id !== targetDoc!.id && a.categorySlug === targetDoc!.categorySlug,
-  );
-  const sameCategoryIds = new Set(sameCategoryRelated.map((a) => a.id));
-  const fallbackRelated = published.filter(
-    (a) => a.id !== targetDoc!.id && !sameCategoryIds.has(a.id),
-  );
-  const related = [...sameCategoryRelated, ...fallbackRelated].slice(0, 4);
+  // Strictly match same-category OR shared-tag articles; return [] when none match
+  const targetTagSlugs = new Set(targetDoc.tags.map((t) => t.slug));
+  const related = published
+    .filter((a) => {
+      if (a.id === targetDoc!.id) return false;
+      const sameCategory = Boolean(targetDoc!.categorySlug && a.categorySlug === targetDoc!.categorySlug);
+      const sharedTag = a.tags.some((t) => targetTagSlugs.has(t.slug));
+      return sameCategory || sharedTag;
+    })
+    .map((a) => {
+      const sameCategoryScore = targetDoc!.categorySlug && a.categorySlug === targetDoc!.categorySlug ? 10 : 0;
+      const sharedTagScore = a.tags.filter((t) => targetTagSlugs.has(t.slug)).length;
+      return { article: a, score: sameCategoryScore + sharedTagScore };
+    })
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.article)
+    .slice(0, 4);
 
   const trending = published
     .filter((a) => a.isTrendingActive && a.id !== targetDoc!.id)
@@ -978,18 +1036,19 @@ export async function getOrCreateAdminProfile(user: {
     throw new Error('Authorized publisher session required.');
   }
   if (!isFirebaseAdminActive()) {
+    const fallbackName =
+      user.displayName && !isGenericAdminAuthor(user.displayName)
+        ? user.displayName
+        : DEFAULT_PUBLIC_AUTHOR.name;
     return {
       id: user.uid,
       uid: user.uid,
       email: PUBLIC_EDITORIAL_EMAIL,
-      fullName: (user.displayName || 'Managing Editor').slice(
-        0,
-        BLUEPRINT_LIMITS.displayNameMaxLength,
-      ),
-      photoURL: user.photoURL || null,
+      fullName: fallbackName.slice(0, BLUEPRINT_LIMITS.displayNameMaxLength),
+      photoURL: user.photoURL || DEFAULT_PUBLIC_AUTHOR.photo,
       role: 'admin',
-      title: 'Chief Editor & Publisher',
-      bio: 'Editorial publisher at Trend Khabar.',
+      title: 'Senior Editor & Publisher',
+      bio: DEFAULT_PUBLIC_AUTHOR.bio,
     };
   }
 
@@ -1004,28 +1063,35 @@ export async function getOrCreateAdminProfile(user: {
         fullName: string;
         title: string;
         bio: string;
+        photoURL?: string;
       };
+      const resolvedName =
+        data.fullName && !isGenericAdminAuthor(data.fullName)
+          ? data.fullName
+          : DEFAULT_PUBLIC_AUTHOR.name;
       return {
         id: snap.id,
         uid: data.uid,
         email: data.email,
-        fullName: data.fullName,
-        photoURL: user.photoURL || null,
+        fullName: resolvedName,
+        photoURL: data.photoURL || user.photoURL || DEFAULT_PUBLIC_AUTHOR.photo,
         role: 'admin',
         title: data.title,
-        bio: data.bio,
+        bio: data.bio || DEFAULT_PUBLIC_AUTHOR.bio,
       };
     }
 
+    const initialName =
+      user.displayName && !isGenericAdminAuthor(user.displayName)
+        ? user.displayName
+        : DEFAULT_PUBLIC_AUTHOR.name;
     const initial = {
       uid: user.uid,
       email: PUBLIC_EDITORIAL_EMAIL,
-      fullName: (user.displayName || 'Managing Editor').slice(
-        0,
-        BLUEPRINT_LIMITS.displayNameMaxLength,
-      ),
-      title: 'Chief Editor & Publisher',
-      bio: 'Editorial publisher at Trend Khabar.',
+      fullName: initialName.slice(0, BLUEPRINT_LIMITS.displayNameMaxLength),
+      title: 'Senior Editor & Publisher',
+      bio: DEFAULT_PUBLIC_AUTHOR.bio,
+      photoURL: (user.photoURL || DEFAULT_PUBLIC_AUTHOR.photo).slice(0, 1000),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -1035,7 +1101,7 @@ export async function getOrCreateAdminProfile(user: {
       uid: user.uid,
       email: initial.email,
       fullName: initial.fullName,
-      photoURL: user.photoURL || null,
+      photoURL: initial.photoURL,
       role: 'admin',
       title: initial.title,
       bio: initial.bio,
@@ -1047,19 +1113,23 @@ export async function getOrCreateAdminProfile(user: {
 
 export async function updateAdminProfileRecord(
   user: { uid: string; photoURL?: string | null },
-  input: { fullName: string; title: string; bio: string },
+  input: { fullName: string; title: string; bio: string; photoURL?: string },
 ): Promise<Profile> {
   await assertFirebaseAdminWrite();
   const path = `admins/${user.uid}`;
-  const cleanName =
-    input.fullName.trim().slice(0, BLUEPRINT_LIMITS.displayNameMaxLength) || 'Managing Editor';
+  const rawName = input.fullName.trim().slice(0, BLUEPRINT_LIMITS.displayNameMaxLength);
+  const cleanName = isGenericAdminAuthor(rawName) ? DEFAULT_PUBLIC_AUTHOR.name : rawName;
   const cleanTitle = input.title.trim().slice(0, 120);
-  const cleanBio = input.bio.trim().slice(0, 1000);
+  const cleanBio = input.bio.trim().slice(0, 1000) || DEFAULT_PUBLIC_AUTHOR.bio;
+  const cleanPhotoUrl = (input.photoURL ?? user.photoURL ?? DEFAULT_PUBLIC_AUTHOR.photo)
+    .trim()
+    .slice(0, 1000);
   try {
     await updateDoc(doc(db, 'admins', user.uid), {
       fullName: cleanName,
       title: cleanTitle,
       bio: cleanBio,
+      photoURL: cleanPhotoUrl,
       updatedAt: serverTimestamp(),
     });
     return {
@@ -1067,7 +1137,7 @@ export async function updateAdminProfileRecord(
       uid: user.uid,
       email: PUBLIC_EDITORIAL_EMAIL,
       fullName: cleanName,
-      photoURL: user.photoURL || null,
+      photoURL: cleanPhotoUrl || null,
       role: 'admin',
       title: cleanTitle,
       bio: cleanBio,
@@ -1085,10 +1155,13 @@ export async function getAdminArticles(): Promise<Article[]> {
     return fetchPublishedPosts();
   }
   try {
-    const { map: catMap } = await fetchCategoriesMap();
+    const [{ map: catMap }, settings] = await Promise.all([
+      fetchCategoriesMap(),
+      fetchSiteSettingsSafe(false),
+    ]);
     const docs = await fetchAllDocs('posts');
     return docs
-      .map((d) => hydrateArticle(d.id, d.data() as RawPostDoc, catMap))
+      .map((d) => hydrateArticle(d.id, d.data() as RawPostDoc, catMap, settings))
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'posts');
@@ -1229,6 +1302,8 @@ export interface PostSavePayload {
   tagNames: string[];
   newTagNames?: string[];
   authorName: string;
+  authorBio?: string;
+  authorPhoto?: string;
   status: 'draft' | 'published' | 'scheduled';
   isTrending: boolean;
   trendingStartedAt?: string | null;
@@ -1257,14 +1332,16 @@ export async function saveAdminPost(
   if (payload.status !== 'draft' && countReadableWords(rawContent) === 0) {
     throw new Error('Add readable article text before publishing or scheduling. An image alone is not an article body.');
   }
-  const cleanContent = rawContent.slice(0, BLUEPRINT_LIMITS.contentMaxLength) || '<p></p>';
+  const cleanedBody = cleanArticleBodyHtml(rawContent, cleanTitle, payload.featuredImageAlt);
+  const cleanContent = cleanedBody.slice(0, BLUEPRINT_LIMITS.contentMaxLength) || '<p></p>';
 
   const newTagsToCreate: { ref: ReturnType<typeof doc>; name: string; slug: string }[] = [];
-  const tagSlugs = [...payload.tagSlugs];
-  const tagNames = [...payload.tagNames];
+  const existingSplitTags = normalizeTagList(payload.tagNames, payload.tagSlugs);
+  const tagSlugs = existingSplitTags.map((t) => t.slug);
+  const tagNames = existingSplitTags.map((t) => t.name);
 
-  for (const rawName of payload.newTagNames || []) {
-    const tName = rawName.trim().slice(0, BLUEPRINT_LIMITS.tagNameMaxLength);
+  for (const splitTag of normalizeTagList(payload.newTagNames || [], [])) {
+    const tName = splitTag.name.trim().slice(0, BLUEPRINT_LIMITS.tagNameMaxLength);
     if (!tName) continue;
     const tSlug = slugify(tName, BLUEPRINT_LIMITS.taxonomySlugMaxLength);
     if (!tagSlugs.includes(tSlug) && tagSlugs.length < BLUEPRINT_LIMITS.maxTagsPerPost) {
@@ -1328,21 +1405,36 @@ export async function saveAdminPost(
     }
   }
 
+  const rawAuthorName = payload.authorName.trim().slice(0, BLUEPRINT_LIMITS.displayNameMaxLength);
+  const cleanAuthorName = isGenericAdminAuthor(rawAuthorName)
+    ? DEFAULT_PUBLIC_AUTHOR.name
+    : rawAuthorName;
+  const cleanAuthorBio = (payload.authorBio || '')
+    .trim()
+    .slice(0, BLUEPRINT_LIMITS.authorBioMaxLength);
+  const cleanAuthorPhoto = (payload.authorPhoto || '')
+    .trim()
+    .slice(0, BLUEPRINT_LIMITS.urlMaxLength);
+  const cleanAlt = (
+    cleanImageCaption(payload.featuredImageAlt) ||
+    payload.featuredImageAlt.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()
+  ).slice(0, BLUEPRINT_LIMITS.altMaxLength);
+
   const normalizedFields = {
     title: cleanTitle,
     slug: cleanSlug,
     excerpt: payload.excerpt.trim().slice(0, BLUEPRINT_LIMITS.excerptMaxLength),
     content: cleanContent,
     featuredImage: payload.featuredImage.trim().slice(0, BLUEPRINT_LIMITS.urlMaxLength),
-    featuredImageAlt: payload.featuredImageAlt.trim().slice(0, BLUEPRINT_LIMITS.altMaxLength),
+    featuredImageAlt: cleanAlt,
     categorySlug: payload.categorySlug.trim().slice(0, BLUEPRINT_LIMITS.taxonomySlugMaxLength),
     categoryName: payload.categoryName.trim().slice(0, BLUEPRINT_LIMITS.categoryNameMaxLength),
     tagSlugs: tagSlugs.slice(0, BLUEPRINT_LIMITS.maxTagsPerPost),
     tagNames: tagNames.slice(0, BLUEPRINT_LIMITS.maxTagsPerPost),
-    authorName:
-      payload.authorName.trim().slice(0, BLUEPRINT_LIMITS.displayNameMaxLength) ||
-      'Editorial Desk',
+    authorName: cleanAuthorName,
     authorEmail: PUBLIC_EDITORIAL_EMAIL,
+    ...(cleanAuthorBio ? { authorBio: cleanAuthorBio } : {}),
+    ...(cleanAuthorPhoto ? { authorPhoto: cleanAuthorPhoto } : {}),
     status: payload.status,
     isTrending: Boolean(payload.isTrending),
     trendingStartedAtMs: Math.max(0, Math.floor(trendingStartedAtMs)),
@@ -1677,6 +1769,17 @@ export async function saveAdminSettings(settings: SiteSettings): Promise<void> {
           .trim()
           .slice(0, BLUEPRINT_LIMITS.gscSiteUrlMaxLength) ||
         DEFAULT_SITE_SETTINGS.gscSiteUrl,
+      defaultAuthorName:
+        (settings.defaultAuthorName || '')
+          .trim()
+          .slice(0, BLUEPRINT_LIMITS.displayNameMaxLength) ||
+        DEFAULT_PUBLIC_AUTHOR.name,
+      defaultAuthorBio: (settings.defaultAuthorBio || '')
+        .trim()
+        .slice(0, BLUEPRINT_LIMITS.authorBioMaxLength),
+      defaultAuthorPhoto: (settings.defaultAuthorPhoto || '')
+        .trim()
+        .slice(0, BLUEPRINT_LIMITS.urlMaxLength),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

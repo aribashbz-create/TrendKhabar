@@ -1,47 +1,38 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertCircle,
   AlertTriangle,
-  ArrowUpDown,
+  BarChart2,
   Check,
   CheckCircle2,
-  Clock,
-  Edit3,
+  Copy,
   ExternalLink,
+  FileCheck,
   Globe,
-  LineChart,
-  Monitor,
   RefreshCw,
   Search,
   Send,
-  Smartphone,
+  ShieldCheck,
+  TrendingUp,
   XCircle,
 } from 'lucide-react';
+import { DottedWorldMap, type CountryVisitDatum } from './DottedWorldMap.tsx';
 import {
-  extractGscVerificationContent,
-  normalizeGa4MeasurementId,
-} from '../GoogleIntegrationsHead.tsx';
-import { DottedWorldMap } from './DottedWorldMap.tsx';
-import { IndexingServiceAccountBox } from './IndexingServiceAccountBox.tsx';
-import { formatFirestoreAdminError } from '../../lib/firebase.ts';
-import {
-  runGa4DiagnosticEvent,
-  type Ga4DiagnosticReport,
-} from '../../lib/ga4Diagnostics.ts';
-import { invalidateSeoCache } from '../../lib/indexingClient.ts';
-import {
-  DEFAULT_SITE_SETTINGS,
-  getAdminSettings,
-  getAnalyticsPageVisits,
-  saveAdminSettings,
-  subscribeLiveSessions,
-} from '../../lib/newsStore.ts';
-import { Link } from '../../lib/router.tsx';
+  fetchAdminSeoReports,
+  fetchGa4RealtimeReport,
+  fetchGoogleIntegrationHealth,
+  submitSitemapsManually,
+  syncAdminSeoReports,
+} from '../../lib/indexingClient.ts';
+import { subscribeLiveSessions } from '../../lib/newsStore.ts';
 import type {
   ActiveSessionRecord,
   Article,
-  PageVisitRecord,
-  SiteSettings,
+  GoogleIntegrationHealth,
+  Ga4PeriodStats,
+  Ga4RealtimeSnapshot,
+  SeoDashboardReport,
 } from '../../types/news.ts';
 
 interface AnalyticsViewProps {
@@ -49,1058 +40,1148 @@ interface AnalyticsViewProps {
   onEditArticle?: (article: Article) => void;
   onRefreshBootstrap: () => Promise<void>;
   hasGoogleAdmin?: boolean;
+  seoReport?: SeoDashboardReport | null;
+  onSeoReportUpdated?: (report: SeoDashboardReport) => void;
 }
 
-const ACTIVE_WINDOW_MS = 90_000;
+type TrafficPeriod = 'today' | '7d' | '28d';
+type IndexingFilter = 'all' | 'indexed' | 'issues' | 'pending';
 
-function formatDwellSeconds(seconds: number | null): string {
-  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return '—';
-  const rounded = Math.round(seconds);
-  if (rounded < 60) return `${rounded}s`;
-  const mins = Math.floor(rounded / 60);
-  const secs = rounded % 60;
-  return `${mins}m ${String(secs).padStart(2, '0')}s`;
+function formatDuration(seconds: number): string {
+  if (!seconds || seconds <= 0) return '0s';
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.round(seconds % 60);
+  if (mins === 0) return `${secs}s`;
+  return `${mins}m ${secs}s`;
 }
 
-function formatAgo(lastSeenMs: number, nowMs: number): string {
-  const diffSec = Math.max(0, Math.round((nowMs - lastSeenMs) / 1000));
-  if (diffSec < 5) return 'Just now';
-  if (diffSec < 60) return `${diffSec}s ago`;
-  return `${Math.floor(diffSec / 60)}m ago`;
+function formatRelativeTime(timestampMs: number): string {
+  if (!timestampMs) return 'Never';
+  const diffSec = Math.max(0, Math.round((Date.now() - timestampMs) / 1000));
+  if (diffSec < 60) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `${diffDays}d ago`;
 }
-
-const inputClass =
-  'w-full min-h-[42px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2 text-[15px] font-tabular text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20';
 
 export function AnalyticsView({
   articles,
   onEditArticle,
-  onRefreshBootstrap,
   hasGoogleAdmin = false,
+  seoReport: initialSeoReport,
+  onSeoReportUpdated,
 }: AnalyticsViewProps) {
-  const [liveSessionsRaw, setLiveSessionsRaw] = useState<ActiveSessionRecord[]>([]);
-  const [liveSessionsLoaded, setLiveSessionsLoaded] = useState(false);
-  const [liveSessionsError, setLiveSessionsError] = useState('');
-  const [pageVisits, setPageVisits] = useState<PageVisitRecord[]>([]);
-  const [visitsLoaded, setVisitsLoaded] = useState(false);
-  const [visitsError, setVisitsError] = useState('');
-  const [loadingVisits, setLoadingVisits] = useState(true);
-  const [showAllTopArticles, setShowAllTopArticles] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [activeSection, setActiveSection] = useState<'all' | 'live' | 'traffic' | 'search' | 'indexing'>('all');
+  const [trafficPeriod, setTrafficPeriod] = useState<TrafficPeriod>('28d');
+  const [indexingFilter, setIndexingFilter] = useState<IndexingFilter>('all');
+  const [articleSearchQuery, setArticleSearchQuery] = useState('');
 
-  const [siteSettings, setSiteSettings] = useState<SiteSettings | null>(null);
-  const [ga4Input, setGa4Input] = useState('');
-  const [gscTagInput, setGscTagInput] = useState('');
-  const [gscUrlInput, setGscUrlInput] = useState('');
-  const [savingSeo, setSavingSeo] = useState(false);
-  const [seoSaved, setSeoSaved] = useState(false);
-  const [seoError, setSeoError] = useState('');
-  const [testingGa4, setTestingGa4] = useState(false);
-  const [ga4Report, setGa4Report] = useState<Ga4DiagnosticReport | null>(null);
+  const [report, setReport] = useState<SeoDashboardReport | null>(initialSeoReport || null);
+  const [syncingFull, setSyncingFull] = useState(false);
+  const [submittingSitemaps, setSubmittingSitemaps] = useState(false);
+  const [actionNotice, setActionNotice] = useState('');
+  const [actionError, setActionError] = useState('');
 
-  const [geoMode, setGeoMode] = useState<'countries' | 'cities'>('countries');
-  const [geoSortBy, setGeoSortBy] = useState<'visits' | 'share' | 'name'>('visits');
-  const [geoSortDir, setGeoSortDir] = useState<'asc' | 'desc'>('desc');
-  const [analyticsError, setAnalyticsError] = useState('');
+  const [health, setHealth] = useState<GoogleIntegrationHealth | null>(null);
+  const [_loadingHealth, setLoadingHealth] = useState(true);
+  const [copiedEmail, setCopiedEmail] = useState(false);
 
-  const loadAnalyticsSnapshot = useCallback(async () => {
-    setLoadingVisits(true);
-    setAnalyticsError('');
-    setVisitsError('');
+  const [realtime, setRealtime] = useState<Ga4RealtimeSnapshot | null>(null);
+  const [refreshingRealtime, setRefreshingRealtime] = useState(false);
+  const [realtimeCountdown, setRealtimeCountdown] = useState(30);
+
+  const [liveSessions, setLiveSessions] = useState<ActiveSessionRecord[]>([]);
+
+  useEffect(() => {
+    if (initialSeoReport) {
+      setReport(initialSeoReport);
+    }
+  }, [initialSeoReport]);
+
+  useEffect(() => {
+    if (initialSeoReport) return;
+    let active = true;
+    fetchAdminSeoReports()
+      .then((data) => {
+        if (!active) return;
+        setReport(data);
+        onSeoReportUpdated?.(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [initialSeoReport, onSeoReportUpdated]);
+
+  const refreshHealth = useCallback(async () => {
+    setLoadingHealth(true);
     try {
-      const visitsPromise = hasGoogleAdmin
-        ? getAnalyticsPageVisits()
-        : Promise.resolve<PageVisitRecord[] | null>(null);
-
-      const [visitsResult, settingsResult] = await Promise.allSettled([
-        visitsPromise,
-        getAdminSettings({ fromServer: true }).catch(() => getAdminSettings()),
-      ]);
-
-      if (visitsResult.status === 'fulfilled') {
-        if (visitsResult.value === null) {
-          setPageVisits([]);
-          setVisitsLoaded(false);
-        } else {
-          setPageVisits(visitsResult.value);
-          setVisitsLoaded(true);
-        }
-      } else {
-        const msg = formatFirestoreAdminError(visitsResult.reason).message;
-        setVisitsError(msg);
-        setAnalyticsError(msg);
-        setVisitsLoaded(false);
-      }
-
-      if (settingsResult.status === 'fulfilled') {
-        const settings = settingsResult.value;
-        const resolvedGscUrl = settings.gscSiteUrl || DEFAULT_SITE_SETTINGS.gscSiteUrl || 'https://trendkhabar.com/';
-        setSiteSettings(settings);
-        setGa4Input(settings.ga4MeasurementId || '');
-        setGscTagInput(settings.gscVerificationTag || '');
-        setGscUrlInput(resolvedGscUrl);
-      } else {
-        setSeoError(formatFirestoreAdminError(settingsResult.reason).message);
-      }
-    } catch (err) {
-      const msg = formatFirestoreAdminError(err).message;
-      setVisitsError(msg);
-      setAnalyticsError(msg);
-      setVisitsLoaded(false);
+      const data = await fetchGoogleIntegrationHealth();
+      setHealth(data);
+    } catch {
+      // Fallback
     } finally {
-      setLoadingVisits(false);
+      setLoadingHealth(false);
     }
-  }, [hasGoogleAdmin]);
+  }, []);
 
   useEffect(() => {
-    void loadAnalyticsSnapshot();
-  }, [loadAnalyticsSnapshot]);
+    void refreshHealth();
+  }, [refreshHealth]);
 
   useEffect(() => {
-    if (hasGoogleAdmin) {
-      setSeoError('');
-    }
-  }, [hasGoogleAdmin]);
-
-  useEffect(() => {
-    if (!hasGoogleAdmin) {
-      setLiveSessionsRaw([]);
-      setLiveSessionsLoaded(false);
-      setLiveSessionsError('');
-      return;
-    }
-    setLiveSessionsError('');
+    if (!hasGoogleAdmin) return;
     const unsub = subscribeLiveSessions(
-      (sessions) => {
-        setLiveSessionsRaw(sessions);
-        setLiveSessionsLoaded(true);
-        setLiveSessionsError('');
-      },
-      (err) => {
-        setLiveSessionsError(err.message);
-        setLiveSessionsLoaded(false);
-        setAnalyticsError(err.message);
-      },
+      (sessions) => setLiveSessions(sessions),
+      () => setLiveSessions([])
     );
     return () => unsub();
   }, [hasGoogleAdmin]);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 15_000);
-    return () => window.clearInterval(timer);
+  const activeFirstPartyUsers = useMemo(() => {
+    const cutoff = Date.now() - 90_000;
+    return liveSessions.filter((s) => s.lastSeenMs > cutoff).length;
+  }, [liveSessions]);
+
+  const refreshRealtime = useCallback(async () => {
+    setRefreshingRealtime(true);
+    try {
+      const data = await fetchGa4RealtimeReport();
+      setRealtime(data);
+      setRealtimeCountdown(30);
+    } catch {
+      // Non-blocking
+    } finally {
+      setRefreshingRealtime(false);
+    }
   }, []);
 
-  const liveUnavailable = !hasGoogleAdmin || Boolean(liveSessionsError);
-  const visitsUnavailable = !hasGoogleAdmin || Boolean(visitsError);
+  useEffect(() => {
+    void refreshRealtime();
+    const interval = window.setInterval(() => {
+      void refreshRealtime();
+    }, 30_000);
 
-  const activeSessions = useMemo(
-    () =>
-      liveSessionsRaw.filter(
-        (s) => s.lastSeenMs > 0 && nowMs - s.lastSeenMs <= ACTIVE_WINDOW_MS,
-      ),
-    [liveSessionsRaw, nowMs],
-  );
+    const countdownTimer = window.setInterval(() => {
+      setRealtimeCountdown((prev) => (prev <= 1 ? 30 : prev - 1));
+    }, 1000);
 
-  const totalLoggedVisits = pageVisits.length;
-
-  const countryBreakdown = useMemo(() => {
-    const map = new Map<
-      string,
-      { country: string; countryCode: string; visits: number }
-    >();
-    for (const v of pageVisits) {
-      const code = (v.countryCode || 'XX').toUpperCase();
-      const key = `${code}:${v.country || 'Unknown'}`;
-      const prev = map.get(key) || {
-        country: v.country || 'Unknown',
-        countryCode: code,
-        visits: 0,
-      };
-      prev.visits += 1;
-      map.set(key, prev);
-    }
-    return Array.from(map.values()).map((item) => ({
-      ...item,
-      sharePct: totalLoggedVisits > 0 ? (item.visits / totalLoggedVisits) * 100 : 0,
-    }));
-  }, [pageVisits, totalLoggedVisits]);
-
-  const cityBreakdown = useMemo(() => {
-    const map = new Map<
-      string,
-      { city: string; country: string; countryCode: string; visits: number }
-    >();
-    for (const v of pageVisits) {
-      const city = v.city || 'Unknown';
-      const country = v.country || 'Unknown';
-      const code = (v.countryCode || 'XX').toUpperCase();
-      const key = `${city}:${code}`;
-      const prev = map.get(key) || { city, country, countryCode: code, visits: 0 };
-      prev.visits += 1;
-      map.set(key, prev);
-    }
-    return Array.from(map.values()).map((item) => ({
-      ...item,
-      sharePct: totalLoggedVisits > 0 ? (item.visits / totalLoggedVisits) * 100 : 0,
-    }));
-  }, [pageVisits, totalLoggedVisits]);
-
-  const sortedGeoRows = useMemo(() => {
-    const dir = geoSortDir === 'asc' ? 1 : -1;
-    if (geoMode === 'countries') {
-      return [...countryBreakdown].sort((a, b) => {
-        if (geoSortBy === 'name') return a.country.localeCompare(b.country) * dir;
-        if (geoSortBy === 'share') return (a.sharePct - b.sharePct) * dir;
-        return (a.visits - b.visits) * dir;
-      });
-    }
-    return [...cityBreakdown].sort((a, b) => {
-      if (geoSortBy === 'name') return a.city.localeCompare(b.city) * dir;
-      if (geoSortBy === 'share') return (a.sharePct - b.sharePct) * dir;
-      return (a.visits - b.visits) * dir;
-    });
-  }, [geoMode, geoSortBy, geoSortDir, countryBreakdown, cityBreakdown]);
-
-  const trafficSources = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const v of pageVisits) {
-      const src = v.source || 'Direct';
-      map.set(src, (map.get(src) || 0) + 1);
-    }
-    return Array.from(map.entries())
-      .map(([source, count]) => ({
-        source,
-        count,
-        pct: totalLoggedVisits > 0 ? (count / totalLoggedVisits) * 100 : 0,
-      }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 6);
-  }, [pageVisits, totalLoggedVisits]);
-
-  const deviceSplit = useMemo(() => {
-    let mobile = 0;
-    let desktop = 0;
-    for (const v of pageVisits) {
-      if (v.deviceType === 'Mobile') mobile += 1;
-      else desktop += 1;
-    }
-    return {
-      mobile,
-      desktop,
-      mobilePct: totalLoggedVisits > 0 ? (mobile / totalLoggedVisits) * 100 : 0,
-      desktopPct: totalLoggedVisits > 0 ? (desktop / totalLoggedVisits) * 100 : 0,
+    return () => {
+      window.clearInterval(interval);
+      window.clearInterval(countdownTimer);
     };
-  }, [pageVisits, totalLoggedVisits]);
+  }, [refreshRealtime]);
 
-  const articleMetricsMap = useMemo(() => {
-    const liveReadersBySlug = new Map<string, number>();
-    for (const s of activeSessions) {
-      if (!s.articleSlug) continue;
-      liveReadersBySlug.set(
-        s.articleSlug,
-        (liveReadersBySlug.get(s.articleSlug) || 0) + 1,
-      );
-    }
-
-    const dwellBySlug = new Map<string, { sum: number; count: number }>();
-    const sourceBySlug = new Map<string, Map<string, number>>();
-    for (const v of pageVisits) {
-      if (!v.articleSlug) continue;
-      if (v.dwellSeconds > 0) {
-        const cur = dwellBySlug.get(v.articleSlug) || { sum: 0, count: 0 };
-        cur.sum += v.dwellSeconds;
-        cur.count += 1;
-        dwellBySlug.set(v.articleSlug, cur);
-      }
-      const srcMap = sourceBySlug.get(v.articleSlug) || new Map<string, number>();
-      const srcName = v.source || 'Direct';
-      srcMap.set(srcName, (srcMap.get(srcName) || 0) + 1);
-      sourceBySlug.set(v.articleSlug, srcMap);
-    }
-
-    const topSourceBySlug = new Map<string, string>();
-    for (const [slug, srcMap] of sourceBySlug.entries()) {
-      const top = Array.from(srcMap.entries()).sort((a, b) => b[1] - a[1])[0];
-      if (top) topSourceBySlug.set(slug, top[0]);
-    }
-
-    return { liveReadersBySlug, dwellBySlug, topSourceBySlug };
-  }, [activeSessions, pageVisits]);
-
-  const publishedArticlesSorted = useMemo(
-    () =>
-      [...articles]
-        .filter((a) => a.status === 'published')
-        .sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0)),
-    [articles],
-  );
-
-  const totalPublishedArticleViews = useMemo(
-    () =>
-      publishedArticlesSorted.reduce(
-        (sum, art) => sum + (art.hasViewData ? art.viewsCount : 0),
-        0,
-      ),
-    [publishedArticlesSorted],
-  );
-
-  const topArticles = useMemo(
-    () =>
-      showAllTopArticles
-        ? publishedArticlesSorted
-        : publishedArticlesSorted.slice(0, 10),
-    [publishedArticlesSorted, showAllTopArticles],
-  );
-
-  const toggleGeoSort = (col: 'visits' | 'share' | 'name') => {
-    if (geoSortBy === col) {
-      setGeoSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
-    } else {
-      setGeoSortBy(col);
-      setGeoSortDir(col === 'name' ? 'asc' : 'desc');
-    }
-  };
-
-  const handleSaveGoogleSeo = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!siteSettings) return;
-    setSeoError('');
-    setSeoSaved(false);
-
-    const trimmedGa4 = ga4Input.trim();
-    const parsedGa4 = normalizeGa4MeasurementId(trimmedGa4);
-    const trimmedGscTag = gscTagInput.trim();
-    const parsedGscToken = extractGscVerificationContent(trimmedGscTag);
-    const cleanUrl = gscUrlInput.trim() || 'https://trendkhabar.com/';
-
-    if (trimmedGa4 && !parsedGa4) {
-      setSeoError('GA4 Measurement ID should follow the format G-XXXXXXXXXX.');
-      return;
-    }
-    if (trimmedGscTag && !parsedGscToken) {
-      setSeoError(
-        'Enter a valid Google Search Console verification tag or token, or leave it empty if verified via DNS.',
-      );
-      return;
-    }
-    if (!/^(https?:\/\/.+|sc-domain:.+)$/i.test(cleanUrl)) {
-      setSeoError('Site URL must start with https://, http://, or sc-domain:.');
-      return;
-    }
-
-    setSavingSeo(true);
+  const handleRunFullSync = async () => {
+    setSyncingFull(true);
+    setActionNotice('');
+    setActionError('');
     try {
-      const next: SiteSettings = {
-        ...siteSettings,
-        ga4MeasurementId: parsedGa4,
-        gscVerificationTag: trimmedGscTag,
-        gscSiteUrl: cleanUrl,
-      };
-      await saveAdminSettings(next);
-      const persisted = await getAdminSettings({ fromServer: true }).catch(() => next);
-      setSiteSettings(persisted);
-      setGa4Input(persisted.ga4MeasurementId || '');
-      setGscTagInput(persisted.gscVerificationTag || '');
-      setGscUrlInput(persisted.gscSiteUrl || 'https://trendkhabar.com/');
-      await invalidateSeoCache();
-      await onRefreshBootstrap();
-      setSeoSaved(true);
-      void loadAnalyticsSnapshot();
-      window.setTimeout(() => setSeoSaved(false), 3000);
+      const updated = await syncAdminSeoReports();
+      setReport(updated);
+      onSeoReportUpdated?.(updated);
+      await refreshHealth();
+      setActionNotice('Full SEO & Analytics sync completed successfully.');
+      setTimeout(() => setActionNotice(''), 4000);
     } catch (err) {
-      const formatted = formatFirestoreAdminError(err);
-      setSeoError(formatted.message);
+      setActionError(err instanceof Error ? err.message : 'Sync failed. Check Google service account credentials.');
     } finally {
-      setSavingSeo(false);
+      setSyncingFull(false);
     }
   };
 
-  const handleRunGa4Diagnostic = async () => {
-    setTestingGa4(true);
+  const handleSubmitSitemaps = async () => {
+    setSubmittingSitemaps(true);
+    setActionNotice('');
+    setActionError('');
     try {
-      const report = await runGa4DiagnosticEvent({
-        savedMeasurementId: siteSettings?.ga4MeasurementId,
-        draftMeasurementId: ga4Input,
-        eventName: 'tk_admin_diagnostic',
-      });
-      setGa4Report(report);
+      const res = await submitSitemapsManually('manual-admin-trigger');
+      if (res.ok && res.entry) {
+        if (report) {
+          const next: SeoDashboardReport = {
+            ...report,
+            sitemaps: {
+              ...report.sitemaps,
+              recentSubmissions: [res.entry, ...report.sitemaps.recentSubmissions.slice(0, 49)],
+            },
+          };
+          setReport(next);
+          onSeoReportUpdated?.(next);
+        }
+        setActionNotice('Sitemaps submitted to Google Search Console successfully.');
+        setTimeout(() => setActionNotice(''), 4000);
+      } else {
+        setActionError('Sitemap submission request did not succeed.');
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to submit sitemaps.');
     } finally {
-      setTestingGa4(false);
+      setSubmittingSitemaps(false);
     }
   };
+
+  const copyServiceAccountEmail = () => {
+    if (!health?.serviceAccountEmail) return;
+    void navigator.clipboard.writeText(health.serviceAccountEmail);
+    setCopiedEmail(true);
+    setTimeout(() => setCopiedEmail(false), 2500);
+  };
+
+  const unindexedOlderArticles = useMemo(() => {
+    const now = Date.now();
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    return articles.filter((art) => {
+      if (art.status !== 'published') return false;
+      const pubMs = art.publishedAt ? new Date(art.publishedAt).getTime() : 0;
+      if (!pubMs || now - pubMs < sevenDaysMs) return false;
+      const item = report?.indexing.items.find(
+        (i) => i.slug === art.slug || i.url.endsWith(`/${art.slug}`)
+      );
+      return !item || item.status !== 'indexed';
+    });
+  }, [articles, report]);
+
+  const sitemapsWithErrors = useMemo(() => {
+    return report?.sitemaps.items.filter((s) => s.errors > 0 || s.warnings > 0) || [];
+  }, [report]);
+
+  const activePeriodStats: Ga4PeriodStats | null = useMemo(() => {
+    if (!report?.traffic?.periods) return null;
+    if (trafficPeriod === 'today') return report.traffic.periods.today;
+    if (trafficPeriod === '7d') return report.traffic.periods.last7d;
+    return report.traffic.periods.last28d;
+  }, [report, trafficPeriod]);
+
+  const articlesWithInspection = useMemo(() => {
+    const published = articles.filter((a) => a.status === 'published');
+    return published.map((art) => {
+      const item = report?.indexing.items.find(
+        (i) => i.slug === art.slug || i.url.endsWith(`/${art.slug}`)
+      );
+      const searchData = report?.search.topPages.find((p) => p.page.includes(art.slug));
+      const status = item?.status || 'pending';
+      return {
+        article: art,
+        inspection: item || null,
+        searchClicks: searchData?.clicks ?? 0,
+        searchImpressions: searchData?.impressions ?? 0,
+        status,
+      };
+    });
+  }, [articles, report]);
+
+  const filteredArticles = useMemo(() => {
+    return articlesWithInspection.filter((item) => {
+      if (indexingFilter === 'indexed' && item.status !== 'indexed') return false;
+      if (
+        indexingFilter === 'issues' &&
+        item.status !== 'errors' &&
+        item.status !== 'crawled-not-indexed'
+      )
+        return false;
+      if (indexingFilter === 'pending' && item.status !== 'pending' && item.status !== 'discovered-not-indexed')
+        return false;
+
+      if (articleSearchQuery.trim()) {
+        const q = articleSearchQuery.toLowerCase().trim();
+        return (
+          item.article.title.toLowerCase().includes(q) ||
+          item.article.slug.toLowerCase().includes(q) ||
+          item.article.categoryName.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [articlesWithInspection, indexingFilter, articleSearchQuery]);
+
+  const mapCountryData: CountryVisitDatum[] = useMemo(() => {
+    const list = report?.traffic.countries || [];
+    const maxViews = Math.max(1, ...list.map((c) => c.views));
+    return list.map((c) => ({
+      country: c.country,
+      countryCode: c.countryCode,
+      visits: c.views,
+      sharePct: (c.views / maxViews) * 100,
+    }));
+  }, [report]);
+
+  const totalFirstPartyViews = useMemo(() => {
+    return articles.reduce((sum, a) => sum + (a.viewsCount || 0), 0);
+  }, [articles]);
+
+  const healthIssues = useMemo(() => {
+    const issues: string[] = [];
+    if (!health?.serviceAccountConfigured) {
+      issues.push('GOOGLE_SERVICE_ACCOUNT_JSON secret is not configured.');
+    }
+    if (health?.ga4Status !== 'connected') {
+      issues.push(health?.ga4Message || 'GA4 property is not connected.');
+    }
+    if (health?.gscStatus !== 'connected') {
+      issues.push(health?.gscMessage || 'Search Console property is not connected.');
+    }
+    return issues;
+  }, [health]);
 
   return (
-    <div className="space-y-8">
-      {analyticsError && (
-        <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-2xl px-5 py-4 text-[15px] font-medium text-[#DC2626]">
-          {analyticsError}
+    <div className="space-y-6 max-w-6xl">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[#E5E5EA]">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight text-[#1D1D1F]">
+            Analytics &amp; SEO
+          </h2>
+          <p className="text-sm text-[#6E6E73] mt-0.5">
+            Realtime Google Analytics 4 tracking, Search Console crawling, and XML sitemaps.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={submittingSitemaps}
+            onClick={() => void handleSubmitSitemaps()}
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <Send className={`w-3.5 h-3.5 ${submittingSitemaps ? 'animate-pulse text-[#0071E3]' : 'text-[#6E6E73]'}`} />
+            <span>{submittingSitemaps ? 'Submitting...' : 'Submit Sitemaps'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={syncingFull}
+            onClick={() => void handleRunFullSync()}
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer shadow-xs disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingFull ? 'animate-spin' : ''}`} />
+            <span>{syncingFull ? 'Syncing...' : 'Sync Google Data'}</span>
+          </button>
+        </div>
+      </div>
+
+      {actionNotice && (
+        <div className="p-3.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-sm font-medium text-[#15803D] flex items-center justify-between">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{actionNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setActionNotice('')}
+            className="text-[#15803D] hover:opacity-75 cursor-pointer text-xs"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+      {actionError && (
+        <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm font-medium text-[#DC2626] flex items-center justify-between">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{actionError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setActionError('')}
+            className="text-[#DC2626] hover:opacity-75 cursor-pointer text-xs"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
-      {/* LIVE TRAFFIC */}
-      <section className="space-y-4">
-        <div className="bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] overflow-hidden">
-          <div className="p-6 border-b border-[#E5E5EA] flex flex-wrap items-center justify-between gap-6">
-            <div className="flex items-center gap-4">
-              <span className="relative flex h-3.5 w-3.5 shrink-0" aria-hidden="true">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#16A34A] opacity-60" />
-                <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-[#16A34A]" />
+      {(unindexedOlderArticles.length > 0 || sitemapsWithErrors.length > 0) && (
+        <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-2">
+          <div className="flex items-center gap-2 text-[#92400E] font-semibold text-base">
+            <AlertTriangle className="w-5 h-5 text-[#D97706] shrink-0" />
+            <span>Indexing Attention Required</span>
+          </div>
+
+          <div className="text-sm text-[#78350F] space-y-1 pl-7">
+            {unindexedOlderArticles.length > 0 && (
+              <p>
+                <strong className="font-semibold">{unindexedOlderArticles.length} published article(s)</strong> over 7 days old have not been indexed by Google (e.g., &ldquo;{unindexedOlderArticles[0].title}&rdquo;). Review the Indexing table below for crawl verdicts and issues.
+              </p>
+            )}
+            {sitemapsWithErrors.length > 0 && (
+              <p>
+                Google Search Console reported errors or warnings for{' '}
+                {sitemapsWithErrors.map((s) => s.path).join(', ')}.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="flex items-center gap-1.5 p-1 bg-[#F5F5F7] rounded-xl border border-[#E5E5EA] overflow-x-auto text-sm font-medium">
+        <button
+          type="button"
+          onClick={() => setActiveSection('all')}
+          className={`min-h-[34px] px-3.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            activeSection === 'all'
+              ? 'bg-white text-[#1D1D1F] shadow-xs'
+              : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+          }`}
+        >
+          All Sections
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('live')}
+          className={`min-h-[34px] px-3.5 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+            activeSection === 'live'
+              ? 'bg-white text-[#1D1D1F] shadow-xs'
+              : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+          }`}
+        >
+          <span className="w-2 h-2 rounded-full bg-[#16A34A] animate-pulse" />
+          <span>Live Readers</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('traffic')}
+          className={`min-h-[34px] px-3.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            activeSection === 'traffic'
+              ? 'bg-white text-[#1D1D1F] shadow-xs'
+              : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+          }`}
+        >
+          Traffic &amp; Audience
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('search')}
+          className={`min-h-[34px] px-3.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            activeSection === 'search'
+              ? 'bg-white text-[#1D1D1F] shadow-xs'
+              : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+          }`}
+        >
+          Search Console (GSC)
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('indexing')}
+          className={`min-h-[34px] px-3.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            activeSection === 'indexing'
+              ? 'bg-white text-[#1D1D1F] shadow-xs'
+              : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+          }`}
+        >
+          Indexing &amp; Sitemaps
+        </button>
+      </div>
+
+      <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 sm:p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E5E5EA]">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] flex items-center justify-center text-[#0071E3]">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-[#1D1D1F]">
+                Google Services Connection Health
+              </h3>
+              <p className="text-xs text-[#6E6E73]">
+                Server-side service account credentials &amp; permissions status.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs text-[#6E6E73]">
+            <span>Last full sync:</span>
+            <span className="font-semibold text-[#1D1D1F]">
+              {report?.syncedAtMs ? formatRelativeTime(report.syncedAtMs) : 'Pending sync'}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="p-3.5 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#6E6E73]">Service Account</span>
+              {health?.serviceAccountConfigured ? (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Configured</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#DC2626]">
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>Missing Key</span>
+                </span>
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-mono text-[#1D1D1F] truncate" title={health?.serviceAccountEmail || 'None'}>
+                {health?.serviceAccountEmail ? health.serviceAccountEmail : 'GOOGLE_SERVICE_ACCOUNT_JSON'}
+              </span>
+              {health?.serviceAccountEmail && (
+                <button
+                  type="button"
+                  onClick={copyServiceAccountEmail}
+                  className="p-1 rounded text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-white transition-colors cursor-pointer shrink-0"
+                  title="Copy Service Account Email"
+                >
+                  {copiedEmail ? <Check className="w-3.5 h-3.5 text-[#15803D]" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#6E6E73]">Google Analytics 4</span>
+              {health?.ga4Status === 'connected' ? (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Connected</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B45309]">
+                  <AlertCircle className="w-3.5 h-3.5" />
+                  <span>Not Connected</span>
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[#1D1D1F] truncate">
+              {health?.ga4PropertyId ? `Property ${health.ga4PropertyId}` : 'GA4_PROPERTY_ID not set'}
+              {health?.gtmHasGa4 && ' · In GTM'}
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#6E6E73]">Search Console</span>
+              {health?.gscStatus === 'connected' ? (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Connected</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B45309]">
+                  <AlertCircle className="w-3.5 h-3.5" />
+                  <span>Not Connected</span>
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[#1D1D1F] truncate" title={health?.gscSiteUrl || ''}>
+              {health?.gscSiteUrl ? health.gscSiteUrl : 'GSC_SITE_URL not set'}
+            </p>
+          </div>
+        </div>
+
+        {healthIssues.length > 0 && (
+          <div className="p-3.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] space-y-1">
+            <p className="font-semibold flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-[#D97706]" />
+              <span>Setup required to activate automated Google syncing:</span>
+            </p>
+            <ul className="list-disc pl-5 space-y-0.5">
+              {healthIssues.map((iss, idx) => (
+                <li key={idx}>{iss}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="pt-2 border-t border-[#E5E5EA] flex flex-wrap items-center justify-between gap-3 text-xs text-[#6E6E73]">
+          <span className="font-medium text-[#1D1D1F]">Published Feeds &amp; Discovery:</span>
+          <div className="flex flex-wrap items-center gap-4">
+            <a href="/sitemap.xml" target="_blank" rel="noopener noreferrer" className="text-[#0071E3] hover:underline inline-flex items-center gap-1">
+              <span>/sitemap.xml</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <a href="/news-sitemap.xml" target="_blank" rel="noopener noreferrer" className="text-[#0071E3] hover:underline inline-flex items-center gap-1">
+              <span>/news-sitemap.xml</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <a href="/rss.xml" target="_blank" rel="noopener noreferrer" className="text-[#0071E3] hover:underline inline-flex items-center gap-1">
+              <span>/rss.xml</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        </div>
+      </div>
+
+      {(activeSection === 'all' || activeSection === 'live') && (
+        <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 sm:p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E5E5EA]">
+            <div className="flex items-center gap-2.5">
+              <span className="relative flex h-3 w-3">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#16A34A] opacity-75" />
+                <span className="relative inline-flex rounded-full h-3 w-3 bg-[#16A34A]" />
               </span>
               <div>
-                <div className="text-sm font-medium text-[#6E6E73]">
-                  Live Visitors Right Now
-                </div>
-                <div className="text-[32px] font-bold font-tabular text-[#1D1D1F] leading-tight">
-                  {liveUnavailable ? (
-                    <span className="text-xl text-[#6E6E73]">Data unavailable</span>
-                  ) : !liveSessionsLoaded ? (
-                    <span className="text-xl text-[#6E6E73]">Loading...</span>
-                  ) : (
-                    activeSessions.length.toLocaleString()
-                  )}
-                </div>
+                <h3 className="text-lg font-semibold text-[#1D1D1F]">
+                  Realtime Readers (Past 30 Minutes)
+                </h3>
+                <p className="text-xs text-[#6E6E73]">
+                  Direct GA4 Realtime report · auto-refreshes every 30s ({realtimeCountdown}s)
+                </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-8 font-tabular">
-              <div>
-                <span className="block text-sm text-[#6E6E73]">Reading Articles</span>
-                <span className="text-xl font-semibold text-[#1D1D1F]">
-                  {liveUnavailable
-                    ? 'Data unavailable'
-                    : !liveSessionsLoaded
-                      ? '—'
-                      : activeSessions.filter((s) => Boolean(s.articleSlug)).length.toLocaleString()}
-                </span>
-              </div>
-              <div>
-                <span className="block text-sm text-[#6E6E73]">Mobile / Desktop</span>
-                <span className="text-xl font-semibold text-[#1D1D1F]">
-                  {liveUnavailable
-                    ? 'Data unavailable'
-                    : !liveSessionsLoaded
-                      ? '—'
-                      : `${activeSessions.filter((s) => s.deviceType === 'Mobile').length.toLocaleString()} / ${activeSessions.filter((s) => s.deviceType === 'Desktop').length.toLocaleString()}`}
-                </span>
-              </div>
+            <button
+              type="button"
+              disabled={refreshingRealtime}
+              onClick={() => void refreshRealtime()}
+              className="p-1.5 rounded-lg border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#6E6E73] hover:text-[#1D1D1F] transition-colors cursor-pointer self-start sm:self-auto"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshingRealtime ? 'animate-spin text-[#0071E3]' : ''}`} />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] text-center">
+              <span className="block text-4xl font-extrabold font-tabular text-[#1D1D1F]">
+                {realtime?.activeUsers ?? activeFirstPartyUsers}
+              </span>
+              <span className="text-xs font-medium text-[#6E6E73] mt-1 inline-flex items-center gap-1 justify-center">
+                <Activity className="w-3.5 h-3.5 text-[#16A34A]" />
+                <span>Active Readers Right Now</span>
+              </span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] space-y-2">
+              <span className="text-xs font-semibold text-[#6E6E73] block uppercase tracking-wider">
+                Top Active Pages Now
+              </span>
+              {realtime && realtime.topPages.length > 0 ? (
+                <div className="space-y-1.5 max-h-24 overflow-y-auto text-xs">
+                  {realtime.topPages.slice(0, 3).map((p, idx) => (
+                    <div key={idx} className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[#1D1D1F] font-medium" title={p.path}>
+                        {p.title || p.path}
+                      </span>
+                      <span className="font-bold font-tabular text-[#0071E3] shrink-0">
+                        {p.activeUsers}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[#86868B] italic">No active reader pages recorded right now</p>
+              )}
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] space-y-2">
+              <span className="text-xs font-semibold text-[#6E6E73] block uppercase tracking-wider">
+                Top Countries Now
+              </span>
+              {realtime && realtime.topCountries.length > 0 ? (
+                <div className="space-y-1.5 max-h-24 overflow-y-auto text-xs">
+                  {realtime.topCountries.slice(0, 3).map((c, idx) => (
+                    <div key={idx} className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[#1D1D1F] font-medium">{c.country}</span>
+                      <span className="font-bold font-tabular text-[#0071E3] shrink-0">
+                        {c.activeUsers}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[#86868B] italic">No active country traffic recorded right now</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {(activeSection === 'all' || activeSection === 'traffic') && (
+        <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 sm:p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E5E5EA]">
+            <div>
+              <h3 className="text-lg font-semibold text-[#1D1D1F] flex items-center gap-2">
+                <TrendingUp className="w-5 h-5 text-[#0071E3]" />
+                <span>Audience &amp; Traffic (GA4 Source of Truth)</span>
+              </h3>
+              <p className="text-xs text-[#6E6E73] mt-0.5">
+                Official Google Analytics 4 page views, active users, sessions, and geography.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1 p-1 bg-[#F5F5F7] rounded-xl border border-[#E5E5EA] text-xs font-medium self-start sm:self-auto">
               <button
                 type="button"
-                disabled={loadingVisits}
-                onClick={() => void loadAnalyticsSnapshot()}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer disabled:opacity-50"
+                onClick={() => setTrafficPeriod('today')}
+                className={`min-h-[30px] px-3 rounded-lg transition-colors cursor-pointer ${
+                  trafficPeriod === 'today'
+                    ? 'bg-white text-[#1D1D1F] shadow-xs'
+                    : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+                }`}
               >
-                <RefreshCw className={`w-4 h-4 ${loadingVisits ? 'animate-spin' : ''}`} />
-                <span>Refresh</span>
+                Today
+              </button>
+              <button
+                type="button"
+                onClick={() => setTrafficPeriod('7d')}
+                className={`min-h-[30px] px-3 rounded-lg transition-colors cursor-pointer ${
+                  trafficPeriod === '7d'
+                    ? 'bg-white text-[#1D1D1F] shadow-xs'
+                    : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+                }`}
+              >
+                7 Days
+              </button>
+              <button
+                type="button"
+                onClick={() => setTrafficPeriod('28d')}
+                className={`min-h-[30px] px-3 rounded-lg transition-colors cursor-pointer ${
+                  trafficPeriod === '28d'
+                    ? 'bg-white text-[#1D1D1F] shadow-xs'
+                    : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+                }`}
+              >
+                28 Days
               </button>
             </div>
           </div>
 
-          {liveUnavailable ? (
-            <div className="p-8 text-center text-[15px] text-[#6E6E73]">
-              {!hasGoogleAdmin
-                ? 'Live visitor telemetry requires an active verified admin session.'
-                : `Data unavailable: ${liveSessionsError}`}
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
+            <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
+              <span className="text-xs font-medium text-[#6E6E73] block">Page Views (GA4)</span>
+              <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#1D1D1F] mt-1 block">
+                {activePeriodStats?.views.toLocaleString() ?? '—'}
+              </span>
             </div>
-          ) : !liveSessionsLoaded ? (
-            <div className="p-8 text-center text-[15px] text-[#6E6E73]">
-              Loading live reader telemetry from Firestore...
-            </div>
-          ) : activeSessions.length === 0 ? (
-            <div className="p-8 text-center text-[15px] text-[#6E6E73]">
-              No active visitors right now. Live reader activity appears here automatically.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left">
-                <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73]">
-                  <tr>
-                    <th className="py-3.5 px-5">Currently Reading</th>
-                    <th className="py-3.5 px-4">Location</th>
-                    <th className="py-3.5 px-4">Source</th>
-                    <th className="py-3.5 px-4">Device</th>
-                    <th className="py-3.5 px-5 text-right">Active</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E5EA] text-[15px]">
-                  {activeSessions.slice(0, 10).map((sess) => (
-                    <tr key={sess.id} className="hover:bg-[#F5F5F7]/60">
-                      <td className="py-3.5 px-5 max-w-md">
-                        <Link
-                          to={sess.articleSlug ? `/post/${sess.articleSlug}` : sess.path || '/'}
-                          className="font-medium text-[#1D1D1F] hover:text-[#0071E3] block truncate"
-                        >
-                          {sess.articleSlug
-                            ? sess.articleTitle || sess.articleSlug
-                            : sess.path === '/'
-                              ? 'Homepage (/)'
-                              : sess.path}
-                        </Link>
-                      </td>
-                      <td className="py-3.5 px-4 text-[#6E6E73] whitespace-nowrap">
-                        {sess.city}, {sess.country}
-                      </td>
-                      <td className="py-3.5 px-4 text-[#6E6E73] whitespace-nowrap">
-                        {sess.source}
-                      </td>
-                      <td className="py-3.5 px-4 text-[#1D1D1F] whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1.5">
-                          {sess.deviceType === 'Mobile' ? (
-                            <Smartphone className="w-4 h-4 text-[#0071E3]" />
-                          ) : (
-                            <Monitor className="w-4 h-4 text-[#0071E3]" />
-                          )}
-                          <span>{sess.deviceType}</span>
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-5 text-right font-tabular text-[#15803D] font-medium whitespace-nowrap">
-                        {formatAgo(sess.lastSeenMs, nowMs)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </section>
 
-      {/* AUDIENCE LOCATIONS & SOURCES */}
-      <section className="space-y-5">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          <div className="lg:col-span-7">
-            <DottedWorldMap
-              countries={countryBreakdown}
-              totalVisits={totalLoggedVisits}
-              dataUnavailable={visitsUnavailable}
-            />
+            <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
+              <span className="text-xs font-medium text-[#6E6E73] block">Active Users</span>
+              <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#1D1D1F] mt-1 block">
+                {activePeriodStats?.users.toLocaleString() ?? '—'}
+              </span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
+              <span className="text-xs font-medium text-[#6E6E73] block">Sessions</span>
+              <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#1D1D1F] mt-1 block">
+                {activePeriodStats?.sessions.toLocaleString() ?? '—'}
+              </span>
+            </div>
           </div>
 
-          <div className="lg:col-span-5 bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E5E5EA] flex items-center justify-between gap-3">
-              <h3 className="text-xl font-semibold text-[#1D1D1F]">
-                Top {geoMode === 'countries' ? 'Countries' : 'Cities'}
+          <div className="space-y-4 pt-2">
+            <h4 className="text-sm font-semibold text-[#1D1D1F] flex items-center gap-2">
+              <Globe className="w-4 h-4 text-[#0071E3]" />
+              <span>Global Audience Reach</span>
+            </h4>
+
+            <div className="p-4 rounded-2xl bg-[#FBFBFD] border border-[#E5E5EA]">
+              <DottedWorldMap countries={mapCountryData} totalVisits={activePeriodStats?.views || 1} />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="p-4 rounded-xl border border-[#E5E5EA] space-y-3">
+                <span className="text-xs font-semibold text-[#6E6E73] block uppercase tracking-wider">
+                  Top Reader Countries
+                </span>
+                {report && report.traffic.countries.length > 0 ? (
+                  <div className="space-y-2 max-h-52 overflow-y-auto text-xs">
+                    {report.traffic.countries.slice(0, 8).map((c, idx) => {
+                      const maxViews = report.traffic.countries[0]?.views || 1;
+                      const pct = (c.views / maxViews) * 100;
+                      return (
+                        <div key={idx} className="space-y-1">
+                          <div className="flex items-center justify-between text-[#1D1D1F]">
+                            <span className="font-medium">{c.country}</span>
+                            <span className="font-tabular font-semibold">
+                              {c.views.toLocaleString()} views
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full bg-[#E5E5EA] rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-[#0071E3] rounded-full"
+                              style={{ width: `${Math.min(100, Math.max(4, pct))}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#86868B] italic">No geographic data processed yet</p>
+                )}
+              </div>
+
+              <div className="p-4 rounded-xl border border-[#E5E5EA] space-y-3">
+                <span className="text-xs font-semibold text-[#6E6E73] block uppercase tracking-wider">
+                  Devices
+                </span>
+                {report && report.traffic.devices.length > 0 ? (
+                  <div className="space-y-3 text-xs">
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      {report.traffic.devices.map((d, idx) => (
+                        <div key={idx} className="p-2 rounded-lg bg-[#F5F5F7] border border-[#E5E5EA]">
+                          <span className="block font-bold font-tabular text-[#1D1D1F] text-sm">
+                            {d.views.toLocaleString()}
+                          </span>
+                          <span className="text-[11px] text-[#6E6E73] capitalize">{d.device}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#86868B] italic">No device data processed yet</p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] flex items-center justify-between text-xs text-[#6E6E73]">
+            <span>First-party database view counter:</span>
+            <span className="font-semibold text-[#1D1D1F] font-tabular">
+              {totalFirstPartyViews.toLocaleString()} total reads recorded in Cloud Firestore
+            </span>
+          </div>
+        </div>
+      )}
+
+      {(activeSection === 'all' || activeSection === 'search') && (
+        <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 sm:p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E5E5EA]">
+            <div>
+              <h3 className="text-lg font-semibold text-[#1D1D1F] flex items-center gap-2">
+                <Search className="w-5 h-5 text-[#0071E3]" />
+                <span>Search Performance (Google Search Console 28d)</span>
               </h3>
-              <div className="inline-flex bg-[#F5F5F7] p-1 rounded-xl">
-                <button
-                  type="button"
-                  onClick={() => setGeoMode('countries')}
-                  className={`px-3 py-1.5 rounded-lg text-sm font-medium cursor-pointer ${
-                    geoMode === 'countries'
-                      ? 'bg-white text-[#1D1D1F] shadow-xs'
-                      : 'text-[#6E6E73] hover:text-[#1D1D1F]'
-                  }`}
-                >
-                  Countries
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGeoMode('cities')}
-                  className={`px-3 py-1.5 rounded-lg text-sm font-medium cursor-pointer ${
-                    geoMode === 'cities'
-                      ? 'bg-white text-[#1D1D1F] shadow-xs'
-                      : 'text-[#6E6E73] hover:text-[#1D1D1F]'
-                  }`}
-                >
-                  Cities
-                </button>
+              <p className="text-xs text-[#6E6E73] mt-0.5">
+                Total clicks, search impressions, click-through rate, and Google ranking positions.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
+            <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
+              <span className="text-xs font-medium text-[#6E6E73] block">Total Search Clicks</span>
+              <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#0071E3] mt-1 block">
+                {report?.search.totals.clicks.toLocaleString() ?? '—'}
+              </span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
+              <span className="text-xs font-medium text-[#6E6E73] block">Total Impressions</span>
+              <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#1D1D1F] mt-1 block">
+                {report?.search.totals.impressions.toLocaleString() ?? '—'}
+              </span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
+              <span className="text-xs font-medium text-[#6E6E73] block">Average CTR</span>
+              <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#1D1D1F] mt-1 block">
+                {report?.search.totals.ctr ? `${(report.search.totals.ctr * 100).toFixed(1)}%` : '—'}
+              </span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
+              <span className="text-xs font-medium text-[#6E6E73] block">Average Position</span>
+              <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#1D1D1F] mt-1 block">
+                {report?.search.totals.position ? `#${report.search.totals.position.toFixed(1)}` : '—'}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 rounded-xl border border-[#E5E5EA] space-y-3">
+              <span className="text-xs font-semibold text-[#6E6E73] block uppercase tracking-wider">
+                Top Google Search Queries
+              </span>
+              {report && report.search.topQueries.length > 0 ? (
+                <div className="space-y-2 max-h-60 overflow-y-auto text-xs">
+                  {report.search.topQueries.map((q, idx) => (
+                    <div key={idx} className="flex items-center justify-between gap-3 pb-1.5 border-b border-[#F5F5F7] last:border-0">
+                      <span className="font-medium text-[#1D1D1F] truncate" title={q.query}>
+                        {q.query}
+                      </span>
+                      <div className="flex items-center gap-3 shrink-0 text-right font-tabular">
+                        <span className="text-[#0071E3] font-semibold">{q.clicks} clicks</span>
+                        <span className="text-[#86868B]">{q.impressions} imp</span>
+                        <span className="text-[#6E6E73]">#{q.position.toFixed(1)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[#86868B] italic">No search query data available yet</p>
+              )}
+            </div>
+
+            <div className="p-4 rounded-xl border border-[#E5E5EA] space-y-3">
+              <span className="text-xs font-semibold text-[#6E6E73] block uppercase tracking-wider">
+                Top Google Search Landing Pages
+              </span>
+              {report && report.search.topPages.length > 0 ? (
+                <div className="space-y-2 max-h-60 overflow-y-auto text-xs">
+                  {report.search.topPages.map((p, idx) => (
+                    <div key={idx} className="flex items-center justify-between gap-3 pb-1.5 border-b border-[#F5F5F7] last:border-0">
+                      <span className="font-medium text-[#1D1D1F] truncate" title={p.page}>
+                        {p.page}
+                      </span>
+                      <div className="flex items-center gap-3 shrink-0 text-right font-tabular">
+                        <span className="text-[#0071E3] font-semibold">{p.clicks} clicks</span>
+                        <span className="text-[#86868B]">{p.impressions} imp</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[#86868B] italic">No landing page search data available yet</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {(activeSection === 'all' || activeSection === 'indexing') && (
+        <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 sm:p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E5E5EA]">
+            <div>
+              <h3 className="text-lg font-semibold text-[#1D1D1F] flex items-center gap-2">
+                <FileCheck className="w-5 h-5 text-[#0071E3]" />
+                <span>Google Indexing &amp; Sitemap Status</span>
+              </h3>
+              <p className="text-xs text-[#6E6E73] mt-0.5">
+                URL Inspection status for published articles &amp; sitemap submission logs.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-[#1D1D1F]">/sitemap.xml</span>
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Submitted</span>
+                </span>
+              </div>
+              <p className="text-xs text-[#6E6E73]">
+                Full publication XML sitemap. Automatically submitted on article publish, update, and delete.
+              </p>
+              <div className="pt-2 border-t border-[#E5E5EA] flex items-center justify-between text-xs text-[#6E6E73]">
+                <a href="/sitemap.xml" target="_blank" rel="noopener noreferrer" className="text-[#0071E3] hover:underline font-medium">
+                  Open Sitemap
+                </a>
+                <span>All Published Articles</span>
               </div>
             </div>
 
-            <div className="flex-1 overflow-x-auto max-h-[340px] overflow-y-auto">
-              {visitsUnavailable ? (
-                <div className="p-8 text-center text-[15px] text-[#6E6E73]">
-                  Data unavailable. {!hasGoogleAdmin ? 'Sign in with a verified admin account to view location visits.' : visitsError}
-                </div>
-              ) : loadingVisits && !visitsLoaded ? (
-                <div className="p-8 text-center text-[15px] text-[#6E6E73]">
-                  Loading visitor locations...
-                </div>
-              ) : sortedGeoRows.length === 0 ? (
-                <div className="p-8 text-center text-[15px] text-[#6E6E73]">
-                  No location visits recorded yet.
-                </div>
-              ) : (
-                <table className="w-full text-left">
-                  <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73] sticky top-0">
+            <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-[#1D1D1F]">/news-sitemap.xml</span>
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Google News Active</span>
+                </span>
+              </div>
+              <p className="text-xs text-[#6E6E73]">
+                Google News protocol XML sitemap listing news stories published within the past 48 hours.
+              </p>
+              <div className="pt-2 border-t border-[#E5E5EA] flex items-center justify-between text-xs text-[#6E6E73]">
+                <a href="/news-sitemap.xml" target="_blank" rel="noopener noreferrer" className="text-[#0071E3] hover:underline font-medium">
+                  Open News Sitemap
+                </a>
+                <span>Past 48h Stories</span>
+              </div>
+            </div>
+          </div>
+
+          {report && report.sitemaps.recentSubmissions.length > 0 && (
+            <div className="space-y-2">
+              <span className="text-xs font-semibold text-[#6E6E73] block uppercase tracking-wider">
+                Recent Automated Sitemap Submissions
+              </span>
+              <div className="rounded-xl border border-[#E5E5EA] overflow-hidden max-h-44 overflow-y-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-[#6E6E73] font-medium">
                     <tr>
-                      <th className="py-3 px-4">
-                        <button
-                          type="button"
-                          onClick={() => toggleGeoSort('name')}
-                          className="inline-flex items-center gap-1 cursor-pointer hover:text-[#1D1D1F]"
-                        >
-                          <span>{geoMode === 'countries' ? 'Country' : 'City'}</span>
-                          <ArrowUpDown className="w-3.5 h-3.5" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => toggleGeoSort('visits')}
-                          className="inline-flex items-center gap-1 cursor-pointer hover:text-[#1D1D1F]"
-                        >
-                          <span>Visits</span>
-                          <ArrowUpDown className="w-3.5 h-3.5" />
-                        </button>
-                      </th>
-                      <th className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => toggleGeoSort('share')}
-                          className="inline-flex items-center gap-1 cursor-pointer hover:text-[#1D1D1F]"
-                        >
-                          <span>Share</span>
-                          <ArrowUpDown className="w-3.5 h-3.5" />
-                        </button>
-                      </th>
+                      <th className="py-2 px-3">Time</th>
+                      <th className="py-2 px-3">Trigger</th>
+                      <th className="py-2 px-3">Sitemaps</th>
+                      <th className="py-2 px-3">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E5E5EA] text-[15px]">
-                    {sortedGeoRows.slice(0, 12).map((row) => {
-                      const label =
-                        geoMode === 'countries'
-                          ? `${row.country} (${row.countryCode})`
-                          : `${'city' in row ? row.city : ''}, ${row.countryCode}`;
+                  <tbody className="divide-y divide-[#E5E5EA]">
+                    {report.sitemaps.recentSubmissions.slice(0, 8).map((log, idx) => {
+                      const allOk = log.sitemaps.every((s) => s.ok);
                       return (
-                        <tr key={label} className="hover:bg-[#F5F5F7]/60">
-                          <td className="py-3 px-4 font-medium text-[#1D1D1F] truncate max-w-[170px]">
-                            {label}
+                        <tr key={idx} className="hover:bg-[#F5F5F7]/50">
+                          <td className="py-2 px-3 text-[#1D1D1F] whitespace-nowrap">
+                            {formatRelativeTime(log.timestampMs)}
                           </td>
-                          <td className="py-3 px-3 text-right font-tabular font-semibold text-[#1D1D1F]">
-                            {row.visits.toLocaleString()}
+                          <td className="py-2 px-3 font-medium capitalize text-[#0071E3]">
+                            {log.trigger}
                           </td>
-                          <td className="py-3 px-4 text-right font-tabular text-[#6E6E73]">
-                            {row.sharePct.toFixed(1)}%
+                          <td className="py-2 px-3 text-[#6E6E73]">
+                            {log.sitemaps.length} sitemaps submitted
+                          </td>
+                          <td className="py-2 px-3">
+                            {allOk ? (
+                              <span className="text-[#15803D] font-medium">Success (200)</span>
+                            ) : (
+                              <span className="text-[#DC2626] font-medium">Partial/Error</span>
+                            )}
                           </td>
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Traffic Sources + Device Breakdown */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E5E5EA]">
-              <h3 className="text-xl font-semibold text-[#1D1D1F]">Traffic Sources</h3>
-              <span className="text-sm text-[#6E6E73]">Where readers come from</span>
-            </div>
-            {visitsUnavailable ? (
-              <p className="text-[15px] text-[#6E6E73] py-2">
-                Data unavailable.
-              </p>
-            ) : loadingVisits && !visitsLoaded ? (
-              <p className="text-[15px] text-[#6E6E73] py-2">Loading traffic sources...</p>
-            ) : trafficSources.length === 0 ? (
-              <p className="text-[15px] text-[#6E6E73] py-2">No visits recorded yet.</p>
-            ) : (
-              <div className="space-y-3.5">
-                {trafficSources.map((src) => (
-                  <div key={src.source} className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[15px]">
-                      <span className="font-medium text-[#1D1D1F]">{src.source}</span>
-                      <span className="font-tabular text-[#6E6E73]">
-                        {src.count.toLocaleString()} ({src.pct.toFixed(1)}%)
-                      </span>
-                    </div>
-                    <div className="w-full h-2 rounded-full bg-[#F5F5F7] overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-[#0071E3]"
-                        style={{ width: `${Math.max(4, src.pct)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
               </div>
-            )}
-          </div>
-
-          <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E5E5EA]">
-              <h3 className="text-xl font-semibold text-[#1D1D1F]">Devices</h3>
-              <span className="text-sm text-[#6E6E73]">Mobile vs Desktop</span>
-            </div>
-            {visitsUnavailable ? (
-              <p className="text-[15px] text-[#6E6E73] py-2">
-                Data unavailable.
-              </p>
-            ) : loadingVisits && !visitsLoaded ? (
-              <p className="text-[15px] text-[#6E6E73] py-2">Loading device data...</p>
-            ) : totalLoggedVisits === 0 ? (
-              <p className="text-[15px] text-[#6E6E73] py-2">No visits recorded yet.</p>
-            ) : (
-              <div className="space-y-4 pt-1">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[15px]">
-                    <span className="inline-flex items-center gap-2 font-medium text-[#1D1D1F]">
-                      <Smartphone className="w-4 h-4 text-[#0071E3]" />
-                      <span>Mobile</span>
-                    </span>
-                    <span className="font-tabular text-[#6E6E73]">
-                      {deviceSplit.mobile.toLocaleString()} ({deviceSplit.mobilePct.toFixed(1)}%)
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 rounded-full bg-[#F5F5F7] overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-[#0071E3]"
-                      style={{
-                        width: `${deviceSplit.mobile > 0 ? Math.max(4, deviceSplit.mobilePct) : 0}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[15px]">
-                    <span className="inline-flex items-center gap-2 font-medium text-[#1D1D1F]">
-                      <Monitor className="w-4 h-4 text-[#1D1D1F]" />
-                      <span>Desktop</span>
-                    </span>
-                    <span className="font-tabular text-[#6E6E73]">
-                      {deviceSplit.desktop.toLocaleString()} ({deviceSplit.desktopPct.toFixed(1)}%)
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 rounded-full bg-[#F5F5F7] overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-[#1D1D1F]"
-                      style={{
-                        width: `${deviceSplit.desktop > 0 ? Math.max(4, deviceSplit.desktopPct) : 0}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* TOP PERFORMING ARTICLES */}
-      <section className="bg-white border border-[#E5E5EA] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.03)] overflow-hidden">
-        <div className="px-6 py-4 border-b border-[#E5E5EA] flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-xl font-semibold text-[#1D1D1F]">Top Performing Articles</h3>
-            <p className="text-sm text-[#6E6E73] mt-0.5 font-tabular">
-              {publishedArticlesSorted.length.toLocaleString()} published articles ·{' '}
-              {totalPublishedArticleViews.toLocaleString()} total article views
-              {visitsLoaded && !visitsUnavailable
-                ? ` · ${totalLoggedVisits.toLocaleString()} logged page visits`
-                : ''}
-            </p>
-          </div>
-          {publishedArticlesSorted.length > 10 && (
-            <button
-              type="button"
-              onClick={() => setShowAllTopArticles((prev) => !prev)}
-              className="min-h-[36px] px-3.5 rounded-lg text-sm font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] cursor-pointer"
-            >
-              {showAllTopArticles
-                ? 'Show top 10'
-                : `Show all (${publishedArticlesSorted.length.toLocaleString()})`}
-            </button>
-          )}
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left">
-            <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-sm font-medium text-[#6E6E73]">
-              <tr>
-                <th className="py-3.5 px-5">Article</th>
-                <th className="py-3.5 px-4 text-right">Article Views</th>
-                <th className="py-3.5 px-4 text-right">Live Now</th>
-                <th className="py-3.5 px-4 text-right">Avg Time</th>
-                <th className="py-3.5 px-4">Top Source</th>
-                <th className="py-3.5 px-5 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E5E5EA] text-[15px]">
-              {topArticles.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-10 text-center text-[#6E6E73]">
-                    No published articles yet.
-                  </td>
-                </tr>
-              ) : (
-                topArticles.map((art) => {
-                  const liveReaders =
-                    articleMetricsMap.liveReadersBySlug.get(art.slug) || 0;
-                  const dwellStat = articleMetricsMap.dwellBySlug.get(art.slug);
-                  const avgDwell =
-                    dwellStat && dwellStat.count > 0
-                      ? dwellStat.sum / dwellStat.count
-                      : null;
-                  const topSource = visitsUnavailable
-                    ? 'Data unavailable'
-                    : articleMetricsMap.topSourceBySlug.get(art.slug) || '—';
-
-                  return (
-                    <tr key={art.id} className="hover:bg-[#F5F5F7]/60">
-                      <td className="py-3.5 px-5 max-w-sm">
-                        <Link
-                          to={`/post/${art.slug}`}
-                          className="font-medium text-[#1D1D1F] hover:text-[#0071E3] block truncate"
-                        >
-                          {art.title}
-                        </Link>
-                        <div className="text-[13px] text-[#6E6E73]">
-                          {art.categoryName || 'News'}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-tabular font-semibold text-[#1D1D1F] whitespace-nowrap">
-                        {art.hasViewData ? (
-                          art.viewsCount.toLocaleString()
-                        ) : (
-                          <span className="text-[13px] font-normal text-[#86868B]">
-                            No view data recorded
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-tabular whitespace-nowrap">
-                        {liveUnavailable ? (
-                          <span className="text-[13px] text-[#86868B]">Data unavailable</span>
-                        ) : liveReaders > 0 ? (
-                          <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D]">
-                            <span className="w-2 h-2 rounded-full bg-[#16A34A]" />
-                            {liveReaders.toLocaleString()}
-                          </span>
-                        ) : (
-                          <span className="text-[#86868B]">0</span>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-tabular text-[#6E6E73] whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1.5 justify-end">
-                          <Clock className="w-3.5 h-3.5" />
-                          {visitsUnavailable ? 'Data unavailable' : formatDwellSeconds(avgDwell)}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-[#1D1D1F] whitespace-nowrap">
-                        {topSource}
-                      </td>
-                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <Link
-                            to={`/post/${art.slug}`}
-                            className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5EA] text-[#6E6E73] hover:text-[#0071E3]"
-                            ariaLabel={`Open ${art.title}`}
-                          >
-                            <ExternalLink className="w-4 h-4" />
-                          </Link>
-                          {onEditArticle && (
-                            <button
-                              type="button"
-                              onClick={() => onEditArticle(art)}
-                              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[#E5E5EA] text-[#6E6E73] hover:text-[#1D1D1F] cursor-pointer"
-                              aria-label={`Edit ${art.title}`}
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* GOOGLE ANALYTICS & SEARCH CONSOLE SETTINGS */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <form
-          onSubmit={handleSaveGoogleSeo}
-          className="lg:col-span-6 bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5"
-        >
-          <div className="pb-3 border-b border-[#E5E5EA] flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h3 className="text-xl font-semibold text-[#1D1D1F]">
-                Google Analytics &amp; Search Console
-              </h3>
-              <p className="text-sm text-[#6E6E73] mt-1">
-                Configure your GA4 Measurement ID and Search Console property URL. Changes apply to all public pages right away.
-              </p>
-            </div>
-            {hasGoogleAdmin && (
-              <span
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#ECFDF5] border border-[#A7F3D0] text-[#15803D] shrink-0"
-                title="Verified admin session active"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Admin Session Active</span>
-              </span>
-            )}
-          </div>
-
-          {seoError && (
-            <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm font-medium text-[#DC2626]">
-              {seoError}
             </div>
           )}
 
-          <div>
-            <label
-              htmlFor="analytics-ga4-id"
-              className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
-            >
-              <LineChart className="w-4 h-4 text-[#0071E3]" />
-              <span>Google Analytics 4 (GA4) ID</span>
-            </label>
-            <input
-              id="analytics-ga4-id"
-              type="text"
-              value={ga4Input}
-              onChange={(e) => setGa4Input(e.target.value)}
-              placeholder="G-XXXXXXXXXX"
-              className={inputClass}
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="analytics-gsc-url"
-              className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
-            >
-              <Globe className="w-4 h-4 text-[#0071E3]" />
-              <span>Search Console Property URL</span>
-            </label>
-            <input
-              id="analytics-gsc-url"
-              type="text"
-              value={gscUrlInput}
-              onChange={(e) => setGscUrlInput(e.target.value)}
-              placeholder="https://trendkhabar.com/"
-              className={inputClass}
-            />
-            <p className="text-[13px] text-[#6E6E73] mt-1">
-              Domain ownership verified via DNS provider.
-            </p>
-          </div>
-
-          <div>
-            <label
-              htmlFor="analytics-gsc-tag"
-              className="flex items-center gap-2 text-sm font-medium text-[#1D1D1F] mb-1.5"
-            >
-              <Search className="w-4 h-4 text-[#0071E3]" />
-              <span>Search Console Verification Meta Tag (Optional)</span>
-            </label>
-            <input
-              id="analytics-gsc-tag"
-              type="text"
-              value={gscTagInput}
-              onChange={(e) => setGscTagInput(e.target.value)}
-              placeholder="Optional — not required for DNS-verified properties"
-              className={inputClass}
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3 pt-1">
-            <button
-              type="submit"
-              disabled={savingSeo || !siteSettings}
-              className="min-h-[44px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50"
-            >
-              {savingSeo ? 'Saving...' : 'Save SEO Settings'}
-            </button>
-            {seoSaved && (
-              <span className="inline-flex items-center gap-1.5 text-sm font-medium text-[#15803D] bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-3.5 py-2">
-                <Check className="w-4 h-4" />
-                <span>Settings Saved</span>
-              </span>
-            )}
-          </div>
-        </form>
-
-        <div className="lg:col-span-6 space-y-6">
-          <section className="rounded-2xl border border-[#E5E5EA] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[#E5E5EA]">
-              <div>
-                <h3 className="text-lg font-semibold text-[#1D1D1F] flex items-center gap-2">
-                  <Activity className="w-5 h-5 text-[#0071E3]" />
-                  <span>GA4 Diagnostic Event Tester</span>
-                </h3>
-                <p className="text-sm text-[#6E6E73] mt-1">
-                  Send a test event with <code>debug_mode</code> enabled to confirm your GA4 tag loads and fires in production.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={testingGa4 || !siteSettings}
-                onClick={() => void handleRunGa4Diagnostic()}
-                className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-xl text-sm font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50 whitespace-nowrap"
-              >
-                <Send className="w-4 h-4" />
-                <span>{testingGa4 ? 'Testing...' : 'Send Test Event'}</span>
-              </button>
-            </div>
-
-            {!ga4Report ? (
-              <div className="rounded-xl bg-[#F5F5F7] px-4 py-3.5 text-sm text-[#6E6E73] leading-relaxed">
-                {siteSettings?.ga4MeasurementId ? (
-                  <>
-                    Active Measurement ID:{' '}
-                    <span className="font-tabular font-semibold text-[#1D1D1F]">
-                      {siteSettings.ga4MeasurementId}
-                    </span>
-                    . Click <span className="font-medium text-[#1D1D1F]">Send Test Event</span> to verify script injection,{' '}
-                    <code>dataLayer</code> dispatch, and outgoing analytics collection.
-                  </>
-                ) : (
-                  'Save a valid GA4 Measurement ID (G-XXXXXXXXXX) on the left, then click Send Test Event to verify collection.'
-                )}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div
-                  className={`rounded-xl border px-4 py-3 text-sm font-medium ${
-                    ga4Report.overallStatus === 'pass'
-                      ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#15803D]'
-                      : ga4Report.overallStatus === 'warn'
-                        ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
-                        : 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+          <div className="space-y-3 pt-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 p-1 bg-[#F5F5F7] rounded-xl border border-[#E5E5EA] text-xs font-medium">
+                <button
+                  type="button"
+                  onClick={() => setIndexingFilter('all')}
+                  className={`min-h-[28px] px-3 rounded-lg transition-colors cursor-pointer ${
+                    indexingFilter === 'all'
+                      ? 'bg-white text-[#1D1D1F] shadow-xs'
+                      : 'text-[#6E6E73] hover:text-[#1D1D1F]'
                   }`}
                 >
-                  <div>{ga4Report.summary}</div>
-                  <div className="text-[12px] font-tabular opacity-85 mt-1">
-                    Event: {ga4Report.eventName} · Host: {ga4Report.hostname} ·{' '}
-                    {new Date(ga4Report.timestampIso).toLocaleTimeString()}
-                  </div>
-                </div>
-
-                <ul className="divide-y divide-[#E5E5EA] rounded-xl border border-[#E5E5EA]">
-                  {ga4Report.checks.map((chk) => (
-                    <li key={chk.id} className="px-4 py-3 flex items-start gap-3 text-sm">
-                      {chk.status === 'pass' ? (
-                        <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0 mt-0.5" />
-                      ) : chk.status === 'warn' ? (
-                        <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
-                      ) : (
-                        <XCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
-                      )}
-                      <div className="min-w-0">
-                        <div className="font-semibold text-[#1D1D1F]">{chk.label}</div>
-                        <div className="text-[#6E6E73] text-[13px] mt-0.5 leading-relaxed break-words">
-                          {chk.detail}
-                        </div>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
+                  All ({articlesWithInspection.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIndexingFilter('indexed')}
+                  className={`min-h-[28px] px-3 rounded-lg transition-colors cursor-pointer ${
+                    indexingFilter === 'indexed'
+                      ? 'bg-white text-[#1D1D1F] shadow-xs'
+                      : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+                  }`}
+                >
+                  Indexed ({articlesWithInspection.filter((i) => i.status === 'indexed').length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIndexingFilter('issues')}
+                  className={`min-h-[28px] px-3 rounded-lg transition-colors cursor-pointer ${
+                    indexingFilter === 'issues'
+                      ? 'bg-white text-[#1D1D1F] shadow-xs'
+                      : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+                  }`}
+                >
+                  Issues ({articlesWithInspection.filter((i) => i.status === 'errors' || i.status === 'crawled-not-indexed').length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIndexingFilter('pending')}
+                  className={`min-h-[28px] px-3 rounded-lg transition-colors cursor-pointer ${
+                    indexingFilter === 'pending'
+                      ? 'bg-white text-[#1D1D1F] shadow-xs'
+                      : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+                  }`}
+                >
+                  Pending ({articlesWithInspection.filter((i) => i.status === 'pending' || i.status === 'discovered-not-indexed').length})
+                </button>
               </div>
-            )}
-          </section>
 
-          <IndexingServiceAccountBox />
+              <div className="relative min-w-[220px]">
+                <Search className="w-3.5 h-3.5 text-[#86868B] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={articleSearchQuery}
+                  onChange={(e) => setArticleSearchQuery(e.target.value)}
+                  placeholder="Filter articles..."
+                  className="w-full min-h-[34px] pl-8.5 pr-3 rounded-xl border border-[#D2D2D7] bg-[#F5F5F7] text-xs text-[#1D1D1F] placeholder:text-[#86868B] focus:bg-white focus:outline-none focus:border-[#0071E3]"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#E5E5EA] overflow-hidden">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#F5F5F7] border-b border-[#E5E5EA] text-[#6E6E73] font-medium">
+                  <tr>
+                    <th className="py-3 px-4">Article</th>
+                    <th className="py-3 px-3">Google Status</th>
+                    <th className="py-3 px-3">Last Crawled</th>
+                    <th className="py-3 px-3">Verdict &amp; Issues</th>
+                    <th className="py-3 px-3 text-right">Search Clicks</th>
+                    <th className="py-3 px-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5E5EA]">
+                  {filteredArticles.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-[#86868B]">
+                        No matching articles found in this indexing view.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredArticles.map(({ article, inspection, searchClicks, status }) => (
+                      <tr key={article.id} className="hover:bg-[#F5F5F7]/50 transition-colors">
+                        <td className="py-3 px-4 max-w-xs">
+                          <span className="font-medium text-[#1D1D1F] block truncate" title={article.title}>
+                            {article.title}
+                          </span>
+                          <span className="text-[11px] text-[#6E6E73]">
+                            {article.publishedAt ? new Date(article.publishedAt).toLocaleDateString() : 'Draft'} · {article.categoryName}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          {status === 'indexed' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0]">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Indexed</span>
+                            </span>
+                          ) : status === 'crawled-not-indexed' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]">
+                              <span>Crawled — Excluded</span>
+                            </span>
+                          ) : status === 'discovered-not-indexed' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE]">
+                              <span>Discovered</span>
+                            </span>
+                          ) : status === 'errors' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]">
+                              <AlertCircle className="w-3 h-3" />
+                              <span>Error</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#F4F4F5] text-[#52525B] border border-[#E4E4E7]">
+                              <span>Pending</span>
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap text-[#6E6E73] font-tabular">
+                          {inspection?.lastCrawlTime
+                            ? new Date(inspection.lastCrawlTime).toLocaleDateString()
+                            : '—'}
+                        </td>
+                        <td className="py-3 px-3 text-[#1D1D1F] max-w-xs truncate" title={inspection?.issueSummary || inspection?.coverageState || 'No issues'}>
+                          {inspection?.issueSummary ? (
+                            <span className="text-[#DC2626] font-medium">{inspection.issueSummary}</span>
+                          ) : (
+                            <span className="text-[#6E6E73]">{inspection?.coverageState || 'Submitted in sitemap'}</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right font-tabular font-medium text-[#1D1D1F]">
+                          {searchClicks > 0 ? searchClicks.toLocaleString() : '—'}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => onEditArticle?.(article)}
+                            className="text-[#0071E3] hover:underline font-medium cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
-      </section>
-
+      )}
     </div>
   );
 }

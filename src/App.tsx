@@ -101,28 +101,21 @@ function AppRoutes({ initialBootstrap }: { initialBootstrap: BootstrapData | nul
     return trackPublicPageView({ path: pathname });
   }, [pathname]);
 
-  const headIntegrations = (
-    <GoogleIntegrationsHead
-      ga4MeasurementId={bootstrap?.settings?.ga4MeasurementId}
-      gscVerificationTag={bootstrap?.settings?.gscVerificationTag}
-      pathname={pathname}
-    />
-  );
-
   if (pathname === '/admin' || pathname.startsWith('/admin/')) {
     return (
-      <>
-        {headIntegrations}
-        <Suspense fallback={<RouteLoadingFallback dark />}>
-          <AdminDashboardPage onRefreshBootstrap={refreshBootstrapFromServer} />
-        </Suspense>
-      </>
+      <Suspense fallback={<RouteLoadingFallback dark />}>
+        <AdminDashboardPage onRefreshBootstrap={refreshBootstrapFromServer} />
+      </Suspense>
     );
   }
 
   return (
     <>
-      {headIntegrations}
+      <GoogleIntegrationsHead
+        ga4MeasurementId={bootstrap?.settings?.ga4MeasurementId}
+        gscVerificationTag={bootstrap?.settings?.gscVerificationTag}
+        pathname={pathname}
+      />
       <PublicNewsApp pathname={pathname} bootstrap={bootstrap} />
     </>
   );

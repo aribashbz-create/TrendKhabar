@@ -1,8 +1,10 @@
 import {
+  authorToSlug,
   buildLlmsFullTxt,
   buildLlmsTxt,
   buildNewsSitemapResult,
   buildRobotsTxt,
+  buildRssXml,
   buildSitemapXml,
   createNewsletterSignupDoc,
   createPendingCommentDoc,
@@ -13,6 +15,15 @@ import {
   routeExistsInSnapshot,
   verifyAuthorizedFirebaseAdminBearer,
 } from '../server/seoService.ts';
+import {
+  appendSitemapSubmissionLog,
+  checkGoogleConnectionsHealth,
+  fetchGa4RealtimeSnapshot,
+  fetchGa4TrafficSnapshot,
+  loadCachedSeoReport,
+  runFullSeoSync,
+  submitSitemapsToGsc,
+} from '../server/googleAnalyticsGsc.ts';
 
 type PagesContext = {
   request: Request;
@@ -59,17 +70,169 @@ async function requireAdmin(request: Request): Promise<boolean> {
   return Boolean(await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined));
 }
 
+async function isAuthorizedCronCaller(request: Request, env: Record<string, string | undefined>): Promise<boolean> {
+  const cronSecret = (env.CRON_SECRET || '').trim();
+  const authHeader = request.headers.get('Authorization') || '';
+  if (cronSecret && authHeader === `Bearer ${cronSecret}`) {
+    return true;
+  }
+  return requireAdmin(request);
+}
+
 async function handleApi(context: PagesContext): Promise<Response> {
-  const { request } = context;
+  const { request, env } = context;
   const url = new URL(request.url);
   const { pathname } = url;
+  const baseUrl = getBaseUrl(request, env);
 
   if (pathname === '/api/seo/invalidate-cache' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
     if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
     invalidateSeoSnapshotCache();
-    return json({ ok: true });
+
+    let gscResult: unknown = null;
+    const body = (await request.json().catch(() => ({}))) as { submitGsc?: boolean; trigger?: string };
+    const shouldSubmitGsc = url.searchParams.get('submitGsc') === '1' || Boolean(body.submitGsc);
+    if (shouldSubmitGsc) {
+      try {
+        const snap = await getPublicSeoSnapshot().catch(() => null);
+        const trigger = typeof body.trigger === 'string' ? body.trigger : 'cache-invalidation';
+        const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
+        await appendSitemapSubmissionLog(entry, {
+          adminBearerHeader: request.headers.get('Authorization') || undefined,
+          env,
+        });
+        gscResult = entry;
+      } catch (gscErr) {
+        console.warn('[TrendKhabar Invalidate Cache] GSC submit failed non-blockingly:', gscErr);
+      }
+    }
+    return json({ ok: true, gsc: gscResult });
   }
+
+  if (pathname === '/api/admin/seo/health' && request.method === 'GET') {
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    try {
+      const snap = await getPublicSeoSnapshot().catch(() => null);
+      const health = await checkGoogleConnectionsHealth(env, snap?.settings);
+      return json(health);
+    } catch (err) {
+      return json({ error: err instanceof Error ? err.message : 'Unable to check Google connections health.' }, 500);
+    }
+  }
+
+  if (pathname === '/api/admin/seo-reports' && request.method === 'GET') {
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    try {
+      const snap = await getPublicSeoSnapshot().catch(() => null);
+      const report = await loadCachedSeoReport({
+        env,
+        settingsFallback: snap?.settings,
+        adminBearerHeader: request.headers.get('Authorization') || undefined,
+      });
+      return json(report);
+    } catch (err) {
+      return json({ error: err instanceof Error ? err.message : 'Unable to load SEO reports.' }, 500);
+    }
+  }
+
+  if (pathname === '/api/admin/seo-reports/sync' && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    try {
+      const snap = await getPublicSeoSnapshot();
+      const report = await runFullSeoSync({
+        baseUrl,
+        articles: snap.posts,
+        settingsFallback: snap.settings,
+        env,
+        adminBearerHeader: request.headers.get('Authorization') || undefined,
+      });
+      return json(report);
+    } catch (err) {
+      return json({ error: err instanceof Error ? err.message : 'SEO reports sync failed.' }, 500);
+    }
+  }
+
+  if (pathname === '/api/admin/ga4/realtime' && request.method === 'GET') {
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    try {
+      const snap = await getPublicSeoSnapshot().catch(() => null);
+      const snapshot = await fetchGa4RealtimeSnapshot(env, snap?.settings);
+      return json(snapshot);
+    } catch (err) {
+      return json({ error: err instanceof Error ? err.message : 'Unable to fetch GA4 Realtime.' }, 500);
+    }
+  }
+
+  if (pathname === '/api/admin/ga4/traffic' && request.method === 'GET') {
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    try {
+      const snap = await getPublicSeoSnapshot().catch(() => null);
+      const snapshot = await fetchGa4TrafficSnapshot(env, snap?.settings);
+      return json(snapshot);
+    } catch (err) {
+      return json({ error: err instanceof Error ? err.message : 'Unable to fetch GA4 traffic.' }, 500);
+    }
+  }
+
+  if (pathname === '/api/admin/gsc/submit-sitemaps' && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    try {
+      invalidateSeoSnapshotCache();
+      const snap = await getPublicSeoSnapshot().catch(() => null);
+      const body = (await request.json().catch(() => ({}))) as { trigger?: string };
+      const trigger = typeof body?.trigger === 'string' ? body.trigger : 'manual';
+      const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
+      await appendSitemapSubmissionLog(entry, {
+        adminBearerHeader: request.headers.get('Authorization') || undefined,
+        env,
+      });
+      return json({ ok: true, entry });
+    } catch (err) {
+      return json({ error: err instanceof Error ? err.message : 'Unable to submit sitemaps.' }, 500);
+    }
+  }
+
+  if (pathname === '/api/cron/seo-sync') {
+    if (request.method !== 'POST' && request.method !== 'GET') {
+      return json({ error: 'Method not allowed.' }, 405);
+    }
+    if (!(await isAuthorizedCronCaller(request, env))) {
+      return json({ error: 'Unauthorized: invalid or missing CRON_SECRET / admin token.' }, 401);
+    }
+    try {
+      invalidateSeoSnapshotCache();
+      const snap = await getPublicSeoSnapshot();
+      const [report, sitemapEntry] = await Promise.all([
+        runFullSeoSync({
+          baseUrl,
+          articles: snap.posts,
+          settingsFallback: snap.settings,
+          env,
+          adminBearerHeader: request.headers.get('Authorization') || undefined,
+        }),
+        submitSitemapsToGsc(baseUrl, 'daily-cron', env, snap.settings),
+      ]);
+      await appendSitemapSubmissionLog(sitemapEntry, {
+        adminBearerHeader: request.headers.get('Authorization') || undefined,
+        env,
+      });
+      return json({
+        ok: true,
+        syncedAtMs: report.syncedAtMs,
+        articlesInspected: report.indexing.items.length,
+        sitemapSubmission: sitemapEntry,
+        message: 'Daily SEO sync and sitemaps submission complete.',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Daily SEO cron sync failed.';
+      console.error('[TrendKhabar Daily SEO Cron]', msg);
+      return json({ error: msg }, 500);
+    }
+  }
+
   if (pathname === '/api/newsletter/subscribe' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
     const body = (await request.json().catch(() => ({}))) as {
@@ -222,7 +385,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     });
   }
   const sitemapShard = pathname.match(/^\/sitemap-([1-9]\d*)\.xml$/);
-  if (['/sitemap.xml', '/news-sitemap.xml', '/llms.txt', '/llms-full.txt'].includes(pathname) || sitemapShard) {
+  if (['/sitemap.xml', '/news-sitemap.xml', '/rss.xml', '/llms.txt', '/llms-full.txt'].includes(pathname) || sitemapShard) {
     try {
       const snapshot = await getPublicSeoSnapshot();
       if (pathname === '/news-sitemap.xml') {
@@ -246,13 +409,18 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       }
       const bodies: Record<string, string> = {
         '/sitemap.xml': buildSitemapXml(baseUrl, snapshot),
+        '/rss.xml': buildRssXml(baseUrl, snapshot),
         '/llms.txt': buildLlmsTxt(baseUrl, snapshot),
         '/llms-full.txt': buildLlmsFullTxt(baseUrl, snapshot),
       };
       const body = sitemapShard
         ? buildSitemapXml(baseUrl, snapshot, Number(sitemapShard[1]) - 1)
         : bodies[pathname];
-      const contentType = pathname.endsWith('.xml') ? 'application/xml; charset=utf-8' : 'text/plain; charset=utf-8';
+      const contentType = pathname === '/rss.xml'
+        ? 'application/rss+xml; charset=utf-8'
+        : pathname.endsWith('.xml')
+          ? 'application/xml; charset=utf-8'
+          : 'text/plain; charset=utf-8';
       return new Response(request.method === 'HEAD' ? null : body, {
         status: 200,
         headers: { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=300', ...securityHeaders },
@@ -268,12 +436,16 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   if (!contentType.includes('text/html')) return assetResponse;
 
   const snapshot = await getPublicSeoSnapshot().catch(() => null);
+  if (pathname.toLowerCase() === '/author/admin') {
+    const targetAuthorSlug = authorToSlug(snapshot?.settings.defaultAuthorName || '');
+    return Response.redirect(`${baseUrl}/author/${targetAuthorSlug}${url.search}`, 301);
+  }
   if (!snapshot) return assetResponse;
 
   const rawHtml = await assetResponse.text();
   try {
     const exists = routeExistsInSnapshot(pathname, snapshot);
-    const html = injectSeoIntoHtml(rawHtml, `${pathname}${url.search}`, baseUrl, snapshot, !exists);
+    const html = await injectSeoIntoHtml(rawHtml, `${pathname}${url.search}`, baseUrl, snapshot, !exists, context.env);
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
     headers.set('Cache-Control', 'no-store');

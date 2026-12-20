@@ -16,15 +16,17 @@
         "tagSlugs": {
           "type": "array",
           "items": { "type": "string", "maxLength": 80 },
-          "maxItems": 10
+          "maxItems": 15
         },
         "tagNames": {
           "type": "array",
           "items": { "type": "string", "maxLength": 80 },
-          "maxItems": 10
+          "maxItems": 15
         },
         "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorBio": { "type": "string", "maxLength": 400 },
+        "authorPhoto": { "type": "string", "maxLength": 1000 },
         "authorEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
         "status": { "type": "string", "enum": ["draft", "published", "scheduled"] },
         "isTrending": { "type": "boolean" },
@@ -135,6 +137,9 @@
         "ga4MeasurementId": { "type": "string", "maxLength": 40 },
         "gscVerificationTag": { "type": "string", "maxLength": 300 },
         "gscSiteUrl": { "type": "string", "maxLength": 240 },
+        "defaultAuthorName": { "type": "string", "maxLength": 120 },
+        "defaultAuthorBio": { "type": "string", "maxLength": 400 },
+        "defaultAuthorPhoto": { "type": "string", "maxLength": 1000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -214,6 +219,7 @@
         "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "title": { "type": "string", "maxLength": 120 },
         "bio": { "type": "string", "maxLength": 1000 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -373,6 +379,27 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SeoReport": {
+      "title": "SeoReport",
+      "description": "Cached Google Search Console, URL Inspection, Sitemap status, and GA4 performance reports for admin dashboard",
+      "type": "object",
+      "properties": {
+        "reportType": {
+          "type": "string",
+          "enum": ["summary", "traffic", "search", "indexing", "sitemaps", "submission-log"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ok", "partial", "unconfigured", "error"]
+        },
+        "syncedAtMs": { "type": "integer", "minimum": 0 },
+        "dateRange": { "type": "string", "maxLength": 40 },
+        "message": { "type": "string", "maxLength": 600 },
+        "data": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportType", "status", "syncedAtMs", "dateRange", "message", "data", "updatedAt"]
     }
   },
   "firestore": {
@@ -443,6 +470,10 @@
     "/pageVisits/{visitId}": {
       "schema": { "$ref": "#/entities/PageVisit" },
       "description": "Public visit logs (country, city, source, device, dwellSeconds) writable on visit and readable strictly by admin"
+    },
+    "/seo_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/SeoReport" },
+      "description": "Admin-only cached Search Console, indexing, sitemap, and GA4 performance reports"
     }
   }
 }

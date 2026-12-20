@@ -72,7 +72,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'title', 'slug', 'excerpt', 'content', 'featuredImage', 'featuredImageAlt',
           'categorySlug', 'categoryName', 'tagSlugs', 'tagNames',
-          'authorUid', 'authorName', 'authorEmail', 'status',
+          'authorUid', 'authorName', 'authorBio', 'authorPhoto', 'authorEmail', 'status',
           'isTrending', 'trendingStartedAtMs', 'trendingExpiresAtMs',
           'isBreaking', 'isFeatured', 'editorsChoice',
           'seoTitle', 'seoDescription', 'readingTimeMinutes', 'viewsCount',
@@ -86,10 +86,12 @@ service cloud.firestore {
         && data.featuredImageAlt is string && data.featuredImageAlt.size() <= 300
         && data.categorySlug is string && data.categorySlug.size() <= 80
         && data.categoryName is string && data.categoryName.size() <= 80
-        && data.tagSlugs is list && data.tagSlugs.size() <= 10
-        && data.tagNames is list && data.tagNames.size() <= 10
+        && data.tagSlugs is list && data.tagSlugs.size() <= 15
+        && data.tagNames is list && data.tagNames.size() <= 15
         && isValidId(data.authorUid)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && (!('authorBio' in data) || (data.authorBio is string && data.authorBio.size() <= 400))
+        && (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 1000))
         && data.authorEmail is string && data.authorEmail.size() >= 3 && data.authorEmail.size() <= 254
         && data.status is string && data.status in ['draft', 'published', 'scheduled']
         && data.isTrending is bool
@@ -156,7 +158,8 @@ service cloud.firestore {
           'defaultSeoTitle', 'defaultSeoDescription', 'twitterHandle',
           'commentsEnabled', 'newsletterHeading', 'newsletterSubheading',
           'tickerText', 'footerAbout', 'socialLinksJson',
-          'ga4MeasurementId', 'gscVerificationTag', 'gscSiteUrl', 'updatedAt'
+          'ga4MeasurementId', 'gscVerificationTag', 'gscSiteUrl',
+          'defaultAuthorName', 'defaultAuthorBio', 'defaultAuthorPhoto', 'updatedAt'
         ])
         && data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 120
         && data.tagline is string && data.tagline.size() <= 240
@@ -174,6 +177,9 @@ service cloud.firestore {
         && (!('ga4MeasurementId' in data) || (data.ga4MeasurementId is string && data.ga4MeasurementId.size() <= 40))
         && (!('gscVerificationTag' in data) || (data.gscVerificationTag is string && data.gscVerificationTag.size() <= 300))
         && (!('gscSiteUrl' in data) || (data.gscSiteUrl is string && data.gscSiteUrl.size() <= 240))
+        && (!('defaultAuthorName' in data) || (data.defaultAuthorName is string && data.defaultAuthorName.size() <= 120))
+        && (!('defaultAuthorBio' in data) || (data.defaultAuthorBio is string && data.defaultAuthorBio.size() <= 400))
+        && (!('defaultAuthorPhoto' in data) || (data.defaultAuthorPhoto is string && data.defaultAuthorPhoto.size() <= 1000))
         && data.updatedAt is timestamp;
     }
 
@@ -229,12 +235,13 @@ service cloud.firestore {
     // Validation Blueprint: AdminProfile
     function isValidAdminProfile(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'fullName', 'title', 'bio', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'fullName', 'title', 'bio', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'title', 'bio', 'photoURL', 'createdAt', 'updatedAt'])
         && isValidId(data.uid) && data.uid == userId && data.uid == request.auth.uid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
         && data.title is string && data.title.size() <= 120
         && data.bio is string && data.bio.size() <= 1000
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -391,6 +398,20 @@ service cloud.firestore {
         && data.dwellSeconds is int && data.dwellSeconds >= 0 && data.dwellSeconds <= 7200
         && data.visitedAtMs is int && data.visitedAtMs >= 0
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: SeoReport
+    function isValidSeoReport(data, reportId) {
+      return isValidSlug(reportId, 80)
+        && data.keys().hasAll(['reportType', 'status', 'syncedAtMs', 'dateRange', 'message', 'data', 'updatedAt'])
+        && data.keys().hasOnly(['reportType', 'status', 'syncedAtMs', 'dateRange', 'message', 'data', 'updatedAt'])
+        && data.reportType is string && data.reportType in ['summary', 'traffic', 'search', 'indexing', 'sitemaps', 'submission-log']
+        && data.status is string && data.status in ['ok', 'partial', 'unconfigured', 'error']
+        && data.syncedAtMs is int && data.syncedAtMs >= 0
+        && data.dateRange is string && data.dateRange.size() <= 40
+        && data.message is string && data.message.size() <= 600
+        && data.data is map
         && data.updatedAt is timestamp;
     }
 
@@ -744,6 +765,22 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['dwellSeconds', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(visitId);
+    }
+
+    // Cached Search Console, URL Inspection, Sitemap, & GA4 Reports (Admin Only)
+    match /seo_reports/{reportId} {
+      allow get: if isAdmin() && isValidSlug(reportId, 80);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidSeoReport(incoming(), reportId)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidSeoReport(incoming(), reportId)
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidSlug(reportId, 80);
     }
   }
 }

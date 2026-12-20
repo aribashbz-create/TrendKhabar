@@ -10,10 +10,12 @@ import { Link } from '../lib/router.tsx';
 import { sanitizeClientHtml } from '../lib/safeHtml.ts';
 import { getCanonicalOrigin } from '../lib/seo.ts';
 import {
-  authorToSlug,
+  cleanImageAltText,
+  cleanImageCaption,
   formatMetaDescription,
   formatMetaTitle,
   normalizeSingleSpaces,
+  resolvePublicAuthor,
 } from '../lib/sharedUtils.ts';
 import { useSsrData, type ArticleDetailData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData } from '../types/news.ts';
@@ -138,17 +140,40 @@ export function ArticlePage({
   }, [slug, runtime, ssrData]);
 
   useEffect(() => {
-    if (!data?.article || !runtime.trackPublicPageView) return;
+    if (!data?.article) return;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('tk:article-view', {
+          detail: {
+            slug: data.article.slug,
+            category: data.article.categoryName || data.article.category?.name || '',
+            author: data.article.authorName || '',
+            publishedDate: data.article.publishedAt || data.article.createdAt || '',
+          },
+        }),
+      );
+    }
+    if (!runtime.trackPublicPageView) return;
     return runtime.trackPublicPageView({
       path: `/post/${data.article.slug}`,
       articleSlug: data.article.slug,
       articleTitle: data.article.title,
     });
-  }, [data?.article?.id, data?.article?.slug, data?.article?.title, runtime]);
+  }, [
+    data?.article?.id,
+    data?.article?.slug,
+    data?.article?.title,
+    data?.article?.categoryName,
+    data?.article?.category?.name,
+    data?.article?.authorName,
+    data?.article?.publishedAt,
+    data?.article?.createdAt,
+    runtime,
+  ]);
 
   const { firstHalfHtml, secondHalfHtml } = useMemo(() => {
     const cleaned = data?.article?.content
-      ? sanitizeClientHtml(data.article.content, data.article.featuredImageAlt || data.article.title)
+      ? sanitizeClientHtml(data.article.content, data.article.title, data.article.featuredImageAlt)
       : '';
     if (!cleaned) return { firstHalfHtml: '', secondHalfHtml: '' };
 
@@ -254,9 +279,21 @@ export function ArticlePage({
     }
   };
 
-  const cleanAuthorName = normalizeSingleSpaces(article.authorName) || 'Editorial Desk';
-  const authorSlug = authorToSlug(cleanAuthorName);
+  const resolvedAuthor = resolvePublicAuthor({
+    authorName: article.authorName,
+    authorBio: article.authorBio,
+    authorPhoto: article.authorPhoto,
+    categoryName: article.category?.name,
+    settings: bootstrap?.settings,
+  });
+  const cleanAuthorName = resolvedAuthor.name;
+  const authorSlug = resolvedAuthor.slug;
+  const authorBio = resolvedAuthor.bio;
+  const authorPhoto = resolvedAuthor.photo;
+  const resolvedAuthorPhotoUrl = authorPhoto.startsWith('http') ? authorPhoto : `${origin}${authorPhoto}`;
   const authorUrl = `${origin}/author/${authorSlug}`;
+  const resolvedImageAlt = cleanImageAltText(article.featuredImageAlt, article.title);
+  const resolvedImageCaption = cleanImageCaption(article.featuredImageAlt);
   const publishedIso = article.publishedAt || article.createdAt;
   const seoTitleFormatted = formatMetaTitle(article.seoTitle || article.title, siteName, 60);
   const seoDescFormatted = formatMetaDescription(
@@ -282,6 +319,8 @@ export function ArticlePage({
         '@type': 'Person',
         name: cleanAuthorName,
         url: authorUrl,
+        description: authorBio,
+        image: resolvedAuthorPhotoUrl,
       },
       publisher: {
         '@type': 'NewsMediaOrganization',
@@ -429,43 +468,56 @@ export function ArticlePage({
 
             {/* Meta & Social Action Bar */}
             <div className="py-4 border-y border-black/8 mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="text-sm font-medium text-[#777489] space-y-1">
-                <div className="text-[#17152B] font-bold text-base">
-                  By{' '}
-                  <Link
-                    to={`/author/${authorSlug}`}
-                    className="hover:text-[#F62970] hover:underline transition-colors"
-                  >
-                    {cleanAuthorName}
-                  </Link>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span>
-                    Published{' '}
-                    <time dateTime={publishedIso}>
-                      {formatEditorialDate(publishedIso)}
-                    </time>
-                  </span>
-                  {article.updatedAt && (
-                    <>
-                      <span aria-hidden="true" className="text-black/20">·</span>
-                      <span>
-                        Updated{' '}
-                        <time dateTime={article.updatedAt}>
-                          {formatEditorialDate(article.updatedAt)}
-                        </time>
-                      </span>
-                    </>
-                  )}
-                  <span aria-hidden="true" className="text-black/20">·</span>
-                  <span className="inline-flex items-center gap-1 font-semibold text-[#17152B]">
-                    <Clock className="w-3.5 h-3.5 text-[#F62970]" />
-                    {article.readingTimeMinutes} min read
-                  </span>
-                  <span aria-hidden="true" className="text-black/20">·</span>
-                  <span className="font-tabular font-semibold">
-                    {article.viewsCount.toLocaleString('en-US')} reads
-                  </span>
+              <div className="flex items-start gap-3.5 text-sm font-medium text-[#777489]">
+                <Link to={`/author/${authorSlug}`} className="shrink-0 mt-0.5">
+                  <img
+                    src={authorPhoto}
+                    alt={cleanAuthorName}
+                    width={44}
+                    height={44}
+                    loading="eager"
+                    decoding="async"
+                    className="w-11 h-11 rounded-full object-cover border border-black/10 shadow-xs"
+                  />
+                </Link>
+                <div className="space-y-1 min-w-0">
+                  <div className="text-[#17152B] font-bold text-base">
+                    By{' '}
+                    <Link
+                      to={`/author/${authorSlug}`}
+                      className="hover:text-[#F62970] hover:underline transition-colors"
+                    >
+                      {cleanAuthorName}
+                    </Link>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span>
+                      Published{' '}
+                      <time dateTime={publishedIso}>
+                        {formatEditorialDate(publishedIso)}
+                      </time>
+                    </span>
+                    {article.updatedAt && (
+                      <>
+                        <span aria-hidden="true" className="text-black/20">·</span>
+                        <span>
+                          Updated{' '}
+                          <time dateTime={article.updatedAt}>
+                            {formatEditorialDate(article.updatedAt)}
+                          </time>
+                        </span>
+                      </>
+                    )}
+                    <span aria-hidden="true" className="text-black/20">·</span>
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#17152B]">
+                      <Clock className="w-3.5 h-3.5 text-[#F62970]" />
+                      {article.readingTimeMinutes} min read
+                    </span>
+                    <span aria-hidden="true" className="text-black/20">·</span>
+                    <span className="font-tabular font-semibold">
+                      {article.viewsCount.toLocaleString('en-US')} reads
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -525,15 +577,15 @@ export function ArticlePage({
               <figure className="mb-10 rounded-3xl overflow-hidden shadow-lg border border-black/6">
                 <EditorialImage
                   src={article.featuredImage}
-                  alt={article.featuredImageAlt || article.title}
+                  alt={resolvedImageAlt}
                   aspectClass="aspect-[16/9]"
                   width={1200}
                   height={675}
                   priority
                 />
-                {article.featuredImageAlt && (
+                {resolvedImageCaption && (
                   <figcaption className="p-3 bg-white text-center italic text-xs text-[#777489]">
-                    {article.featuredImageAlt}
+                    {resolvedImageCaption}
                   </figcaption>
                 )}
               </figure>
@@ -569,6 +621,36 @@ export function ArticlePage({
                   ))}
                 </div>
               )}
+
+              <section
+                aria-label="About the author"
+                className="aurora-card p-5 sm:p-6 mt-10 flex flex-col sm:flex-row items-start gap-4"
+              >
+                <Link to={`/author/${authorSlug}`} className="shrink-0">
+                  <img
+                    src={authorPhoto}
+                    alt={cleanAuthorName}
+                    width={64}
+                    height={64}
+                    loading="lazy"
+                    decoding="async"
+                    className="w-16 h-16 rounded-full object-cover border border-black/10"
+                  />
+                </Link>
+                <div className="min-w-0 space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#F62970]">
+                    About the Author
+                  </div>
+                  <h2 className="font-headline text-lg font-extrabold text-[#17152B]">
+                    <Link to={`/author/${authorSlug}`} className="hover:text-[#F62970] hover:underline transition-colors">
+                      {cleanAuthorName}
+                    </Link>
+                  </h2>
+                  <p className="text-sm text-[#777489] leading-relaxed">
+                    {authorBio}
+                  </p>
+                </div>
+              </section>
 
               <ArticleComments
                 postSlug={article.slug}

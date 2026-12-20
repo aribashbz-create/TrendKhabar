@@ -58,7 +58,15 @@ import {
   saveAdminPost,
   subscribeLiveSessions,
 } from '../lib/newsStore.ts';
-import { invalidateSeoCache } from '../lib/indexingClient.ts';
+import {
+  DEFAULT_PUBLIC_AUTHOR,
+  isGenericAdminAuthor,
+} from '../lib/sharedUtils.ts';
+import {
+  fetchAdminSeoReports,
+  invalidateSeoCache,
+  triggerSitemapSyncAndSubmit,
+} from '../lib/indexingClient.ts';
 import { Link } from '../lib/router.tsx';
 import type {
   ActiveSessionRecord,
@@ -68,6 +76,7 @@ import type {
   Category,
   ContactInquiry,
   Profile,
+  SeoDashboardReport,
   Tag,
 } from '../types/news.ts';
 
@@ -175,6 +184,7 @@ function AdminDashboardContent({
   const [confirmDeleteArticleId, setConfirmDeleteArticleId] = useState<string | null>(null);
   const [confirmDeleteInquiryId, setConfirmDeleteInquiryId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
+  const [seoReport, setSeoReport] = useState<SeoDashboardReport | null>(null);
 
   const [articleFilterStatus, setArticleFilterStatus] = useState('all');
   const [articleSearch, setArticleSearch] = useState('');
@@ -248,6 +258,9 @@ function AdminDashboardContent({
       setInquiries(inqs);
       setComments(commentsResult.list);
       setCommentsError(commentsResult.error);
+      fetchAdminSeoReports()
+        .then((rep) => setSeoReport(rep))
+        .catch(() => {});
     } catch (err) {
       setOverview(null);
       setAdminError(
@@ -375,6 +388,7 @@ function AdminDashboardContent({
     setAdminNotice('');
     try {
       await deleteAdminPost(id);
+      void triggerSitemapSyncAndSubmit('delete');
       setConfirmDeleteArticleId(null);
       await loadAllAdminData();
       await onRefreshBootstrap();
@@ -429,6 +443,8 @@ function AdminDashboardContent({
           tagSlugs: article.tags.map((t) => t.slug),
           tagNames: article.tags.map((t) => t.name),
           authorName: article.authorName,
+          authorBio: article.authorBio,
+          authorPhoto: article.authorPhoto,
           status: 'published',
           isTrending: article.isTrendingActive,
           trendingStartedAt: article.trendingStartedAt,
@@ -442,6 +458,7 @@ function AdminDashboardContent({
         article,
       );
       await invalidateSeoCache();
+      void triggerSitemapSyncAndSubmit('publish');
       await loadAllAdminData();
       await onRefreshBootstrap();
       setAdminNotice('Article Published. Search engines can discover it through the XML sitemap.');
@@ -776,15 +793,19 @@ function AdminDashboardContent({
     );
   }
 
+  const sessionAuthorName =
+    activeSession?.displayName && !isGenericAdminAuthor(activeSession.displayName)
+      ? activeSession.displayName
+      : DEFAULT_PUBLIC_AUTHOR.name;
   const resolvedProfile: Profile = profile || {
     id: activeSession?.uid || 'admin',
     uid: activeSession?.uid || 'admin',
     email: activeSession?.email || PUBLIC_EDITORIAL_EMAIL,
-    fullName: activeSession?.displayName || 'Managing Editor',
-    photoURL: activeSession?.photoURL || null,
+    fullName: sessionAuthorName,
+    photoURL: activeSession?.photoURL || DEFAULT_PUBLIC_AUTHOR.photo,
     role: 'admin',
-    title: 'Editor & Publisher',
-    bio: 'Editorial publisher at Trend Khabar.',
+    title: 'Senior Editor & Publisher',
+    bio: DEFAULT_PUBLIC_AUTHOR.bio,
   };
 
   const pendingCommentCount = comments.filter((c) => c.status === 'pending').length;
@@ -1339,6 +1360,9 @@ function AdminDashboardContent({
                 categories={categories}
                 tags={tags}
                 defaultAuthorName={resolvedProfile.fullName}
+                defaultAuthorBio={resolvedProfile.bio}
+                defaultAuthorPhoto={resolvedProfile.photoURL || DEFAULT_PUBLIC_AUTHOR.photo}
+                seoReport={seoReport}
                 onSaved={async (notice) => {
                   await loadAllAdminData();
                   await onRefreshBootstrap();
@@ -1422,6 +1446,8 @@ function AdminDashboardContent({
                         <th className="py-3.5 px-5">Article</th>
                         <th className="py-3.5 px-4">Category</th>
                         <th className="py-3.5 px-4">Status</th>
+                        <th className="py-3.5 px-4">Google Indexing</th>
+                        <th className="py-3.5 px-4 text-right">Search Clicks</th>
                         <th className="py-3.5 px-4 text-right">Article Views</th>
                         <th className="py-3.5 px-5 text-right">Actions</th>
                       </tr>
@@ -1429,19 +1455,19 @@ function AdminDashboardContent({
                     <tbody className="divide-y divide-[#E5E5EA] text-[15px]">
                       {loadingData && articles.length === 0 ? (
                         <tr>
-                          <td colSpan={5} className="py-10 text-center text-[#6E6E73]">
+                          <td colSpan={7} className="py-10 text-center text-[#6E6E73]">
                             Loading articles...
                           </td>
                         </tr>
                       ) : !overview && adminError ? (
                         <tr>
-                          <td colSpan={5} className="py-10 text-center text-[#6E6E73]">
+                          <td colSpan={7} className="py-10 text-center text-[#6E6E73]">
                             Data unavailable. Unable to load articles from Firestore.
                           </td>
                         </tr>
                       ) : filteredArticles.length === 0 ? (
                         <tr>
-                          <td colSpan={5} className="py-10 text-center space-y-3">
+                          <td colSpan={7} className="py-10 text-center space-y-3">
                             <div className="text-[15px] text-[#6E6E73]">
                               {!hasGoogleAdmin &&
                               (articleFilterStatus === 'draft' ||
@@ -1460,7 +1486,16 @@ function AdminDashboardContent({
                           </td>
                         </tr>
                       ) : (
-                        paginatedArticles.map((art) => (
+                        paginatedArticles.map((art) => {
+                          const inspection = seoReport?.indexing?.items?.find(
+                            (i) => i.slug === art.slug || i.url.endsWith(`/${art.slug}`)
+                          );
+                          const searchPage = seoReport?.search?.topPages?.find((p) =>
+                            p.page.includes(art.slug)
+                          );
+                           const statusKind = inspection?.status || (art.status === 'published' ? 'pending' : null);
+
+                           return (
                           <tr
                             key={art.id}
                             className="hover:bg-[#F5F5F7]/60 transition-colors"
@@ -1499,6 +1534,50 @@ function AdminDashboardContent({
                                 />
                                 {art.status}
                               </span>
+                            </td>
+                            <td className="py-4 px-4 whitespace-nowrap">
+                              {art.status !== 'published' ? (
+                                <span className="text-xs text-[#86868B]">—</span>
+                              ) : statusKind === 'indexed' ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0]">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
+                                  Indexed
+                                </span>
+                              ) : statusKind === 'crawled-not-indexed' ? (
+                                <span
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]"
+                                  title={inspection?.issueSummary}
+                                >
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
+                                  Crawled
+                                </span>
+                              ) : statusKind === 'discovered-not-indexed' ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE]">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB]" />
+                                  Discovered
+                                </span>
+                              ) : statusKind === 'errors' ? (
+                                <span
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]"
+                                  title={inspection?.issueSummary}
+                                >
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[#DC2626]" />
+                                  Error
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#F4F4F5] text-[#52525B] border border-[#E4E4E7]">
+                                  Pending
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-4 px-4 text-right font-tabular text-[#1D1D1F] whitespace-nowrap">
+                              {searchPage ? (
+                                <span className="text-sm font-medium text-[#1D1D1F]">
+                                  {searchPage.clicks.toLocaleString()}
+                                </span>
+                              ) : (
+                                <span className="text-xs text-[#86868B]">—</span>
+                              )}
                             </td>
                             <td className="py-4 px-4 text-right font-tabular text-[#1D1D1F] whitespace-nowrap">
                               {art.hasViewData ? (
@@ -1571,8 +1650,8 @@ function AdminDashboardContent({
                               )}
                             </td>
                           </tr>
-                        ))
-                      )}
+                        );
+                      }))}
                     </tbody>
                   </table>
                   {filteredArticles.length > ADMIN_POSTS_PAGE_SIZE && (
@@ -1751,6 +1830,8 @@ function AdminDashboardContent({
               onRefreshBootstrap={onRefreshBootstrap}
               onEditArticle={openEditArticleEditor}
               hasGoogleAdmin={hasGoogleAdmin}
+              seoReport={seoReport}
+              onSeoReportUpdated={setSeoReport}
             />
           )}
 

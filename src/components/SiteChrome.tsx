@@ -28,10 +28,10 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
   const settings = bootstrap?.settings;
   const categories = bootstrap?.categories ?? [];
   const headerNav = (bootstrap?.navigation ?? []).filter(
-    (n) => n.location === 'header' && n.isActive,
+    (n) => n.location === 'header' && n.isActive && !/^\/admin(?:\/|$)/i.test(n.href.trim()),
   );
   const footerNav = (bootstrap?.navigation ?? []).filter(
-    (n) => n.location === 'footer' && n.isActive,
+    (n) => n.location === 'footer' && n.isActive && !/^\/admin(?:\/|$)/i.test(n.href.trim()),
   );
   const breaking = bootstrap?.breaking ?? [];
 
@@ -299,13 +299,6 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
               )}
             </div>
 
-            <Link
-              to="/admin"
-              className="hidden md:inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold uppercase tracking-wider text-white/90 border border-white/15 rounded-full hover:border-[#F62970] hover:text-[#F62970] transition-colors"
-            >
-              Admin Desk
-            </Link>
-
             <button
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
@@ -416,13 +409,6 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
               </Link>
               <Link to="/privacy-policy" onClick={() => setMobileMenuOpen(false)} className="hover:text-white">
                 Privacy
-              </Link>
-              <Link
-                to="/admin"
-                onClick={() => setMobileMenuOpen(false)}
-                className="font-bold text-[#F62970]"
-              >
-                Publisher Console
               </Link>
             </div>
           </div>
@@ -557,11 +543,6 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
                     </a>
                   </li>
                 )}
-                <li className="pt-2 border-t border-white/10">
-                  <Link to="/admin" className="text-[#FF9138] font-bold hover:underline">
-                    Publisher Console →
-                  </Link>
-                </li>
               </ul>
             </div>
           </div>

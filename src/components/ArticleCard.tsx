@@ -1,6 +1,11 @@
 import { ArrowUpRight, Clock, Flame } from 'lucide-react';
 import { Link } from '../lib/router.tsx';
-import { authorToSlug, formatEditorialDate } from '../lib/sharedUtils.ts';
+import {
+  authorToSlug,
+  cleanImageAltText,
+  DEFAULT_PUBLIC_AUTHOR,
+  formatEditorialDate,
+} from '../lib/sharedUtils.ts';
 import type { Article } from '../types/news.ts';
 import { EditorialImage } from './EditorialImage.tsx';
 
@@ -55,6 +60,8 @@ export function ArticleCard({
   const categorySlug = article.category?.slug;
   const articleUrl = `/post/${article.slug}`;
   const authorUrl = `/author/${authorToSlug(article.authorName)}`;
+  const authorAvatar = article.authorPhoto || DEFAULT_PUBLIC_AUTHOR.photo;
+  const resolvedAlt = cleanImageAltText(article.featuredImageAlt, article.title);
   const catColors = getCategoryColor(categorySlug);
   const isDark = surface === 'dark';
 
@@ -66,7 +73,7 @@ export function ArticleCard({
         <Link to={articleUrl} className="shrink-0 w-20 h-16 rounded-xl overflow-hidden relative group/img bg-black/10">
           <img
             src={article.featuredImage}
-            alt={article.featuredImageAlt || article.title}
+            alt={resolvedAlt}
             width={80}
             height={64}
             className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-110"
@@ -109,7 +116,7 @@ export function ArticleCard({
           <Link to={articleUrl} className="block w-full h-full overflow-hidden">
             <EditorialImage
               src={article.featuredImage}
-              alt={article.featuredImageAlt || article.title}
+              alt={resolvedAlt}
               aspectClass="aspect-[16/10]"
               width={800}
               height={500}
@@ -152,11 +159,22 @@ export function ArticleCard({
           </div>
 
           <div className="mt-3.5 pt-3 border-t border-black/6 flex items-center justify-between text-xs text-[#777489] font-medium">
-            <span>
-              By{' '}
-              <Link to={authorUrl} className="text-[#17152B] font-bold hover:text-[#F62970] hover:underline">
-                {article.authorName}
-              </Link>
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <img
+                src={authorAvatar}
+                alt={article.authorName}
+                width={20}
+                height={20}
+                loading="lazy"
+                decoding="async"
+                className="w-5 h-5 rounded-full object-cover border border-black/10 shrink-0"
+              />
+              <span className="truncate">
+                By{' '}
+                <Link to={authorUrl} className="text-[#17152B] font-bold hover:text-[#F62970] hover:underline">
+                  {article.authorName}
+                </Link>
+              </span>
             </span>
             <span className="font-tabular">{article.viewsCount.toLocaleString('en-US')} views</span>
           </div>
@@ -173,7 +191,7 @@ export function ArticleCard({
           <Link to={articleUrl} className="block w-full h-full">
             <EditorialImage
               src={article.featuredImage}
-              alt={article.featuredImageAlt || article.title}
+              alt={resolvedAlt}
               aspectClass="aspect-[16/10] lg:h-full"
               width={1000}
               height={625}
@@ -209,11 +227,22 @@ export function ArticleCard({
           </div>
 
           <div className="mt-6 pt-4 border-t border-black/8 flex items-center justify-between text-xs text-[#777489] font-medium">
-            <span>
-              By{' '}
-              <Link to={authorUrl} className="text-[#17152B] font-bold hover:text-[#F62970] hover:underline">
-                {article.authorName}
-              </Link>
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <img
+                src={authorAvatar}
+                alt={article.authorName}
+                width={20}
+                height={20}
+                loading="lazy"
+                decoding="async"
+                className="w-5 h-5 rounded-full object-cover border border-black/10 shrink-0"
+              />
+              <span className="truncate">
+                By{' '}
+                <Link to={authorUrl} className="text-[#17152B] font-bold hover:text-[#F62970] hover:underline">
+                  {article.authorName}
+                </Link>
+              </span>
             </span>
             <span className="inline-flex items-center gap-1 font-semibold text-[#17152B]">
               <Clock className="w-3.5 h-3.5 text-[#F62970]" />
@@ -233,7 +262,7 @@ export function ArticleCard({
           <Link to={articleUrl} className="block rounded-2xl overflow-hidden aspect-[16/9] relative bg-black/5">
             <EditorialImage
               src={article.featuredImage}
-              alt={article.featuredImageAlt || article.title}
+              alt={resolvedAlt}
               aspectClass="aspect-[16/9]"
               width={1200}
               height={675}
@@ -269,11 +298,22 @@ export function ArticleCard({
 
         <div className="flex items-center justify-between pt-5 mt-5 border-t border-black/8 text-sm">
           <div className="flex items-center gap-2.5 text-xs text-[#777489]">
-            <span>
-              By{' '}
-              <Link to={authorUrl} className="text-[#17152B] font-bold hover:text-[#F62970] hover:underline">
-                {article.authorName}
-              </Link>
+            <span className="inline-flex items-center gap-2">
+              <img
+                src={authorAvatar}
+                alt={article.authorName}
+                width={22}
+                height={22}
+                loading="lazy"
+                decoding="async"
+                className="w-[22px] h-[22px] rounded-full object-cover border border-black/10 shrink-0"
+              />
+              <span>
+                By{' '}
+                <Link to={authorUrl} className="text-[#17152B] font-bold hover:text-[#F62970] hover:underline">
+                  {article.authorName}
+                </Link>
+              </span>
             </span>
             <span>·</span>
             <span className="inline-flex items-center gap-1 font-semibold text-[#17152B]">
@@ -300,7 +340,7 @@ export function ArticleCard({
       <Link to={articleUrl} className="block rounded-2xl overflow-hidden aspect-[16/10] mb-4 bg-black/5 relative">
         <EditorialImage
           src={article.featuredImage}
-          alt={article.featuredImageAlt || article.title}
+          alt={resolvedAlt}
           aspectClass="aspect-[16/10]"
           width={800}
           height={500}
@@ -338,12 +378,23 @@ export function ArticleCard({
         {article.excerpt}
       </p>
 
-      <div className="mt-auto pt-3 border-t border-black/6 text-xs text-[#777489] flex items-center justify-between">
-        <span className="truncate">
-          By{' '}
-          <Link to={authorUrl} className="text-[#17152B] font-bold hover:text-[#F62970] hover:underline">
-            {article.authorName}
-          </Link>
+      <div className="mt-auto pt-3 border-t border-black/6 text-xs text-[#777489] flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <img
+            src={authorAvatar}
+            alt={article.authorName}
+            width={20}
+            height={20}
+            loading="lazy"
+            decoding="async"
+            className="w-5 h-5 rounded-full object-cover border border-black/10 shrink-0"
+          />
+          <span className="truncate">
+            By{' '}
+            <Link to={authorUrl} className="text-[#17152B] font-bold hover:text-[#F62970] hover:underline">
+              {article.authorName}
+            </Link>
+          </span>
         </span>
         {dateLabel && <span className="shrink-0">{dateLabel}</span>}
       </div>

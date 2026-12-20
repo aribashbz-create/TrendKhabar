@@ -9,9 +9,13 @@ import {
   Save,
   Upload,
   X,
+  ExternalLink,
+  CheckCircle2,
+  AlertTriangle,
+  BarChart2,
 } from 'lucide-react';
 import { checkIsAuthorizedFirebaseAdmin } from '../../lib/firebase.ts';
-import { invalidateSeoCache } from '../../lib/indexingClient.ts';
+import { invalidateSeoCache, triggerSitemapSyncAndSubmit } from '../../lib/indexingClient.ts';
 import {
   getAdminImageUploadErrorMessage,
   uploadAdminImageFile,
@@ -23,7 +27,14 @@ import {
   normalizeAssetUrl,
   saveAdminPost,
 } from '../../lib/newsStore.ts';
-import type { Article, Category, Tag } from '../../types/news.ts';
+import {
+  cleanImageCaption,
+  DEFAULT_PUBLIC_AUTHOR,
+  formatMetaTitle,
+  isGenericAdminAuthor,
+  normalizeTagList,
+} from '../../lib/sharedUtils.ts';
+import type { Article, Category, SeoDashboardReport, Tag } from '../../types/news.ts';
 import { RichTextEditor } from '../RichTextEditor.tsx';
 import { useAdminAuth } from './AdminAuthContext.tsx';
 import { MediaLibraryView } from './MediaLibraryView.tsx';
@@ -33,6 +44,9 @@ interface ArticleEditorProps {
   categories: Category[];
   tags: Tag[];
   defaultAuthorName: string;
+  defaultAuthorBio?: string;
+  defaultAuthorPhoto?: string;
+  seoReport?: SeoDashboardReport | null;
   onSaved: (notice?: string) => Promise<void>;
   onCancel: () => void;
 }
@@ -62,9 +76,18 @@ export function ArticleEditor({
   categories,
   tags,
   defaultAuthorName,
+  defaultAuthorBio,
+  defaultAuthorPhoto,
+  seoReport,
   onSaved,
   onCancel,
 }: ArticleEditorProps) {
+  const initialResolvedAuthor =
+    initialArticle?.authorName && !isGenericAdminAuthor(initialArticle.authorName)
+      ? initialArticle.authorName
+      : !isGenericAdminAuthor(defaultAuthorName)
+        ? defaultAuthorName
+        : DEFAULT_PUBLIC_AUTHOR.name;
   const [title, setTitle] = useState(initialArticle?.title || '');
   const [slug, setSlug] = useState(initialArticle?.slug || '');
   const [slugTouched, setSlugTouched] = useState(Boolean(initialArticle));
@@ -72,13 +95,17 @@ export function ArticleEditor({
   const [content, setContent] = useState(initialArticle?.content || '<p></p>');
   const [featuredImage, setFeaturedImage] = useState(initialArticle?.featuredImage || '');
   const [featuredImageAlt, setFeaturedImageAlt] = useState(
-    initialArticle?.featuredImageAlt || '',
+    cleanImageCaption(initialArticle?.featuredImageAlt) || initialArticle?.featuredImageAlt || '',
   );
   const [categorySlug, setCategorySlug] = useState<string>(
     initialArticle?.categorySlug || categories[0]?.slug || '',
   );
-  const [authorName, setAuthorName] = useState(
-    initialArticle?.authorName || defaultAuthorName || 'Editorial Desk',
+  const [authorName, setAuthorName] = useState(initialResolvedAuthor);
+  const [authorBio, setAuthorBio] = useState(
+    initialArticle?.authorBio || defaultAuthorBio || DEFAULT_PUBLIC_AUTHOR.bio,
+  );
+  const [authorPhoto, setAuthorPhoto] = useState(
+    initialArticle?.authorPhoto || defaultAuthorPhoto || DEFAULT_PUBLIC_AUTHOR.photo,
   );
   const [status, setStatus] = useState<'draft' | 'published' | 'scheduled'>(
     initialArticle?.status || 'draft',
@@ -253,7 +280,9 @@ export function ArticleEditor({
     setFeaturedImage(initialArticle?.featuredImage || '');
     setFeaturedImageAlt(initialArticle?.featuredImageAlt || '');
     setCategorySlug(initialArticle?.categorySlug || categories[0]?.slug || '');
-    setAuthorName(initialArticle?.authorName || defaultAuthorName || 'Editorial Desk');
+    setAuthorName(initialResolvedAuthor);
+    setAuthorBio(initialArticle?.authorBio || defaultAuthorBio || DEFAULT_PUBLIC_AUTHOR.bio);
+    setAuthorPhoto(initialArticle?.authorPhoto || defaultAuthorPhoto || DEFAULT_PUBLIC_AUTHOR.photo);
     setStatus(initialArticle?.status || 'draft');
     setScheduledFor(toDateTimeLocal(initialArticle?.scheduledFor));
     setSeoTitle(initialArticle?.seoTitle || '');
@@ -284,11 +313,19 @@ export function ArticleEditor({
   };
 
   const addNewTag = () => {
-    const clean = newTagInput.trim();
-    if (!clean) return;
-    if (!newTagNames.includes(clean)) {
-      setNewTagNames((prev) => [...prev, clean]);
-    }
+    const splitTags = normalizeTagList([newTagInput], []);
+    if (splitTags.length === 0) return;
+    setNewTagNames((prev) => {
+      const next = [...prev];
+      const existingLower = new Set(prev.map((p) => p.toLowerCase()));
+      for (const item of splitTags) {
+        if (!existingLower.has(item.name.toLowerCase())) {
+          existingLower.add(item.name.toLowerCase());
+          next.push(item.name);
+        }
+      }
+      return next;
+    });
     setNewTagInput('');
   };
 
@@ -310,7 +347,14 @@ export function ArticleEditor({
     setError('');
     try {
       const uploaded = await uploadAdminImageFile(user, file, setCoverUploadProgress);
-      const altText = featuredImageAlt.trim() || file.name.replace(/\.[^.]+$/, '');
+      const cleanedFilenameAlt =
+        cleanImageCaption(file.name) ||
+        file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const altText =
+        featuredImageAlt.trim() ||
+        cleanedFilenameAlt ||
+        title.trim() ||
+        'Editorial news photograph';
       setFeaturedImage(uploaded.url);
       if (!featuredImageAlt.trim()) setFeaturedImageAlt(altText);
       try {
@@ -383,7 +427,12 @@ export function ArticleEditor({
           tagSlugs: selectedTagSlugs,
           tagNames: selectedTagNames,
           newTagNames,
-          authorName: authorName.trim() || 'Editorial Desk',
+          authorName:
+            authorName.trim() && !isGenericAdminAuthor(authorName)
+              ? authorName.trim()
+              : DEFAULT_PUBLIC_AUTHOR.name,
+          authorBio: authorBio.trim(),
+          authorPhoto: authorPhoto.trim(),
           status: targetStatus,
           scheduledFor:
             targetStatus === 'scheduled' && scheduledFor
@@ -404,6 +453,13 @@ export function ArticleEditor({
       );
       clearDraftRecovery();
       await invalidateSeoCache();
+      if (targetStatus === 'published' || initialArticle?.status === 'published') {
+        const trigger =
+          targetStatus === 'published' && initialArticle?.status !== 'published'
+            ? 'publish'
+            : 'update';
+        void triggerSitemapSyncAndSubmit(trigger);
+      }
       let savedNotice = 'Draft Saved.';
       if (targetStatus === 'published') {
         savedNotice = 'Article Published. Search engines can discover it through the XML sitemap.';
@@ -558,9 +614,50 @@ export function ArticleEditor({
                   type="text"
                   value={authorName}
                   onChange={(e) => setAuthorName(e.target.value)}
-                  placeholder="Journalist or Desk Name"
+                  placeholder="Journalist full name"
                   className={inputClass}
                 />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                  Author Short Bio
+                </label>
+                <input
+                  type="text"
+                  maxLength={400}
+                  value={authorBio}
+                  onChange={(e) => setAuthorBio(e.target.value)}
+                  placeholder="Correspondent beat and background..."
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                  Author Photo URL
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={authorPhoto}
+                    onChange={(e) => setAuthorPhoto(e.target.value)}
+                    placeholder="/author-portrait.jpg"
+                    className={inputClass}
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMediaModalCallback(() => (url: string) => {
+                        setAuthorPhoto(url);
+                      })
+                    }
+                    className="min-h-[42px] px-3 rounded-xl text-xs font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] shrink-0 cursor-pointer"
+                  >
+                    Photo
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -652,7 +749,7 @@ export function ArticleEditor({
                   trendkhabar.com/post/{slug || 'article-slug'}
                 </div>
                 <div className="text-[16px] font-semibold text-[#0071E3] line-clamp-1">
-                  {seoTitle || title || 'Your article headline'} — Trend Khabar
+                  {formatMetaTitle(seoTitle || title || 'Your article headline', 'Trend Khabar', 60)}
                 </div>
                 <div className="text-sm text-[#1D1D1F] line-clamp-2">
                   {seoDescription ||
@@ -665,6 +762,105 @@ export function ArticleEditor({
         </div>
 
         <div className="lg:col-span-4 space-y-6">
+          {initialArticle && initialArticle.status === 'published' && (() => {
+            const inspection = seoReport?.indexing?.items?.find(
+              (i) => i.slug === initialArticle.slug || i.url.endsWith(`/${initialArticle.slug}`)
+            );
+            const searchPage = seoReport?.search?.topPages?.find((p) =>
+              p.page.includes(initialArticle.slug)
+            );
+
+            const statusKind = inspection?.status || 'pending';
+            const badgeColors: Record<string, string> = {
+              indexed: 'bg-[#ECFDF5] text-[#15803D] border-[#A7F3D0]',
+              'crawled-not-indexed': 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]',
+              'discovered-not-indexed': 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]',
+              errors: 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]',
+              pending: 'bg-[#F4F4F5] text-[#52525B] border-[#E4E4E7]',
+            };
+            const badgeLabels: Record<string, string> = {
+              indexed: 'Google Indexed',
+              'crawled-not-indexed': 'Crawled — Excluded',
+              'discovered-not-indexed': 'Discovered — Waiting',
+              errors: 'Indexing Error',
+              pending: 'Inspection Pending',
+            };
+
+            return (
+              <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xl font-semibold text-[#1D1D1F] flex items-center gap-2">
+                    <BarChart2 className="w-5 h-5 text-[#0071E3]" />
+                    <span>Performance &amp; Indexing</span>
+                  </h3>
+                  <a
+                    href={`/post/${initialArticle.slug}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs font-medium text-[#0071E3] hover:underline inline-flex items-center gap-1"
+                  >
+                    <span>Live Post</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+
+                <div className="p-3 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#6E6E73] font-medium">Google Status</span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                        badgeColors[statusKind] || badgeColors.pending
+                      }`}
+                    >
+                      {statusKind === 'indexed' ? (
+                        <CheckCircle2 className="w-3 h-3" />
+                      ) : statusKind === 'errors' ? (
+                        <AlertTriangle className="w-3 h-3" />
+                      ) : null}
+                      <span>{badgeLabels[statusKind] || 'Pending'}</span>
+                    </span>
+                  </div>
+                  {inspection?.lastCrawlTime && (
+                    <p className="text-[11px] text-[#86868B]">
+                      Last crawled: {new Date(inspection.lastCrawlTime).toLocaleDateString(undefined, {
+                        month: 'short',
+                        day: 'numeric',
+                        year: 'numeric',
+                      })}
+                    </p>
+                  )}
+                  {inspection?.issueSummary && (
+                    <p className="text-[11px] text-[#DC2626] font-medium">
+                      Issue: {inspection.issueSummary}
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-center">
+                  <div className="p-2.5 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
+                    <span className="block text-lg font-bold font-tabular text-[#1D1D1F]">
+                      {initialArticle.viewsCount?.toLocaleString() ?? 0}
+                    </span>
+                    <span className="text-[11px] font-medium text-[#6E6E73]">Total Views</span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
+                    <span className="block text-lg font-bold font-tabular text-[#1D1D1F]">
+                      {searchPage?.clicks?.toLocaleString() ?? 0}
+                    </span>
+                    <span className="text-[11px] font-medium text-[#6E6E73]">Google Clicks (28d)</span>
+                  </div>
+                </div>
+
+                {searchPage && (
+                  <div className="flex items-center justify-between text-xs text-[#6E6E73] pt-1 px-1">
+                    <span>{searchPage.impressions.toLocaleString()} impressions</span>
+                    <span>Avg pos: #{searchPage.position.toFixed(1)}</span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
             <h3 className="text-xl font-semibold text-[#1D1D1F]">Publishing</h3>
             <div>

@@ -22,7 +22,12 @@ import { SeoHead } from '../components/SeoHead.tsx';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { Link } from '../lib/router.tsx';
 import { getCanonicalOrigin } from '../lib/seo.ts';
-import { normalizeSingleSpaces } from '../lib/sharedUtils.ts';
+import {
+  cleanImageAltText,
+  formatMetaDescription,
+  formatMetaTitle,
+  normalizeSingleSpaces,
+} from '../lib/sharedUtils.ts';
 import { useSsrData } from '../lib/ssrContext.tsx';
 import type { BootstrapData, HomeData } from '../types/news.ts';
 
@@ -428,7 +433,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                 >
                   <EditorialImage
                     src={heroArticle.featuredImage}
-                    alt={heroArticle.featuredImageAlt || heroArticle.title}
+                    alt={cleanImageAltText(heroArticle.featuredImageAlt, heroArticle.title)}
                     aspectClass="aspect-[4/3] sm:aspect-[16/11]"
                     width={1200}
                     height={825}
@@ -639,7 +644,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                   >
                     <EditorialImage
                       src={item.featuredImage}
-                      alt={item.featuredImageAlt || item.title}
+                      alt={cleanImageAltText(item.featuredImageAlt, item.title)}
                       aspectClass="w-18 h-14"
                       width={72}
                       height={56}

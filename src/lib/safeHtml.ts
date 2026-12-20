@@ -1,5 +1,9 @@
-import { sanitizeIsomorphicHtml } from './sharedUtils.ts';
+import { cleanArticleBodyHtml } from './sharedUtils.ts';
 
-export function sanitizeClientHtml(rawHtml: string, fallbackAlt = ''): string {
-  return sanitizeIsomorphicHtml(rawHtml, fallbackAlt);
+export function sanitizeClientHtml(
+  rawHtml: string,
+  articleTitle = '',
+  fallbackAlt = '',
+): string {
+  return cleanArticleBodyHtml(rawHtml, articleTitle, fallbackAlt);
 }

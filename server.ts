@@ -5,10 +5,12 @@ import path from 'path';
 import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
 import {
+  authorToSlug,
   buildLlmsFullTxt,
   buildLlmsTxt,
   buildNewsSitemapResult,
   buildRobotsTxt,
+  buildRssXml,
   buildSitemapXml,
   createNewsletterSignupDoc,
   createPendingCommentDoc,
@@ -19,6 +21,15 @@ import {
   routeExistsInSnapshot,
   verifyAuthorizedFirebaseAdminBearer,
 } from './server/seoService.ts';
+import {
+  appendSitemapSubmissionLog,
+  checkGoogleConnectionsHealth,
+  fetchGa4RealtimeSnapshot,
+  fetchGa4TrafficSnapshot,
+  loadCachedSeoReport,
+  runFullSeoSync,
+  submitSitemapsToGsc,
+} from './server/googleAnalyticsGsc.ts';
 
 const app = express();
 const PORT = Number(process.env['PORT'] || 3000);
@@ -68,6 +79,15 @@ async function requireAdminAuth(req: express.Request): Promise<boolean> {
   return Boolean(firebaseAdmin);
 }
 
+async function isAuthorizedCronCaller(req: express.Request): Promise<boolean> {
+  const cronSecret = (process.env['CRON_SECRET'] || '').trim();
+  const authHeader = req.headers.authorization || '';
+  if (cronSecret && authHeader === `Bearer ${cronSecret}`) {
+    return true;
+  }
+  return requireAdminAuth(req);
+}
+
 app.all('/api/admin/indexing-config', (_req, res) =>
   res.status(410).json({
     error: 'Google Indexing API support is disabled for ordinary news articles. Service account keys are not accepted here.',
@@ -79,6 +99,7 @@ app.all('/api/admin/indexing/publish', (_req, res) =>
     error: 'Google Indexing API does not support ordinary news articles. Use XML sitemaps and Search Console crawling.',
   }),
 );
+
 app.post('/api/seo/invalidate-cache', async (req, res) => {
   if (!isTrustedRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
@@ -89,7 +110,173 @@ app.post('/api/seo/invalidate-cache', async (req, res) => {
     return;
   }
   invalidateSeoSnapshotCache();
-  res.json({ ok: true });
+
+  let gscResult: unknown = null;
+  const shouldSubmitGsc = Boolean(req.query['submitGsc'] === '1' || req.body?.submitGsc);
+  if (shouldSubmitGsc) {
+    try {
+      const snap = await getPublicSeoSnapshot().catch(() => null);
+      const trigger = typeof req.body?.trigger === 'string' ? req.body.trigger : 'cms-update';
+      const entry = await submitSitemapsToGsc(getBaseUrl(req), trigger, process.env, snap?.settings);
+      await appendSitemapSubmissionLog(entry, {
+        adminBearerHeader: req.headers.authorization,
+        env: process.env,
+      });
+      gscResult = entry;
+    } catch (gscErr) {
+      console.warn('[TrendKhabar Invalidate Cache] GSC submit failed non-blockingly:', gscErr);
+    }
+  }
+
+  res.json({ ok: true, gsc: gscResult });
+});
+
+app.get('/api/admin/seo/health', async (req, res) => {
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  try {
+    const snap = await getPublicSeoSnapshot().catch(() => null);
+    const health = await checkGoogleConnectionsHealth(process.env, snap?.settings);
+    res.json(health);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to check Google connections health.' });
+  }
+});
+
+app.get('/api/admin/seo-reports', async (req, res) => {
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  try {
+    const snap = await getPublicSeoSnapshot().catch(() => null);
+    const report = await loadCachedSeoReport({
+      env: process.env,
+      settingsFallback: snap?.settings,
+      adminBearerHeader: req.headers.authorization,
+    });
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load SEO reports.' });
+  }
+});
+
+app.post('/api/admin/seo-reports/sync', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  try {
+    const snap = await getPublicSeoSnapshot();
+    const report = await runFullSeoSync({
+      baseUrl: getBaseUrl(req),
+      articles: snap.posts,
+      settingsFallback: snap.settings,
+      env: process.env,
+      adminBearerHeader: req.headers.authorization,
+    });
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'SEO reports sync failed.' });
+  }
+});
+
+app.get('/api/admin/ga4/realtime', async (req, res) => {
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  try {
+    const snap = await getPublicSeoSnapshot().catch(() => null);
+    const snapshot = await fetchGa4RealtimeSnapshot(process.env, snap?.settings);
+    res.json(snapshot);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to fetch GA4 Realtime.' });
+  }
+});
+
+app.get('/api/admin/ga4/traffic', async (req, res) => {
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  try {
+    const snap = await getPublicSeoSnapshot().catch(() => null);
+    const snapshot = await fetchGa4TrafficSnapshot(process.env, snap?.settings);
+    res.json(snapshot);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to fetch GA4 traffic.' });
+  }
+});
+
+app.post('/api/admin/gsc/submit-sitemaps', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  try {
+    invalidateSeoSnapshotCache();
+    const snap = await getPublicSeoSnapshot().catch(() => null);
+    const trigger = typeof req.body?.trigger === 'string' ? req.body.trigger : 'manual';
+    const entry = await submitSitemapsToGsc(getBaseUrl(req), trigger, process.env, snap?.settings);
+    await appendSitemapSubmissionLog(entry, {
+      adminBearerHeader: req.headers.authorization,
+      env: process.env,
+    });
+    res.json({ ok: true, entry });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to submit sitemaps.' });
+  }
+});
+
+app.all('/api/cron/seo-sync', async (req, res) => {
+  if (req.method !== 'POST' && req.method !== 'GET') {
+    res.status(405).json({ error: 'Method not allowed.' });
+    return;
+  }
+  if (!(await isAuthorizedCronCaller(req))) {
+    res.status(401).json({ error: 'Unauthorized: invalid or missing CRON_SECRET / admin token.' });
+    return;
+  }
+  try {
+    invalidateSeoSnapshotCache();
+    const snap = await getPublicSeoSnapshot();
+    const [report, sitemapEntry] = await Promise.all([
+      runFullSeoSync({
+        baseUrl: getBaseUrl(req),
+        articles: snap.posts,
+        settingsFallback: snap.settings,
+        env: process.env,
+        adminBearerHeader: req.headers.authorization,
+      }),
+      submitSitemapsToGsc(getBaseUrl(req), 'daily-cron', process.env, snap.settings),
+    ]);
+    await appendSitemapSubmissionLog(sitemapEntry, {
+      adminBearerHeader: req.headers.authorization,
+      env: process.env,
+    });
+    res.json({
+      ok: true,
+      syncedAtMs: report.syncedAtMs,
+      articlesInspected: report.indexing.items.length,
+      sitemapSubmission: sitemapEntry,
+      message: 'Daily SEO sync and sitemaps submission complete.',
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Daily SEO cron sync failed.';
+    console.error('[TrendKhabar Daily SEO Cron]', msg);
+    res.status(500).json({ error: msg });
+  }
 });
 
 const newsletterRateLimitMap = new Map<string, number[]>();
@@ -363,10 +550,26 @@ app.get('/llms-full.txt', async (req, res) => {
   }
 });
 
+app.get('/rss.xml', async (req, res) => {
+  try {
+    const snap = await getPublicSeoSnapshot();
+    res
+      .status(200)
+      .set({
+        'Content-Type': 'application/rss+xml; charset=utf-8',
+        'Cache-Control': 'public, max-age=300',
+      })
+      .send(buildRssXml(getBaseUrl(req), snap));
+  } catch {
+    res.status(500).type('text/plain').send('Unable to generate RSS feed.');
+  }
+});
+
 const CRAWLER_PATHS = new Set([
   '/robots.txt',
   '/sitemap.xml',
   '/news-sitemap.xml',
+  '/rss.xml',
   '/llms.txt',
   '/llms-full.txt',
 ]);
@@ -397,9 +600,16 @@ async function startServer() {
           vite.transformIndexHtml(req.originalUrl, template),
           getPublicSeoSnapshot().catch(() => null),
         ]);
+        if (cleanPath.toLowerCase() === '/author/admin') {
+          const targetAuthorSlug = authorToSlug(snap?.settings.defaultAuthorName || '');
+          const qsIndex = req.originalUrl.indexOf('?');
+          const suffix = qsIndex >= 0 ? req.originalUrl.slice(qsIndex) : '';
+          res.redirect(301, `/author/${targetAuthorSlug}${suffix}`);
+          return;
+        }
         const exists = snap ? routeExistsInSnapshot(cleanPath, snap) : true;
         const finalHtml = snap
-          ? injectSeoIntoHtml(transformed, req.originalUrl, getBaseUrl(req), snap, !exists)
+          ? await injectSeoIntoHtml(transformed, req.originalUrl, getBaseUrl(req), snap, !exists, process.env)
           : transformed;
         res
           .status(exists ? 200 : 404)
@@ -430,9 +640,16 @@ async function startServer() {
       try {
         const rawHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
         const snap = await getPublicSeoSnapshot().catch(() => null);
+        if (cleanPath.toLowerCase() === '/author/admin') {
+          const targetAuthorSlug = authorToSlug(snap?.settings.defaultAuthorName || '');
+          const qsIndex = req.originalUrl.indexOf('?');
+          const suffix = qsIndex >= 0 ? req.originalUrl.slice(qsIndex) : '';
+          res.redirect(301, `/author/${targetAuthorSlug}${suffix}`);
+          return;
+        }
         const exists = snap ? routeExistsInSnapshot(cleanPath, snap) : true;
         const finalHtml = snap
-          ? injectSeoIntoHtml(rawHtml, req.originalUrl, getBaseUrl(req), snap, !exists)
+          ? await injectSeoIntoHtml(rawHtml, req.originalUrl, getBaseUrl(req), snap, !exists, process.env)
           : rawHtml;
         res
           .status(exists ? 200 : 404)

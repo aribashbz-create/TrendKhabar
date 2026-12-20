@@ -116,7 +116,15 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] pb-20">
       <SeoHead
-        title={formatMetaTitle(`Search Archive${initialQ ? `: ${initialQ}` : ''}`, siteName, 60)}
+        title={formatMetaTitle(
+          initialQ
+            ? `Search Archive: ${initialQ}`
+            : initialTag
+              ? `Topic: #${initialTag.replace(/-/g, ' ')}`
+              : 'Search Archive',
+          siteName,
+          60,
+        )}
         description="Search articles, investigations, topics, categories, and tags across Trend Khabar."
         canonicalPath="/search"
         noIndex

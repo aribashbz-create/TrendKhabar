@@ -16,25 +16,28 @@ Both `www.trendkhabar.com` and `trendkhabar.com` (apex) **must** be added under 
 
 The Express development server may use `APP_URL`; production Pages SEO URLs are fixed to the canonical `www` origin.
 
-## Production and preview variables
+## Production variables & secrets
 
-Set these under **Pages → Settings → Variables and Secrets** for the relevant environment:
+Set these under **Pages → Settings → Variables and Secrets** for the Cloudflare Pages project:
 
-- `ADMIN_USERNAME`: admin login username.
-- `ADMIN_PASSWORD`: admin login password (Secret).
-- `SESSION_SECRET`: a unique cryptographically random secret of at least 32 characters (Secret).
+- `GOOGLE_SERVICE_ACCOUNT_JSON`: Single Google Service Account JSON key string (Secret).
+- `GA4_PROPERTY_ID`: Numeric Google Analytics 4 Property ID (e.g. `123456789`).
+- `GA4_MEASUREMENT_ID`: GA4 Measurement ID (e.g. `G-RL62MVDJCM`). Only injected if not already loaded via GTM.
+- `GSC_SITE_URL`: Exact Google Search Console property ID (e.g. `sc-domain:trendkhabar.com`).
+- `CRON_SECRET`: High-entropy shared secret for automated daily SEO syncs (`/api/cron/seo-sync`).
+- `APP_URL`: Canonical production origin (`https://www.trendkhabar.com`).
 
-These variables must be configured in the Cloudflare **Production** environment and a new production deployment must be created after saving them. Google AI Studio Secrets and GitHub repository variables do not automatically become Cloudflare Pages runtime variables.
+These variables must be configured in the Cloudflare **Production** environment and a new production deployment created after saving them.
 
-No Firebase service-account credential is required by these Functions. Firebase client configuration in `firebase-applet-config.json` is public web client configuration; Firestore and Authentication continue to enforce their Firebase rules. Configure the deployed hostname in Firebase Authentication's authorized domains.
+## Automated Daily SEO Cron Trigger Worker
 
-## Authentication rate limiting
+Because Cloudflare Pages does not run `[triggers] crons` directly, a companion Cloudflare Worker is provided in `workers/seo-cron-worker.ts` with config `wrangler.cron.toml`. It executes daily at `03:00 UTC` and calls `POST https://www.trendkhabar.com/api/cron/seo-sync` with `Authorization: Bearer $CRON_SECRET`.
 
-The application validates same-origin requests, bounds login request bodies, compares credentials without early string exits, and uses an HttpOnly session cookie. These controls are not a substitute for a persistent rate limiter. Configure a Cloudflare WAF rate-limiting rule for `POST /api/auth/login` (for example, a conservative per-IP threshold with a temporary block) and review logs for abuse. Do not implement an isolate-memory counter as if it were durable; Pages isolates can be recreated.
-
-## Scheduled publishing
-
-The CMS stores scheduled status and scheduled timestamps, but this Pages project currently has no scheduled worker/cron publisher. A scheduled article does not automatically become public at its scheduled time. Publish it manually, or add a separately deployed scheduled Worker with an authenticated Firestore publishing path before relying on automation.
+To deploy the cron worker via Wrangler:
+```sh
+npx wrangler deploy --config wrangler.cron.toml
+npx wrangler secret put CRON_SECRET --config wrangler.cron.toml
+```
 
 ## Deploy verification
 

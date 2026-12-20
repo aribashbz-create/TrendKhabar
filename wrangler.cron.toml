@@ -1,0 +1,11 @@
+name = "trendkhabar-seo-cron"
+main = "workers/seo-cron-worker.ts"
+compatibility_date = "2024-04-03"
+compatibility_flags = ["nodejs_compat"]
+
+[triggers]
+# Runs daily at 03:00 UTC (10:00 PM EST / 08:45 AM NPT)
+crons = ["0 3 * * *"]
+
+[vars]
+APP_URL = "https://www.trendkhabar.com"
