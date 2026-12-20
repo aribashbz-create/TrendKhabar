@@ -3,10 +3,16 @@
 Use a Cloudflare Pages project with the repository root as the project directory, `dist` as the build output directory, and this build command:
 
 ```sh
-npm install --legacy-peer-deps && npm run build
+bun install --frozen-lockfile && bun run build
 ```
 
-The build emits `dist/_routes.json`; Pages Functions in `functions/` provide sitemap, robots, LLMs, route metadata, 404 status, and API behavior. `wrangler.toml` enables the Node.js compatibility layer required by the Firebase ID token verifier.
+The build emits `dist/_routes.json`; Pages Functions in `functions/` provide sitemap, robots, LLMs, route metadata, 404 status, and API behavior. `wrangler.toml` enables the Node.js compatibility layer required by the Firebase ID token verifier. The frozen Bun lockfile is the source of truth for dependency installation.
+
+## Security headers
+
+The repository sends a Content-Security-Policy in **Report-Only** mode first. Open the browser DevTools Console on the homepage, an article page, and the admin sign-in flow; review all `[Report Only]` CSP violations, then add only the legitimate host origins required by features that are actually used.
+
+After the report-only policy is clean, switch enforcement in both `public/_headers` and `functions/[[path]].ts` by renaming `Content-Security-Policy-Report-Only` to `Content-Security-Policy`. Keep the two policies synchronized. The current policy includes `'unsafe-inline'` for scripts to preserve the existing inline GTM bootstrap; replacing it with a nonce or hash is a separate hardening step before expecting a strict CSP. The `/admin*` response also sends `X-Frame-Options: DENY`.
 
 ## Canonical host & apex domain DNS
 
