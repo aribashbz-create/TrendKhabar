@@ -270,8 +270,7 @@ app.all('/api/cron/seo-sync', async (req, res) => {
   // Never pass a cron credential to Google. A verified Firebase admin ID token
   // is forwarded only for dashboard/admin-triggered runs; cron uses service-account OAuth.
   const verifiedAdminOptions = cronCaller === 'admin'
-    ? { adminBearerHeader: req.headers.authorization,
-        adminBearerIsVerified: true, adminBearerIsVerified: true }
+    ? { adminBearerHeader: req.headers.authorization, adminBearerIsVerified: true }
     : {};
   try {
     invalidateSeoSnapshotCache();
