@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants
 1. **Default-Deny Baseline**: Every unaddressed Firestore path is denied for both reads and writes (`match /{document=**} { allow read, write: if false; }`).
-2. **Bootstrapped Admin RBAC**: Admin access requires an authenticated non-anonymous request with `request.auth.uid == '7FQlZKTEnKUhwy4xnqveyflAJx32'`, `request.auth.token.email.lower() == 'aribashbz@gmail.com'`, and `request.auth.token.email_verified == true`.
+2. **Bootstrapped Admin RBAC**: Admin access requires an authenticated non-anonymous request with `request.auth.uid == '7FQIZKTEnKUhwy4xnqveyflAJx32'`, `request.auth.token.email.lower() == 'aribashbz@gmail.com'`, and `request.auth.token.email_verified == true`.
 3. **Draft & Scheduled Post Isolation**: Public readers (`get` and `list`) on `/posts/{postId}` can ONLY read documents where `resource.data.status == 'published'`. Drafts and scheduled posts are readable/writable strictly by `isAdmin()`.
 4. **Immutable Ownership & Timestamps**: `authorUid`, `ownerId`, `uid`, `slug`, and `createdAt` cannot change after creation; `createdAt` and `updatedAt` must equal `request.time`.
 5. **PII & Private Data Isolation**: `/users/{userId}` and `/users/{userId}/bookmarks/{bookmarkId}` are strictly restricted to `request.auth.uid == userId`; `/contactInquiries/{inquiryId}` is readable/deletable strictly by `isAdmin()` (or readable by its creator `ownerId == request.auth.uid`); `/media/{mediaId}`, `/activeSessions/{sessionId}`, and `/pageVisits/{visitId}` are readable/listable/deletable strictly by `isAdmin()`.
@@ -11,7 +11,7 @@
 1. **Unauthenticated read of draft `/posts/secret-draft`**: `status != 'published' && !isAdmin()` -> DENIED.
 2. **Unauthenticated `list` query on `/posts` without `status == 'published'`**: rejected by `existing().status == 'published' || isAdmin()` -> DENIED.
 3. **Non-admin verified user trying to create/update `/posts/hacked`**: `!isAdmin()` -> DENIED.
-4. **Unverified email or wrong UID claiming admin email (`email: 'aribashbz@gmail.com'`)**: rejected by `isVerifiedUser()` and `request.auth.uid == '7FQlZKTEnKUhwy4xnqveyflAJx32'` -> DENIED.
+4. **Unverified email or wrong UID claiming admin email (`email: 'aribashbz@gmail.com'`)**: rejected by `isVerifiedUser()` and `request.auth.uid == '7FQIZKTEnKUhwy4xnqveyflAJx32'` -> DENIED.
 5. **Non-admin write to `/settings/site`, `/categories/new`, `/tags/new`, or `/navigation/n1`**: `!isAdmin()` -> DENIED.
 6. **Admin privilege escalation via `/admins/attackerUid` write by non-admin**: `!isAdmin()` -> DENIED.
 7. **Shadow field injection (`role: 'superadmin'`) on `/users/uid1`, `/posts/p1`, or `/pageVisits/v1`**: rejected by `keys().hasOnly(...)` -> DENIED.
