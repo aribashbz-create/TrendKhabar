@@ -412,6 +412,12 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     return Response.redirect(url.toString(), 301);
   }
 
+  // Admin routes are case-insensitive, but always use the canonical lowercase URL.
+  if (/^\/admin(?:\/|$)/i.test(pathname) && pathname !== pathname.toLowerCase()) {
+    url.pathname = url.pathname.toLowerCase();
+    return Response.redirect(url.toString(), 308);
+  }
+
   if (pathname === '/api' || pathname.startsWith('/api/')) return handleApi(context);
   if (request.method !== 'GET' && request.method !== 'HEAD') return context.next();
 
