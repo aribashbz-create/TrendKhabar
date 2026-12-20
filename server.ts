@@ -134,6 +134,7 @@ app.post('/api/seo/invalidate-cache', async (req, res) => {
       const entry = await submitSitemapsToGsc(getBaseUrl(req), trigger, process.env, snap?.settings);
       await appendSitemapSubmissionLog(entry, {
         adminBearerHeader: req.headers.authorization,
+        adminBearerIsVerified: true,
         env: process.env,
       });
       gscResult = entry;
@@ -170,6 +171,7 @@ app.get('/api/admin/seo-reports', async (req, res) => {
       env: process.env,
       settingsFallback: snap?.settings,
       adminBearerHeader: req.headers.authorization,
+        adminBearerIsVerified: true,
     });
     res.json(report);
   } catch (err) {
@@ -194,6 +196,7 @@ app.post('/api/admin/seo-reports/sync', async (req, res) => {
       settingsFallback: snap.settings,
       env: process.env,
       adminBearerHeader: req.headers.authorization,
+        adminBearerIsVerified: true,
     });
     res.json(report);
   } catch (err) {
@@ -245,6 +248,7 @@ app.post('/api/admin/gsc/submit-sitemaps', async (req, res) => {
     const entry = await submitSitemapsToGsc(getBaseUrl(req), trigger, process.env, snap?.settings);
     await appendSitemapSubmissionLog(entry, {
       adminBearerHeader: req.headers.authorization,
+        adminBearerIsVerified: true,
       env: process.env,
     });
     res.json({ ok: true, entry });
@@ -266,7 +270,8 @@ app.all('/api/cron/seo-sync', async (req, res) => {
   // Never pass a cron credential to Google. A verified Firebase admin ID token
   // is forwarded only for dashboard/admin-triggered runs; cron uses service-account OAuth.
   const verifiedAdminOptions = cronCaller === 'admin'
-    ? { adminBearerHeader: req.headers.authorization, adminBearerIsVerified: true }
+    ? { adminBearerHeader: req.headers.authorization,
+        adminBearerIsVerified: true, adminBearerIsVerified: true }
     : {};
   try {
     invalidateSeoSnapshotCache();
