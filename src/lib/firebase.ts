@@ -5,6 +5,7 @@ import {
   getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
+  sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
@@ -409,6 +410,66 @@ export async function firebaseAdminEmailSignIn(
   } finally {
     isSigningIn = false;
   }
+}
+
+/**
+ * Sends an email-verification link only for the single configured Admin account.
+ * Returns true when an email was sent, or false if the account is already verified.
+ */
+export async function resendAdminVerificationEmail(user: User | null): Promise<boolean> {
+  const email = (user?.email || '').trim().toLowerCase();
+  if (
+    !user ||
+    user.isAnonymous ||
+    user.uid !== AUTHORIZED_ADMIN_UID ||
+    email !== AUTHORIZED_ADMIN_EMAIL
+  ) {
+    throw new FirebaseAdminAuthError(
+      'Only the authorized Admin account can request email verification.',
+      'unauthorized-account',
+      user?.email || null,
+    );
+  }
+
+  await user.reload();
+  if (user.emailVerified) return false;
+
+  try {
+    await sendEmailVerification(user);
+    return true;
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    if (code === 'auth/too-many-requests') {
+      throw new Error('A verification email was recently requested. Please wait before trying again.');
+    }
+    if (code === 'auth/network-request-failed') {
+      throw new Error('Network error while sending the verification email. Please try again.');
+    }
+    throw new Error('Unable to send the verification email. Check your connection and try again.');
+  }
+}
+
+/**
+ * Reloads the Firebase user and refreshes the ID token after the verification link
+ * has been opened. Returns true only when the exact configured Admin is verified.
+ */
+export async function refreshAdminEmailVerificationStatus(user: User | null): Promise<boolean> {
+  const email = (user?.email || '').trim().toLowerCase();
+  if (
+    !user ||
+    user.isAnonymous ||
+    user.uid !== AUTHORIZED_ADMIN_UID ||
+    email !== AUTHORIZED_ADMIN_EMAIL
+  ) {
+    return false;
+  }
+
+  await user.reload();
+  await user.getIdToken(true);
+  return isAuthorizedAdminUser(user);
 }
 
 export async function sendAdminPasswordReset(email: string): Promise<void> {
