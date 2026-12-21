@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { ArrowUpRight, Clock, Flame } from 'lucide-react';
 import { Link } from '../lib/router.tsx';
 import {
@@ -54,6 +55,7 @@ export function ArticleCard({
   variant = 'standard',
   surface = 'light',
   showTrendingCountdown = false,
+  index = 0,
 }: ArticleCardProps) {
   const dateLabel = formatEditorialDate(article.publishedAt || article.createdAt);
   const categoryName = article.category?.name || 'Dispatch';
@@ -64,11 +66,21 @@ export function ArticleCard({
   const resolvedAlt = cleanImageAltText(article.featuredImageAlt, article.title);
   const catColors = getCategoryColor(categorySlug);
   const isDark = surface === 'dark';
+  const staggerStyle = {
+    '--tk-enter-delay': `${Math.min(Math.max(index, 0), 8) * 55}ms`,
+  } as CSSProperties;
+  const ambientSheenClass =
+    article.isTrendingActive || variant === 'cover-overlay' || variant === 'editorial-split'
+      ? 'tk-card-sheen-ambient'
+      : '';
 
   // 1. Compact Item (Used in Floating Editor's Picks & Sidebars)
   if (variant === 'compact') {
     return (
-      <article className={`group flex items-start gap-3.5 py-3.5 ${isDark ? 'border-b border-white/10 last:border-b-0' : 'border-b border-black/6 last:border-b-0'}`}>
+      <article
+        style={staggerStyle}
+        className={`tk-card-enter group flex items-start gap-3.5 py-3.5 transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:translate-x-1 ${isDark ? 'border-b border-white/10 last:border-b-0' : 'border-b border-black/6 last:border-b-0'}`}
+      >
         {/* Rounded thumbnail */}
         <Link to={articleUrl} className="shrink-0 w-20 h-16 rounded-xl overflow-hidden relative group/img bg-black/10">
           <img
@@ -111,7 +123,10 @@ export function ArticleCard({
   // 2. Editorial Horizontal Card (Used in Archive & Latest feeds)
   if (variant === 'horizontal') {
     return (
-      <article className="group grid grid-cols-1 sm:grid-cols-12 gap-5 sm:gap-6 py-6 border-b border-black/8 items-center">
+      <article
+        style={staggerStyle}
+        className="tk-card-enter group grid grid-cols-1 sm:grid-cols-12 gap-5 sm:gap-6 py-6 border-b border-black/8 items-center transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:translate-x-0.5"
+      >
         <div className="sm:col-span-4 rounded-2xl overflow-hidden aspect-[16/10] bg-black/5 relative">
           <Link to={articleUrl} className="block w-full h-full overflow-hidden">
             <EditorialImage
@@ -186,7 +201,10 @@ export function ArticleCard({
   // 3. Editorial Split Card (Magazine hero style)
   if (variant === 'editorial-split') {
     return (
-      <article className="group grid grid-cols-1 lg:grid-cols-12 gap-0 aurora-card overflow-hidden items-stretch">
+      <article
+        style={staggerStyle}
+        className={`tk-card-enter tk-card-sheen ${ambientSheenClass} group grid grid-cols-1 lg:grid-cols-12 gap-0 aurora-card overflow-hidden items-stretch`}
+      >
         <div className="lg:col-span-7 overflow-hidden relative min-h-[300px]">
           <Link to={articleUrl} className="block w-full h-full">
             <EditorialImage
@@ -257,7 +275,10 @@ export function ArticleCard({
   // 4. Dominant Cover Overlay Card
   if (variant === 'cover-overlay') {
     return (
-      <article className="group aurora-card overflow-hidden p-6 sm:p-7 flex flex-col justify-between">
+      <article
+        style={staggerStyle}
+        className={`tk-card-enter tk-card-sheen ${ambientSheenClass} group aurora-card overflow-hidden p-6 sm:p-7 flex flex-col justify-between`}
+      >
         <div className="space-y-4">
           <Link to={articleUrl} className="block rounded-2xl overflow-hidden aspect-[16/9] relative bg-black/5">
             <EditorialImage
@@ -327,7 +348,7 @@ export function ArticleCard({
             className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-[#F62970] group-hover:text-[#FF9138] transition-colors"
           >
             <span>{categoryName} Report</span>
-            <ArrowUpRight className="w-4 h-4" />
+            <ArrowUpRight className="w-4 h-4 transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
           </Link>
         </div>
       </article>
@@ -336,7 +357,10 @@ export function ArticleCard({
 
   // 5. Standard Card (Default Feed Card)
   return (
-    <article className="group aurora-card overflow-hidden flex flex-col p-5 h-full">
+    <article
+      style={staggerStyle}
+      className={`tk-card-enter tk-card-sheen ${ambientSheenClass} group aurora-card overflow-hidden flex flex-col p-5 h-full`}
+    >
       <Link to={articleUrl} className="block rounded-2xl overflow-hidden aspect-[16/10] mb-4 bg-black/5 relative">
         <EditorialImage
           src={article.featuredImage}

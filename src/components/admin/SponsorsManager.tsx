@@ -976,24 +976,24 @@ export function SponsorsManager({
                         <span>Remove image</span>
                       </button>
                     </div>
-                    <div className="overflow-hidden rounded-2xl border border-black/8 bg-white shadow-sm">
-                      <div className="flex items-center justify-between gap-3 px-3 py-1.5 border-b border-black/6 bg-[#FAF9FD]">
-                        <span className="text-[10px] font-bold uppercase tracking-widest text-[#777489]">
+                    <div className="tk-ad-surface group overflow-hidden rounded-2xl border border-black/8 bg-white shadow-sm">
+                      <div className="relative z-[4] flex items-center justify-between gap-3 px-3 py-1.5 border-b border-black/6 bg-[#FAF9FD]">
+                        <span className="tk-ad-badge-shimmer text-[10px] font-bold uppercase tracking-widest text-[#777489]">
                           {badgeText.trim() || 'Sponsored'}
                         </span>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#777489] truncate max-w-[75%]">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#777489] group-hover:text-[#17152B] truncate max-w-[75%] transition-colors">
                           <span className="truncate">{previewLabel}</span>
-                          <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
+                          <ExternalLink className="tk-ad-ext-icon w-3 h-3 shrink-0 opacity-60" />
                         </span>
                       </div>
                       <div
-                        className={`w-full ${selectedPlacement.previewAspect} overflow-hidden bg-[#F5F5F7]`}
+                        className={`relative z-[1] w-full ${selectedPlacement.previewAspect} overflow-hidden bg-[#F5F5F7]`}
                       >
                         <img
                           src={previewSrc}
                           alt={altText || title || 'Banner preview'}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
+                          className="tk-ad-media w-full h-full object-cover"
                         />
                       </div>
                     </div>

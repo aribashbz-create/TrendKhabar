@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard } from '../components/ArticleCard.tsx';
 import { PaginationNav } from '../components/PaginationNav.tsx';
@@ -170,8 +170,8 @@ export function CategoryPage({
 
               {rest.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                  {rest.map((article) => (
-                    <ArticleCard key={article.id} article={article} variant="standard" />
+                  {rest.map((article, idx) => (
+                    <ArticleCard key={article.id} article={article} variant="standard" index={idx} />
                   ))}
                 </div>
               )}
@@ -188,7 +188,7 @@ export function CategoryPage({
             </div>
 
             <aside className="lg:col-span-4 space-y-6">
-              <div className="aurora-card p-6 shadow-md">
+              <div className="tk-widget-panel aurora-card p-6 shadow-md">
                 <div className="flex items-center justify-between pb-3.5 border-b border-black/8 mb-3">
                   <h2 className="text-xs font-bold uppercase tracking-wider text-[#F62970]">
                     Most Read in {category?.name || 'Section'}
@@ -242,11 +242,12 @@ export function CategoryPage({
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {siblingDesks.map(({ category: desk, descriptiveAnchor, reason }) => (
+                {siblingDesks.map(({ category: desk, descriptiveAnchor, reason }, idx) => (
                   <Link
                     key={desk.slug}
                     to={`/category/${desk.slug}`}
-                    className="aurora-card p-5 block group"
+                    style={{ '--tk-enter-delay': `${Math.min(idx, 6) * 55}ms` } as CSSProperties}
+                    className="tk-card-enter tk-card-sheen aurora-card p-5 block group"
                   >
                     <span className="text-[11px] font-bold uppercase tracking-wider text-[#F62970]">
                       {desk.name}

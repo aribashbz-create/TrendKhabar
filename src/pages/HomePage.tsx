@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import {
   ArrowRight,
   BarChart3,
@@ -134,10 +134,10 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
 
   const newsletterSection = (
     <section id="newsletter" className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 pt-16 pb-8">
-      <div className="relative rounded-3xl overflow-hidden bg-gradient-to-br from-[#1A1238] via-[#24134A] to-[#130D2B] text-white p-8 sm:p-14 border border-white/15 shadow-2xl">
+      <div className="tk-promo-banner relative rounded-3xl overflow-hidden bg-gradient-to-br from-[#1A1238] via-[#24134A] to-[#130D2B] text-white p-8 sm:p-14 border border-white/15 shadow-2xl">
         <div
           aria-hidden="true"
-          className="absolute inset-0 pointer-events-none opacity-30"
+          className="tk-aurora-drift absolute inset-0 pointer-events-none opacity-30"
           style={{
             background:
               'radial-gradient(circle at 10% 20%, rgba(246, 41, 112, 0.4) 0%, transparent 50%), radial-gradient(circle at 90% 80%, rgba(255, 145, 56, 0.35) 0%, transparent 50%)',
@@ -296,11 +296,11 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
       <section className="relative aurora-hero-backdrop text-white pt-8 pb-20 sm:pb-24 px-4 sm:px-6 lg:px-10 overflow-hidden">
         <div
           aria-hidden="true"
-          className="absolute -top-40 -left-40 w-96 h-96 bg-[#F62970]/20 rounded-full blur-3xl pointer-events-none"
+          className="tk-aurora-drift absolute -top-40 -left-40 w-96 h-96 bg-[#F62970]/20 rounded-full blur-3xl pointer-events-none"
         />
         <div
           aria-hidden="true"
-          className="absolute top-20 right-0 w-[500px] h-[500px] bg-[#18C7C9]/15 rounded-full blur-3xl pointer-events-none"
+          className="tk-aurora-drift absolute top-20 right-0 w-[500px] h-[500px] bg-[#18C7C9]/15 rounded-full blur-3xl pointer-events-none"
         />
 
         <div className="max-w-[1400px] mx-auto relative z-10">
@@ -357,7 +357,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
               <div className="lg:col-span-4 relative flex items-center justify-center">
                 <Link
                   to={`/post/${heroArticle.slug}`}
-                  className="block w-full rounded-3xl overflow-hidden relative shadow-2xl border border-white/20 group"
+                  className="tk-card-enter tk-card-sheen tk-card-sheen-ambient block w-full rounded-3xl overflow-hidden relative shadow-2xl border border-white/20 group transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-1"
                 >
                   <EditorialImage
                     src={heroArticle.featuredImage}
@@ -378,15 +378,21 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
 
               {editorsPicks.length > 0 && (
                 <div className="lg:col-span-3">
-                  <aside className="glass-panel-dark rounded-3xl p-5 shadow-2xl border border-white/15 space-y-4">
+                  <aside className="tk-promo-banner glass-panel-dark rounded-3xl p-5 shadow-2xl border border-white/15 space-y-4">
                     <div className="flex items-center gap-2 text-white font-headline font-bold text-base pb-2 border-b border-white/10">
                       <Flame className="w-4 h-4 text-[#FF9138]" />
                       <span>Editor&apos;s Picks</span>
                     </div>
 
                     <div className="space-y-1">
-                      {editorsPicks.map((pick) => (
-                        <ArticleCard key={pick.id} article={pick} variant="compact" surface="dark" />
+                      {editorsPicks.map((pick, idx) => (
+                        <ArticleCard
+                          key={pick.id}
+                          article={pick}
+                          variant="compact"
+                          surface="dark"
+                          index={idx}
+                        />
                       ))}
                     </div>
                   </aside>
@@ -436,7 +442,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
             aria-label="Coverage Desks Ribbon"
             className="bg-white/95 backdrop-blur-2xl rounded-2xl sm:rounded-3xl shadow-xl border border-white/80 p-3 sm:p-4 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar"
           >
-            {categories.map((cat) => {
+            {categories.map((cat, idx) => {
               const config = CATEGORY_STYLE_MAP[cat.slug] || {
                 icon: Globe,
                 bg: 'bg-[#F3E8FF]',
@@ -448,7 +454,8 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                 <Link
                   key={cat.id}
                   to={`/category/${cat.slug}`}
-                  className="group flex flex-col items-center gap-2 py-1 px-3 sm:px-4 rounded-2xl hover:bg-black/[0.03] transition-all shrink-0"
+                  style={{ '--tk-enter-delay': `${Math.min(idx, 10) * 35}ms` } as CSSProperties}
+                  className="tk-ribbon-item group flex flex-col items-center gap-2 py-1 px-3 sm:px-4 rounded-2xl hover:bg-black/[0.03] shrink-0"
                 >
                   <div
                     className={`w-12 h-12 rounded-2xl ${config.bg} ${config.text} flex items-center justify-center transition-transform duration-300 group-hover:scale-110 shadow-xs`}
@@ -540,25 +547,25 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
-                {activeFeedStories.map((story) => (
-                  <ArticleCard key={story.id} article={story} variant="standard" />
+                {activeFeedStories.map((story, idx) => (
+                  <ArticleCard key={story.id} article={story} variant="standard" index={idx} />
                 ))}
               </div>
             )}
           </div>
 
           <aside className="lg:col-span-4 space-y-4">
-            <div className="bg-gradient-to-r from-[#E11D48] to-[#F62970] text-white rounded-2xl p-4 flex items-center justify-between font-headline font-bold shadow-md shadow-[#F62970]/25">
+            <div className="tk-promo-banner tk-promo-banner-compact bg-gradient-to-r from-[#E11D48] to-[#F62970] text-white rounded-2xl p-4 flex items-center justify-between font-headline font-bold shadow-md shadow-[#F62970]/25">
               <div className="flex items-center gap-2 text-sm sm:text-base">
-                <Radio className="w-4 h-4 animate-pulse" />
+                <Radio className="w-4 h-4 tk-ad-badge-shimmer" />
                 <span>Breaking News</span>
               </div>
-              <Link to="/trending" ariaLabel="View Trending News" className="text-white/80 hover:text-white transition-colors">
+              <Link to="/trending" ariaLabel="View Trending News" className="text-white/80 hover:text-white transition-all hover:translate-x-0.5">
                 <ArrowRight className="w-4 h-4" />
               </Link>
             </div>
 
-            <div className="aurora-card p-4 space-y-3">
+            <div className="tk-widget-panel aurora-card p-4 space-y-3">
               {breakingList.length === 0 ? (
                 <p className="text-xs text-[#777489] text-center py-4">
                   No breaking dispatches available right now.
@@ -568,7 +575,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                   <Link
                     key={item.id}
                     to={`/post/${item.slug}`}
-                    className="group flex items-start gap-3.5 pb-3 border-b border-black/6 last:border-b-0 last:pb-0"
+                    className="group flex items-start gap-3.5 pb-3 border-b border-black/6 last:border-b-0 last:pb-0 transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:translate-x-1"
                   >
                     <EditorialImage
                       src={item.featuredImage}
@@ -627,8 +634,8 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
 
             {techBusiness.slice(1, 4).length > 0 && (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {techBusiness.slice(1, 4).map((art) => (
-                  <ArticleCard key={art.id} article={art} variant="standard" />
+                {techBusiness.slice(1, 4).map((art, idx) => (
+                  <ArticleCard key={art.id} article={art} variant="standard" index={idx} />
                 ))}
               </div>
             )}
@@ -657,8 +664,8 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {worldNews.slice(0, 3).map((art) => (
-              <ArticleCard key={art.id} article={art} variant="standard" />
+            {worldNews.slice(0, 3).map((art, idx) => (
+              <ArticleCard key={art.id} article={art} variant="standard" index={idx} />
             ))}
           </div>
         </section>
@@ -687,8 +694,8 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {entertainmentSports.slice(0, 3).map((art) => (
-              <ArticleCard key={art.id} article={art} variant="standard" />
+            {entertainmentSports.slice(0, 3).map((art, idx) => (
+              <ArticleCard key={art.id} article={art} variant="standard" index={idx} />
             ))}
           </div>
         </section>

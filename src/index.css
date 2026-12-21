@@ -366,10 +366,464 @@ ins.adsbygoogle {
   scrollbar-width: none;
 }
 
+/* ==========================================================================
+   Premium Editorial & Admin-Managed Element Animations
+   GPU-composited (transform & opacity only), gentle pacing, zero CLS.
+   ========================================================================== */
+
+@keyframes tk-light-sweep {
+  0% {
+    transform: translate3d(-135%, 0, 0) skewX(-20deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  32% {
+    transform: translate3d(235%, 0, 0) skewX(-20deg);
+    opacity: 1;
+  }
+  38%,
+  100% {
+    transform: translate3d(235%, 0, 0) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+@keyframes tk-light-sweep-hover {
+  0% {
+    transform: translate3d(-135%, 0, 0) skewX(-20deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(235%, 0, 0) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+@keyframes tk-hairline-glide {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+    opacity: 0;
+  }
+  15%,
+  75% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(220%, 0, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes tk-card-rise {
+  0% {
+    opacity: 0.01;
+    transform: translate3d(0, 14px, 0) scale(0.988);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes tk-banner-settle {
+  0% {
+    opacity: 0.01;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tk-sponsor-glow {
+  0%,
+  100% {
+    border-color: rgba(19, 13, 43, 0.09);
+    box-shadow: 0 6px 22px -6px rgba(19, 13, 43, 0.07);
+  }
+  50% {
+    border-color: rgba(246, 41, 112, 0.28);
+    box-shadow: 0 10px 28px -8px rgba(246, 41, 112, 0.14), 0 4px 14px -4px rgba(255, 145, 56, 0.08);
+  }
+}
+
+@keyframes tk-badge-sheen {
+  0%,
+  100% {
+    opacity: 0.85;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes tk-aurora-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(18px, -12px, 0) scale(1.06);
+  }
+}
+
+@keyframes tk-ticker-swap {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* 1. Sponsored Ads & Banners (AdSlot + Admin Preview) */
+.tk-ad-surface {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  animation:
+    tk-banner-settle 0.55s cubic-bezier(0.22, 1, 0.36, 1) both,
+    tk-sponsor-glow 8s ease-in-out 0.6s infinite;
+  transition:
+    transform 0.35s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.35s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.35s ease;
+  will-change: transform;
+}
+
+.tk-ad-surface::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, rgba(246, 41, 112, 0.0) 0%, rgba(246, 41, 112, 0.65) 45%, rgba(255, 145, 56, 0.7) 58%, rgba(24, 199, 201, 0.0) 100%);
+  transform: translate3d(-100%, 0, 0);
+  animation: tk-hairline-glide 9s cubic-bezier(0.4, 0, 0.2, 1) 1.2s infinite;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.tk-ad-surface::after {
+  content: "";
+  position: absolute;
+  top: -20%;
+  bottom: -20%;
+  left: 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.34) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-135%, 0, 0) skewX(-20deg);
+  animation: tk-light-sweep 9.5s cubic-bezier(0.25, 0.46, 0.45, 0.94) 1.8s infinite;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.tk-ad-surface:hover {
+  transform: translate3d(0, -3px, 0);
+  border-color: rgba(246, 41, 112, 0.38);
+  box-shadow: 0 18px 36px -12px rgba(19, 13, 43, 0.16), 0 6px 18px -6px rgba(246, 41, 112, 0.18);
+  animation-play-state: paused, paused;
+}
+
+.tk-ad-surface:hover::after {
+  animation: tk-light-sweep-hover 1.05s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+.tk-ad-surface .tk-ad-media {
+  transition: transform 0.55s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+.tk-ad-surface:hover .tk-ad-media {
+  transform: scale(1.028);
+}
+
+.tk-ad-surface .tk-ad-ext-icon {
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.28s ease;
+}
+
+.tk-ad-surface:hover .tk-ad-ext-icon {
+  transform: translate3d(2px, -2px, 0);
+  opacity: 1;
+}
+
+.tk-ad-badge-shimmer {
+  animation: tk-badge-sheen 4.5s ease-in-out infinite;
+}
+
+/* 2. Promotional Banners & Dark Showcase Widgets (Newsletter, Breaking Header, Editor's Picks) */
+.tk-promo-banner {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  animation: tk-card-rise 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition:
+    transform 0.38s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.38s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.38s ease;
+}
+
+.tk-promo-banner::after {
+  content: "";
+  position: absolute;
+  top: -25%;
+  bottom: -25%;
+  left: 0;
+  width: 38%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.14) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-135%, 0, 0) skewX(-20deg);
+  animation: tk-light-sweep 11s cubic-bezier(0.25, 0.46, 0.45, 0.94) 2s infinite;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.tk-promo-banner:hover {
+  transform: translate3d(0, -3px, 0);
+  border-color: rgba(246, 41, 112, 0.36);
+  box-shadow: 0 24px 48px -16px rgba(19, 13, 43, 0.38), 0 8px 24px -8px rgba(246, 41, 112, 0.2);
+}
+
+.tk-promo-banner:hover::after {
+  animation: tk-light-sweep-hover 1.15s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+.tk-promo-banner-compact::after {
+  width: 48%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.22) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation-duration: 9s;
+}
+
+.tk-aurora-drift {
+  animation: tk-aurora-drift 16s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* 3. Editorial Sidebar Widgets & Contextual Internal Links */
+.tk-widget-panel {
+  position: relative;
+  overflow: hidden;
+  animation: tk-card-rise 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: var(--tk-enter-delay, 0ms);
+  transition:
+    transform 0.32s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.32s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.32s ease;
+}
+
+.tk-widget-panel::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 45%;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    rgba(246, 41, 112, 0) 0%,
+    rgba(246, 41, 112, 0.55) 50%,
+    rgba(255, 145, 56, 0.5) 75%,
+    rgba(255, 145, 56, 0) 100%
+  );
+  transform: translate3d(-100%, 0, 0);
+  animation: tk-hairline-glide 10.5s cubic-bezier(0.4, 0, 0.2, 1) 1.6s infinite;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.tk-widget-panel:hover {
+  transform: translate3d(0, -2px, 0);
+  box-shadow: 0 18px 36px -10px rgba(19, 13, 43, 0.11);
+  border-color: rgba(246, 41, 112, 0.24);
+}
+
+/* 4. Editorial Cards (Staggered Entrance + Subtle Light-Sweep on Hover) */
+.tk-card-enter {
+  animation: tk-card-rise 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: var(--tk-enter-delay, 0ms);
+}
+
+.tk-card-sheen {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.tk-card-sheen::after {
+  content: "";
+  position: absolute;
+  top: -20%;
+  bottom: -20%;
+  left: 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.34) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-135%, 0, 0) skewX(-20deg);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.tk-card-sheen:hover::after {
+  animation: tk-light-sweep-hover 0.95s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+.tk-card-sheen-ambient::after {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.24) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: tk-light-sweep 12s cubic-bezier(0.25, 0.46, 0.45, 0.94) 3s infinite;
+}
+
+.tk-card-sheen-ambient:hover::after {
+  animation: tk-light-sweep-hover 0.95s cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+}
+
+/* 5. Category Ribbon & Breaking Ticker Bar */
+.tk-ribbon-item {
+  animation: tk-card-rise 0.46s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: var(--tk-enter-delay, 0ms);
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.25s ease;
+}
+
+.tk-ribbon-item:hover {
+  transform: translate3d(0, -2px, 0);
+}
+
+.tk-ticker-bar {
+  position: relative;
+  overflow: hidden;
+}
+
+.tk-ticker-bar::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 35%;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    rgba(246, 41, 112, 0) 0%,
+    rgba(246, 41, 112, 0.65) 50%,
+    rgba(255, 145, 56, 0.6) 72%,
+    rgba(24, 199, 201, 0) 100%
+  );
+  transform: translate3d(-100%, 0, 0);
+  animation: tk-hairline-glide 12s cubic-bezier(0.4, 0, 0.2, 1) 1s infinite;
+  pointer-events: none;
+}
+
+.tk-ticker-swap {
+  animation: tk-ticker-swap 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Subtle polish on SSR contextual links block without altering DOM structure */
+.editorial-prose .tk-contextual-links {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 0.32s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.32s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.32s ease;
+}
+
+.editorial-prose .tk-contextual-links::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 45%;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    rgba(246, 41, 112, 0) 0%,
+    rgba(246, 41, 112, 0.55) 55%,
+    rgba(255, 145, 56, 0.45) 80%,
+    rgba(255, 145, 56, 0) 100%
+  );
+  transform: translate3d(-100%, 0, 0);
+  animation: tk-hairline-glide 11s cubic-bezier(0.4, 0, 0.2, 1) 2s infinite;
+  pointer-events: none;
+}
+
+.editorial-prose .tk-contextual-links:hover {
+  transform: translate3d(0, -2px, 0);
+  box-shadow: 0 14px 32px -8px rgba(19, 13, 43, 0.1);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  html {
+    scroll-behavior: auto !important;
+  }
+
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .tk-ad-surface::before,
+  .tk-ad-surface::after,
+  .tk-promo-banner::after,
+  .tk-widget-panel::before,
+  .tk-card-sheen::after,
+  .tk-ticker-bar::after,
+  .editorial-prose .tk-contextual-links::before {
+    display: none !important;
+  }
+
+  .tk-ad-surface,
+  .tk-promo-banner,
+  .tk-widget-panel,
+  .tk-card-enter,
+  .tk-ribbon-item,
+  .tk-ticker-swap,
+  .tk-aurora-drift {
+    animation: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+  }
+
+  .tk-ad-surface:hover,
+  .tk-promo-banner:hover,
+  .tk-widget-panel:hover,
+  .aurora-card:hover,
+  .tk-ribbon-item:hover,
+  .editorial-prose .tk-contextual-links:hover {
+    transform: none !important;
   }
 }
 

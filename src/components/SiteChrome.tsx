@@ -109,7 +109,7 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
   return (
     <div className="min-h-screen flex flex-col bg-[#F5F4FA] text-[#17152B]">
       {/* 1. Top Aurora Information Bar */}
-      <div className="bg-[#100B24] border-b border-white/8 text-white text-xs relative z-50">
+      <div className="tk-ticker-bar bg-[#100B24] border-b border-white/8 text-white text-xs relative z-50">
         <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 h-10 flex items-center justify-between gap-4">
           {/* Left: Live Updates pill + Ticker headlines */}
           <div className="flex items-center gap-3 overflow-hidden min-w-0">
@@ -155,8 +155,9 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
             <div className="md:hidden truncate text-white/90 text-xs font-medium">
               {tickerItems.length > 0 ? (
                 <Link
+                  key={activeTickerIndex}
                   to={`/post/${tickerItems[activeTickerIndex]?.slug}`}
-                  className="hover:underline"
+                  className="tk-ticker-swap inline-block hover:underline"
                 >
                   {tickerItems[activeTickerIndex]?.title}
                 </Link>

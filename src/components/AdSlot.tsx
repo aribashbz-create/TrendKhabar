@@ -118,18 +118,18 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
         href={banner.targetUrl}
         target="_blank"
         rel="sponsored noopener noreferrer"
-        className="group block h-full overflow-hidden rounded-2xl border border-black/8 bg-white shadow-sm hover:shadow-md transition-all"
+        className="tk-ad-surface group block h-full overflow-hidden rounded-2xl border border-black/8 bg-white shadow-sm"
       >
-        <div className="flex items-center justify-between gap-3 px-3 py-1.5 h-[29px] min-h-[29px] border-b border-black/6 bg-[#FAF9FD]">
-          <span className="text-[10px] font-bold uppercase tracking-widest text-[#777489] shrink-0">
+        <div className="relative z-[4] flex items-center justify-between gap-3 px-3 py-1.5 h-[29px] min-h-[29px] border-b border-black/6 bg-[#FAF9FD]">
+          <span className="tk-ad-badge-shimmer text-[10px] font-bold uppercase tracking-widest text-[#777489] shrink-0">
             {banner.badgeText || 'Sponsored'}
           </span>
           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#777489] group-hover:text-[#17152B] truncate max-w-[75%] transition-colors">
             <span className="truncate">{labelText}</span>
-            <ExternalLink className="w-3 h-3 shrink-0 opacity-60 group-hover:opacity-100" />
+            <ExternalLink className="tk-ad-ext-icon w-3 h-3 shrink-0 opacity-60" />
           </span>
         </div>
-        <div className={`w-full ${dimensions.aspectClass} overflow-hidden bg-white`}>
+        <div className={`relative z-[1] w-full ${dimensions.aspectClass} overflow-hidden bg-white`}>
           <img
             src={imageSrc}
             alt={banner.altText || banner.title}
@@ -138,7 +138,7 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
             loading={variant === 'top-banner' ? 'eager' : 'lazy'}
             decoding="async"
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover group-hover:scale-[1.015] transition-transform duration-300"
+            className="tk-ad-media w-full h-full object-cover"
           />
         </div>
       </a>

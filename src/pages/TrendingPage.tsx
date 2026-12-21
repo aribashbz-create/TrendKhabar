@@ -192,12 +192,13 @@ export function TrendingPage({ bootstrap }: { bootstrap: BootstrapData | null })
 
             {gridStories.length > 0 && (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-8 pt-2">
-                {gridStories.map((article) => (
+                {gridStories.map((article, idx) => (
                   <ArticleCard
                     key={article.id}
                     article={article}
                     variant="standard"
                     showTrendingCountdown={showCountdown}
+                    index={idx}
                   />
                 ))}
               </div>

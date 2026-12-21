@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { ArrowLeft, ArrowRight, Bookmark, Check, Clock, Copy, Flame, Share2 } from 'lucide-react';
 import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard, formatEditorialDate } from '../components/ArticleCard.tsx';
@@ -551,7 +551,7 @@ export function ArticlePage({
 
               <section
                 aria-label="About the author"
-                className="aurora-card p-5 sm:p-6 mt-10 flex flex-col sm:flex-row items-start gap-4"
+                className="tk-card-enter tk-card-sheen aurora-card p-5 sm:p-6 mt-10 flex flex-col sm:flex-row items-start gap-4"
               >
                 <Link to={`/author/${authorSlug}`} className="shrink-0">
                   <img
@@ -624,7 +624,7 @@ export function ArticlePage({
           <aside className="lg:col-span-4 lg:sticky lg:top-24 space-y-6">
             <AdSlot variant="sidebar-rect" />
 
-            <div className="aurora-card p-6 shadow-md">
+            <div className="tk-widget-panel aurora-card p-6 shadow-md">
               <div className="flex items-center justify-between pb-3.5 border-b border-black/8 mb-3">
                 <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#F62970]">
                   <Flame className="w-4 h-4 text-[#FF9138]" />
@@ -687,8 +687,8 @@ export function ArticlePage({
             )}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            {related.map((item) => (
-              <ArticleCard key={item.id} article={item} variant="standard" />
+            {related.map((item, idx) => (
+              <ArticleCard key={item.id} article={item} variant="standard" index={idx} />
             ))}
           </div>
         </section>
@@ -723,11 +723,12 @@ export function ArticlePage({
               </Link>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {deskLinks.map(({ category: deskCat, descriptiveAnchor, reason }) => (
+              {deskLinks.map(({ category: deskCat, descriptiveAnchor, reason }, idx) => (
                 <Link
                   key={deskCat.slug}
                   to={`/category/${deskCat.slug}`}
-                  className="aurora-card p-5 block group"
+                  style={{ '--tk-enter-delay': `${Math.min(idx, 6) * 55}ms` } as CSSProperties}
+                  className="tk-card-enter tk-card-sheen aurora-card p-5 block group"
                 >
                   <span className="text-[11px] font-bold uppercase tracking-wider text-[#F62970]">
                     {deskCat.name} Desk
