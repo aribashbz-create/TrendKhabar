@@ -326,12 +326,26 @@ export function buildContextualProseLinksHtml(
     (rel) => !existingPaths.has(`/post/${rel.slug.toLowerCase()}`),
   );
 
-  const selectedDesks = selectContextualCategoryDesks(
+  const rankedDesks = selectContextualCategoryDesks(
     article.categorySlug,
     allCategories,
     allPublished,
-    3,
-  ).filter((item) => !existingPaths.has(`/category/${item.category.slug.toLowerCase()}`));
+    Math.max(allCategories.length, 3),
+  );
+  const unlinkedDesks = rankedDesks.filter(
+    (item) => !existingPaths.has(`/category/${item.category.slug.toLowerCase()}`),
+  );
+  const targetDeskCount = Math.min(3, rankedDesks.length);
+  const selectedDesks = (
+    unlinkedDesks.length >= targetDeskCount
+      ? unlinkedDesks
+      : [
+          ...unlinkedDesks,
+          ...rankedDesks.filter(
+            (item) => !unlinkedDesks.some((u) => u.category.slug === item.category.slug),
+          ),
+        ]
+  ).slice(0, targetDeskCount);
 
   if (relatedArticles.length === 0 && selectedDesks.length === 0) {
     return '';
