@@ -71,6 +71,20 @@
           ads.crossOrigin = 'anonymous';
           ads.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8709385555944517';
           d.head.appendChild(ads);
+
+          // Load the fallback GA4 tag only when the server confirms GTM does not
+          // already provide the configured measurement ID. Keep it in this
+          // post-paint/idle path instead of adding a blocking head script.
+          var ga4Id = w.__TK_GA4_MEASUREMENT_ID__;
+          if (ga4Id) {
+            w.gtag = w.gtag || function () { w.dataLayer.push(arguments); };
+            w.gtag('js', new Date());
+            w.gtag('config', ga4Id, { send_page_view: false });
+            var ga4 = d.createElement('script');
+            ga4.async = true;
+            ga4.src = 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(ga4Id);
+            d.head.appendChild(ga4);
+          }
         }
         function scheduleAfterPaint() {
           var runIdle = function () {
