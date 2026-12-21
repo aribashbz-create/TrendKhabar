@@ -4,7 +4,7 @@ import { getPublicSeoSnapshot, snapshotToArticles } from '../server/seoService.t
 import type { Category, NavItem } from '../src/types/news.ts';
 
 async function main() {
-  const targetUrl = process.argv[2] || 'http://127.0.0.1:3000';
+  const targetUrl = process.argv[2] || 'https://www.trendkhabar.com';
   console.log(`\n============================================================`);
   console.log(`TREND KHABAR — INTERNAL LINKING & PRE-PUBLISH SEO AUDIT`);
   console.log(`Target Base URL: ${targetUrl}`);
@@ -63,8 +63,8 @@ async function main() {
     );
   }
 
-  // 2. Live HTTP Pre-Publish SEO Audit (8 checks)
-  console.log(`\n--- PART 2: PRE-PUBLISH SEO VERIFICATION CHECKLIST ---`);
+  // 2. Live HTTP Pre-Publish SEO Audit (11 checks)
+  console.log(`\n--- PART 2: PRE-PUBLISH SEO VERIFICATION CHECKLIST (11 CHECKS) ---`);
   const seoReport = await runPrePublishSeoAudit(targetUrl);
   console.log(`Audited Public URLs (${seoReport.discoveredUrls.length}): ${seoReport.discoveredUrls.join(', ')}`);
   console.log('');
@@ -77,6 +77,17 @@ async function main() {
       }
     }
   }
+
+  const articlePages = seoReport.pages.filter((p) => p.path.startsWith('/post/'));
+  if (articlePages.length > 0) {
+    console.log(`\n--- RAW HTML STATIC INTERNAL LINK SUMMARY ---`);
+    for (const p of articlePages) {
+      console.log(
+        `  ${p.path}: tk-contextual-links=${p.hasContextualLinksInRawHtml ? 'YES' : 'NO'}, postLinks=${p.rawPostLinkCount}, categoryLinks=${p.rawCategoryLinkCount}, genericAnchors=${p.genericAnchorsFound.length}`,
+      );
+    }
+  }
+
   console.log(`\nOverall Verdict: ${seoReport.overallStatus} (${seoReport.passedCount}/${seoReport.totalChecks} checks passed)`);
 
   if (seoReport.overallStatus !== 'PASS') {

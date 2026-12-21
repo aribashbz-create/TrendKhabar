@@ -72,22 +72,31 @@
           ads.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8709385555944517';
           d.head.appendChild(ads);
         }
-        function scheduleDeferred() {
-          if ('requestIdleCallback' in w) {
-            w.requestIdleCallback(loadThirdParty, { timeout: 3500 });
+        function scheduleAfterPaint() {
+          var runIdle = function () {
+            if ('requestIdleCallback' in w) {
+              w.requestIdleCallback(loadThirdParty, { timeout: 3500 });
+            } else {
+              w.setTimeout(loadThirdParty, 2200);
+            }
+          };
+          if ('requestAnimationFrame' in w) {
+            w.requestAnimationFrame(function () {
+              w.requestAnimationFrame(function () {
+                w.setTimeout(runIdle, 1200);
+              });
+            });
           } else {
-            w.setTimeout(loadThirdParty, 2200);
+            w.setTimeout(runIdle, 1200);
           }
         }
         ['pointerdown', 'keydown', 'scroll'].forEach(function (evt) {
           w.addEventListener(evt, loadThirdParty, { once: true, passive: true });
         });
         if (d.readyState === 'complete') {
-          w.setTimeout(scheduleDeferred, 1200);
+          scheduleAfterPaint();
         } else {
-          w.addEventListener('load', function () {
-            w.setTimeout(scheduleDeferred, 1200);
-          }, { once: true });
+          w.addEventListener('load', scheduleAfterPaint, { once: true });
         }
       })(window, document);
     </script>

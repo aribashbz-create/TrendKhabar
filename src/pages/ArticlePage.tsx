@@ -177,16 +177,18 @@ export function ArticlePage({
     if (!cleaned) return { firstHalfHtml: '', secondHalfHtml: '' };
 
     const marker = '</p>';
+    const contextualStart = cleaned.indexOf('<div class="tk-contextual-links"');
+    const searchLimit = contextualStart >= 0 ? contextualStart : cleaned.length;
     let searchIdx = 0;
     let splitIdx = -1;
     for (let i = 0; i < 2; i++) {
       const idx = cleaned.indexOf(marker, searchIdx);
-      if (idx === -1) break;
+      if (idx === -1 || idx + marker.length > searchLimit) break;
       splitIdx = idx + marker.length;
       searchIdx = splitIdx;
     }
 
-    if (splitIdx > 0 && splitIdx < cleaned.length - 40) {
+    if (splitIdx > 0 && splitIdx < cleaned.length - 40 && splitIdx <= searchLimit) {
       return {
         firstHalfHtml: cleaned.slice(0, splitIdx),
         secondHalfHtml: cleaned.slice(splitIdx),

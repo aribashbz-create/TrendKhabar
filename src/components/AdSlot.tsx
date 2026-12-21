@@ -74,28 +74,53 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
 
   const dimensions =
     variant === 'top-banner'
-      ? { aspectClass: 'aspect-[970/90] sm:aspect-[10/1] max-h-[116px]', w: 970, h: 90 }
+      ? {
+          outerClass: 'min-h-[119px] h-[119px] sm:min-h-[119px] sm:h-[119px]',
+          aspectClass: 'aspect-[970/90] min-h-[90px] h-[90px] max-h-[90px]',
+          w: 970,
+          h: 90,
+        }
       : variant === 'leaderboard'
-        ? { aspectClass: 'aspect-[728/90] max-h-[120px]', w: 728, h: 90 }
+        ? {
+            outerClass: 'min-h-[119px] h-[119px]',
+            aspectClass: 'aspect-[728/90] min-h-[90px] h-[90px] max-h-[90px]',
+            w: 728,
+            h: 90,
+          }
         : variant === 'in-article'
-          ? { aspectClass: 'aspect-[16/5] max-h-[200px]', w: 800, h: 250 }
+          ? {
+              outerClass: 'min-h-[189px]',
+              aspectClass: 'aspect-[16/5] min-h-[160px] max-h-[250px]',
+              w: 800,
+              h: 250,
+            }
           : variant === 'sidebar-tall'
-            ? { aspectClass: 'aspect-[300/600] max-h-[420px]', w: 300, h: 600 }
-            : { aspectClass: 'aspect-[6/5] max-h-[280px]', w: 300, h: 250 };
+            ? {
+                outerClass: 'min-h-[329px]',
+                aspectClass: 'aspect-[300/600] min-h-[300px] max-h-[600px]',
+                w: 300,
+                h: 600,
+              }
+            : {
+                outerClass: 'min-h-[249px]',
+                aspectClass: 'aspect-[6/5] min-h-[220px] max-h-[250px]',
+                w: 300,
+                h: 250,
+              };
 
   return (
     <aside
       aria-label={`${banner.badgeText || 'Sponsored'}: ${labelText}`}
       data-ad-placement={variant}
-      className={`w-full ${variant === 'in-article' ? 'my-9' : ''} ${className}`}
+      className={`w-full ${dimensions.outerClass} ${variant === 'in-article' ? 'my-9' : ''} ${className}`}
     >
       <a
         href={banner.targetUrl}
         target="_blank"
         rel="sponsored noopener noreferrer"
-        className="group block overflow-hidden rounded-2xl border border-black/8 bg-white shadow-sm hover:shadow-md transition-all"
+        className="group block h-full overflow-hidden rounded-2xl border border-black/8 bg-white shadow-sm hover:shadow-md transition-all"
       >
-        <div className="flex items-center justify-between gap-3 px-3 py-1.5 min-h-[29px] border-b border-black/6 bg-[#FAF9FD]">
+        <div className="flex items-center justify-between gap-3 px-3 py-1.5 h-[29px] min-h-[29px] border-b border-black/6 bg-[#FAF9FD]">
           <span className="text-[10px] font-bold uppercase tracking-widest text-[#777489] shrink-0">
             {banner.badgeText || 'Sponsored'}
           </span>
