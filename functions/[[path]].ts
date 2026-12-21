@@ -135,6 +135,55 @@ function consumePublicSubmissionRateLimit(
   return 0;
 }
 
+async function readBoundedJsonBody(
+  request: Request,
+  maxBytes = 8 * 1024,
+): Promise<{ data: Record<string, unknown> | null; error: 'too-large' | 'invalid' | null }> {
+  const declaredLength = request.headers.get('Content-Length');
+  if (declaredLength && /^\d+$/.test(declaredLength) && Number(declaredLength) > maxBytes) {
+    return { data: null, error: 'too-large' };
+  }
+
+  if (!request.body) return { data: {}, error: null };
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        return { data: null, error: 'too-large' };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { data: parsed as Record<string, unknown>, error: null };
+    }
+    return { data: {}, error: null };
+  } catch {
+    return { data: null, error: 'invalid' };
+  }
+}
+
 async function requireAdmin(request: Request): Promise<boolean> {
   return Boolean(await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined));
 }
@@ -346,7 +395,14 @@ async function handleApi(context: PagesContext): Promise<Response> {
         { 'Retry-After': String(retryAfter) },
       );
     }
-    const body = (await request.json().catch(() => ({}))) as {
+    const parsedBody = await readBoundedJsonBody(request);
+    if (parsedBody.error === 'too-large') {
+      return json({ error: 'Request body is too large.' }, 413);
+    }
+    if (parsedBody.error === 'invalid') {
+      return json({ error: 'Invalid JSON request body.' }, 400);
+    }
+    const body = parsedBody.data as {
       email?: unknown;
       source?: unknown;
       website?: unknown;
@@ -375,7 +431,14 @@ async function handleApi(context: PagesContext): Promise<Response> {
         { 'Retry-After': String(retryAfter) },
       );
     }
-    const body = (await request.json().catch(() => ({}))) as {
+    const parsedBody = await readBoundedJsonBody(request);
+    if (parsedBody.error === 'too-large') {
+      return json({ error: 'Request body is too large.' }, 413);
+    }
+    if (parsedBody.error === 'invalid') {
+      return json({ error: 'Invalid JSON request body.' }, 400);
+    }
+    const body = parsedBody.data as {
       postSlug?: unknown;
       postTitle?: unknown;
       authorName?: unknown;
