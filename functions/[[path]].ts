@@ -97,10 +97,9 @@ function consumePublicSubmissionRateLimit(
   endpoint: 'newsletter' | 'comment',
   maxRequests: number,
 ): number {
-  const clientIp =
-    request.headers.get('CF-Connecting-IP')?.trim() ||
-    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
-    'unknown';
+  // CF-Connecting-IP is injected by Cloudflare. Do not trust client-supplied
+  // forwarding headers as rate-limit identities when that edge value is absent.
+  const clientIp = request.headers.get('CF-Connecting-IP')?.trim() || 'unknown';
   const key = `${endpoint}:${clientIp}`;
   const now = Date.now();
   const recent = (publicSubmissionRateBuckets.get(key) || []).filter(
