@@ -2,25 +2,25 @@
 User-agent: Googlebot-News
 Allow: /
 Allow: /api/media/
-Disallow: /admin
+Disallow: /admin/
 Disallow: /api/
 
 User-agent: Googlebot
 Allow: /
 Allow: /api/media/
-Disallow: /admin
+Disallow: /admin/
 Disallow: /api/
 
 User-agent: Googlebot-Image
 Allow: /
 Allow: /api/media/
-Disallow: /admin
+Disallow: /admin/
 Disallow: /api/
 
 User-agent: *
 Allow: /
 Allow: /api/media/
-Disallow: /admin
+Disallow: /admin/
 Disallow: /api/
 
 Sitemap: https://www.trendkhabar.com/sitemap.xml
