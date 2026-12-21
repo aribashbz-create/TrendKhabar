@@ -155,35 +155,35 @@ export function StaticPage({
     'privacy-policy': {
       title: 'Privacy Policy',
       subtitle:
-        'How Trend Khabar handles reader information, cookies, analytics, and advertising technologies.',
+        'What information Trend Khabar collects, why it is used, and the third-party services involved when you read or interact with the site.',
       sections: [
         {
-          heading: 'Data Minimization',
-          body: 'Visitors can browse and read all published news articles without creating an account. We collect email addresses only when you voluntarily subscribe to our morning newsletter or submit a direct inquiry through our contact form.',
+          heading: 'Information You Provide',
+          body: 'You can read published articles without creating an account. If you submit a newsletter subscription, we store the email address you provide, its signup source, and a creation timestamp. If you send a comment, we store the name and comment text you submit, together with the article reference and moderation timestamps. Comments remain pending until reviewed by the editorial team. If you submit the contact form, we may store your name, email address, subject, message, and submission timestamp so the newsroom can review and respond to your inquiry.',
         },
         {
-          heading: 'Aggregate Readership Metrics',
-          body: 'Article view counts are recorded solely in aggregate to measure readership interest and power our Most Read and Trending rankings without building invasive personal profiles.',
+          heading: 'Site Usage and Session Analytics',
+          body: 'To understand how the publication is used and operate readership features, the site records page paths, article slugs and titles where relevant, a randomly generated browser-session identifier, traffic-source information derived from the referring website or UTM campaign parameters, device type, visit timestamps, and estimated time spent on a page. A temporary active-session record is also refreshed while a page remains open. These records are stored in our Firebase/Cloud Firestore database and support readership reports, article view metrics, and the Most Read and Trending features. The session identifier is kept in browser session storage. We do not intentionally include the visitor’s raw IP address in these page-visit records.',
         },
         {
-          heading: 'Cookies and Advertising',
-          body: 'Trend Khabar may use cookies and similar technologies for essential site operations, security, usage measurement, and advertising. When Google AdSense is enabled, Google and its advertising partners may use cookies or similar technologies to deliver ads, limit ad frequency, measure performance, and detect invalid activity. The use of these technologies depends on the services enabled and your consent choices where required by law.',
+          heading: 'Approximate Location and IP Geolocation Providers',
+          body: 'The site may request an approximate country and city for readership analytics. For this lookup, your browser first contacts ipapi.co and, if that service does not return a usable result, may contact get.geojs.io. Those providers receive the network request and can see the public IP address associated with it. The site uses the returned country, country code, and city in its analytics records; it does not request precise GPS or device location. IP-derived location is approximate and may be incorrect. See the providers’ policies at https://ipapi.co/privacy/ and https://www.geojs.io/privacy/.',
         },
         {
-          heading: 'Personalized Ads and Your Choices',
-          body: 'Depending on your location, applicable law, and consent choices, ads may be personalized or non-personalized. Personalized ads may use information about visits to this site or other sites. You can review or change Google ad personalization settings at https://adssettings.google.com/. Browser cookie controls and available industry opt-out tools may also help manage advertising choices; they do not replace consent where the law requires it.',
+          heading: 'Cookies, Browser Storage, and Advertising',
+          body: 'The site uses browser session storage for a temporary analytics session identifier, traffic-source information, and a cached approximate-location result. Google Tag Manager, Google Analytics 4 when configured, and Google AdSense may use cookies or similar technologies to measure site usage, deliver or measure advertisements, limit ad frequency, and detect invalid traffic. Google services may process information such as device identifiers, browser information, IP address, page activity, and advertising interactions according to their own settings and policies. Review Google’s information at https://policies.google.com/technologies/ads and https://policies.google.com/privacy/.',
         },
         {
-          heading: 'Consent for EEA, UK, and Switzerland',
-          body: 'Before serving personalized Google ads to visitors in the European Economic Area, the United Kingdom, or Switzerland, Trend Khabar will use a Consent Management Platform (CMP) certified by Google and integrated with the IAB Transparency and Consent Framework (TCF), as required by Google policy. We will apply other consent requirements relevant to the visitor’s location and ad type. Where a consent interface is provided, visitors can review or withdraw their choices there. Ad serving depends on Google approval and activation; describing advertising here does not mean ads are currently being displayed.',
+          heading: 'Advertising Choices and Regional Consent',
+          body: 'Depending on your location, applicable law, and the advertising settings in use, ads may be personalized or non-personalized. You can review Google ad personalization settings at https://adssettings.google.com/ and manage cookies through your browser. Google requires publishers to use a Google-certified Consent Management Platform integrated with the IAB Transparency and Consent Framework when serving personalized ads to visitors in the European Economic Area, the United Kingdom, or Switzerland. Trend Khabar must verify and configure the applicable consent setup before serving personalized ads in those regions; this policy text alone does not mean a consent interface is active. See Google’s current publisher requirements at https://support.google.com/adsense/answer/13554116.',
         },
         {
-          heading: 'Third-Party Services',
-          body: 'Google services used for advertising are subject to Google’s privacy information at https://policies.google.com/technologies/ads and https://policies.google.com/privacy. Third-party providers process information under their own privacy policies, which Trend Khabar does not control.',
+          heading: 'How We Use and Share Information',
+          body: 'We use submitted details to provide the requested newsletter, review comments, and handle newsroom inquiries. We use session and readership data to operate the website, understand audience interest, improve editorial navigation, and maintain site security. Data may be processed by service providers that operate our hosting, database, analytics, geolocation, and advertising services. Those providers process information under their own terms and privacy policies. We do not describe a specific retention period here because the application does not currently expose a single verified retention schedule for all of these records.',
         },
         {
-          heading: 'Privacy Requests',
-          body: 'For questions or requests concerning information submitted through the website, contact us at Admin@trendkhabar.com.',
+          heading: 'Your Requests',
+          body: 'You may contact the newsroom to ask about personal information you have submitted, or to request correction or deletion where applicable. We may need enough information to identify the relevant submission and verify the request. Contact Admin@trendkhabar.com. Do not send passwords or other sensitive authentication information by email.',
         },
       ],
     },
