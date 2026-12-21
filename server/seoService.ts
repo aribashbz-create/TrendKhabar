@@ -1197,9 +1197,10 @@ export function buildNewsSitemapResult(
     .filter((item) => item.publicationMs >= cutoffMs)
     .slice(0, MAX_NEWS_SITEMAP_URLS);
 
-  const olderPublishedCount = eligiblePosts.filter((item) => item.publicationMs < cutoffMs).length;
+  const olderPublishedPosts = eligiblePosts.filter((item) => item.publicationMs < cutoffMs);
+  const olderPublishedCount = olderPublishedPosts.length;
 
-  const xmlRows = recentNewsPosts
+  const newsXmlRows = recentNewsPosts
     .map((item) => {
       const publicationDate = new Date(item.publicationMs).toISOString();
       return [
@@ -1218,16 +1219,28 @@ export function buildNewsSitemapResult(
     })
     .join('\n');
 
+  // Google allows older article URLs to remain as ordinary sitemap entries
+  // as long as their news:news metadata is removed after the 48-hour window.
+  const olderArchivePosts = olderPublishedPosts.slice(0, Math.max(0, 50_000 - recentNewsPosts.length));
+  const archiveXmlRows = olderArchivePosts
+    .map((item) => [
+      '  <url>',
+      `    <loc>${escapeXml(`${normalizedBaseUrl}/post/${encodeURIComponent(item.slug)}`)}</loc>`,
+      '  </url>',
+    ].join('\n'))
+    .join('\n');
+
+  const xmlRows = [newsXmlRows, archiveXmlRows].filter(Boolean).join('\n');
   const publishedEligibleCount = eligiblePosts.length;
   const recentNewsCount = recentNewsPosts.length;
   const excludedCount = Math.max(0, snap.posts.length - publishedEligibleCount);
   const isEmpty = recentNewsCount === 0;
 
   const diagnostic = publishedEligibleCount === 0
-    ? 'No published articles found in Firestore posts collection. Intentionally empty Google News sitemap.'
+    ? 'No published eligible article URLs found in Firestore posts collection. The News Sitemap is intentionally empty.'
     : isEmpty
-      ? `No articles published within the last 48 hours. ${olderPublishedCount} older published article(s) remain in /sitemap.xml.`
-      : `OK: ${recentNewsCount} article(s) published within the last 48 hours.`;
+      ? `No articles published within the last 48 hours. ${olderArchivePosts.length} older article URL(s) are retained without news metadata.`
+      : `OK: ${recentNewsCount} article(s) published within the last 48 hours; ${olderArchivePosts.length} older URL(s) are included without news metadata.`;
 
   const xml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -1238,7 +1251,6 @@ export function buildNewsSitemapResult(
     '</urlset>',
     '',
   ].join('\n');
-
   return {
     xml,
     stats: {
