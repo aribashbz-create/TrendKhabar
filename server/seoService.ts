@@ -2315,11 +2315,11 @@ export async function injectSeoIntoHtml(
       `<meta name="google-site-verification" content="${escapeHtmlAttr(gscToken)}" data-managed-by="trend-khabar-admin" />`,
     );
   }
-  // Only inject direct gtag script if GTM container does NOT already load GA4 or target GA4 ID is not matched by GTM
+  // Pass the fallback GA4 ID to the deferred bootstrap. The external gtag.js
+  // request is loaded after first paint/idle or user interaction, not in <head>.
   if (cfg.ga4MeasurementId && (!gtmCheck.hasGa4Tag || !gtmCheck.matchesTarget)) {
     headAdditions.push(
-      `<script id="tk-ga4-gtag-src" async defer src="https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(cfg.ga4MeasurementId)}"></script>`,
-      `<script id="tk-ga4-gtag-init" data-ga4-id="${escapeHtmlAttr(cfg.ga4MeasurementId)}">window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);} gtag('js', new Date()); gtag('config', ${JSON.stringify(cfg.ga4MeasurementId)}, { send_page_view: false });</script>`,
+      `<script id="tk-ga4-deferred-config">window.__TK_GA4_MEASUREMENT_ID__ = ${JSON.stringify(cfg.ga4MeasurementId)};</script>`,
     );
   }
   if (meta.schemaData) {
