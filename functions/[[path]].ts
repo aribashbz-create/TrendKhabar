@@ -83,6 +83,58 @@ function isTrustedRequest(request: Request): boolean {
   }
 }
 
+const PUBLIC_SUBMISSION_RATE_WINDOW_MS = 60_000;
+const PUBLIC_SUBMISSION_RATE_MAX_BUCKETS = 5_000;
+const publicSubmissionRateBuckets = new Map<string, number[]>();
+
+/**
+ * Best-effort per-isolate limiter for Cloudflare Pages public submissions.
+ * Prefer CF-Connecting-IP because Cloudflare supplies it at the edge; the
+ * in-memory bucket is intentionally bounded and complements edge rate rules.
+ */
+function consumePublicSubmissionRateLimit(
+  request: Request,
+  endpoint: 'newsletter' | 'comment',
+  maxRequests: number,
+): number {
+  const clientIp =
+    request.headers.get('CF-Connecting-IP')?.trim() ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown';
+  const key = `${endpoint}:${clientIp}`;
+  const now = Date.now();
+  const recent = (publicSubmissionRateBuckets.get(key) || []).filter(
+    (timestamp) => now - timestamp < PUBLIC_SUBMISSION_RATE_WINDOW_MS,
+  );
+
+  if (recent.length >= maxRequests) {
+    publicSubmissionRateBuckets.set(key, recent);
+    return Math.max(
+      1,
+      Math.ceil((PUBLIC_SUBMISSION_RATE_WINDOW_MS - (now - recent[0])) / 1000),
+    );
+  }
+
+  recent.push(now);
+  publicSubmissionRateBuckets.set(key, recent);
+
+  if (publicSubmissionRateBuckets.size > PUBLIC_SUBMISSION_RATE_MAX_BUCKETS) {
+    for (const [bucketKey, timestamps] of publicSubmissionRateBuckets.entries()) {
+      if (timestamps.every((timestamp) => now - timestamp >= PUBLIC_SUBMISSION_RATE_WINDOW_MS)) {
+        publicSubmissionRateBuckets.delete(bucketKey);
+      }
+      if (publicSubmissionRateBuckets.size <= PUBLIC_SUBMISSION_RATE_MAX_BUCKETS) break;
+    }
+    while (publicSubmissionRateBuckets.size > PUBLIC_SUBMISSION_RATE_MAX_BUCKETS) {
+      const oldestKey = publicSubmissionRateBuckets.keys().next().value;
+      if (!oldestKey) break;
+      publicSubmissionRateBuckets.delete(oldestKey);
+    }
+  }
+
+  return 0;
+}
+
 async function requireAdmin(request: Request): Promise<boolean> {
   return Boolean(await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined));
 }
@@ -286,6 +338,14 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   if (pathname === '/api/newsletter/subscribe' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const retryAfter = consumePublicSubmissionRateLimit(request, 'newsletter', 5);
+    if (retryAfter > 0) {
+      return json(
+        { error: 'Too many subscription attempts. Please wait before trying again.' },
+        429,
+        { 'Retry-After': String(retryAfter) },
+      );
+    }
     const body = (await request.json().catch(() => ({}))) as {
       email?: unknown;
       source?: unknown;
@@ -307,6 +367,14 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
   if (pathname === '/api/comments/submit' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const retryAfter = consumePublicSubmissionRateLimit(request, 'comment', 4);
+    if (retryAfter > 0) {
+      return json(
+        { error: 'Too many comments submitted. Please wait before trying again.' },
+        429,
+        { 'Retry-After': String(retryAfter) },
+      );
+    }
     const body = (await request.json().catch(() => ({}))) as {
       postSlug?: unknown;
       postTitle?: unknown;
