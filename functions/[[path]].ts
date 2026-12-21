@@ -83,6 +83,106 @@ function isTrustedRequest(request: Request): boolean {
   }
 }
 
+const PUBLIC_SUBMISSION_RATE_WINDOW_MS = 60_000;
+const PUBLIC_SUBMISSION_RATE_MAX_BUCKETS = 5_000;
+const publicSubmissionRateBuckets = new Map<string, number[]>();
+
+/**
+ * Best-effort per-isolate limiter for Cloudflare Pages public submissions.
+ * Prefer CF-Connecting-IP because Cloudflare supplies it at the edge; the
+ * in-memory bucket is intentionally bounded and complements edge rate rules.
+ */
+function consumePublicSubmissionRateLimit(
+  request: Request,
+  endpoint: 'newsletter' | 'comment',
+  maxRequests: number,
+): number {
+  // CF-Connecting-IP is injected by Cloudflare. Do not trust client-supplied
+  // forwarding headers as rate-limit identities when that edge value is absent.
+  const clientIp = request.headers.get('CF-Connecting-IP')?.trim() || 'unknown';
+  const key = `${endpoint}:${clientIp}`;
+  const now = Date.now();
+  const recent = (publicSubmissionRateBuckets.get(key) || []).filter(
+    (timestamp) => now - timestamp < PUBLIC_SUBMISSION_RATE_WINDOW_MS,
+  );
+
+  if (recent.length >= maxRequests) {
+    publicSubmissionRateBuckets.set(key, recent);
+    return Math.max(
+      1,
+      Math.ceil((PUBLIC_SUBMISSION_RATE_WINDOW_MS - (now - recent[0])) / 1000),
+    );
+  }
+
+  recent.push(now);
+  publicSubmissionRateBuckets.set(key, recent);
+
+  if (publicSubmissionRateBuckets.size > PUBLIC_SUBMISSION_RATE_MAX_BUCKETS) {
+    for (const [bucketKey, timestamps] of publicSubmissionRateBuckets.entries()) {
+      if (timestamps.every((timestamp) => now - timestamp >= PUBLIC_SUBMISSION_RATE_WINDOW_MS)) {
+        publicSubmissionRateBuckets.delete(bucketKey);
+      }
+      if (publicSubmissionRateBuckets.size <= PUBLIC_SUBMISSION_RATE_MAX_BUCKETS) break;
+    }
+    while (publicSubmissionRateBuckets.size > PUBLIC_SUBMISSION_RATE_MAX_BUCKETS) {
+      const oldestKey = publicSubmissionRateBuckets.keys().next().value;
+      if (!oldestKey) break;
+      publicSubmissionRateBuckets.delete(oldestKey);
+    }
+  }
+
+  return 0;
+}
+
+async function readBoundedJsonBody(
+  request: Request,
+  maxBytes = 8 * 1024,
+): Promise<{ data: Record<string, unknown> | null; error: 'too-large' | 'invalid' | null }> {
+  const declaredLength = request.headers.get('Content-Length');
+  if (declaredLength && /^\d+$/.test(declaredLength) && Number(declaredLength) > maxBytes) {
+    return { data: null, error: 'too-large' };
+  }
+
+  if (!request.body) return { data: {}, error: null };
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        return { data: null, error: 'too-large' };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { data: parsed as Record<string, unknown>, error: null };
+    }
+    return { data: {}, error: null };
+  } catch {
+    return { data: null, error: 'invalid' };
+  }
+}
+
 async function requireAdmin(request: Request): Promise<boolean> {
   return Boolean(await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined));
 }
@@ -286,7 +386,22 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   if (pathname === '/api/newsletter/subscribe' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    const body = (await request.json().catch(() => ({}))) as {
+    const retryAfter = consumePublicSubmissionRateLimit(request, 'newsletter', 5);
+    if (retryAfter > 0) {
+      return json(
+        { error: 'Too many subscription attempts. Please wait before trying again.' },
+        429,
+        { 'Retry-After': String(retryAfter) },
+      );
+    }
+    const parsedBody = await readBoundedJsonBody(request);
+    if (parsedBody.error === 'too-large') {
+      return json({ error: 'Request body is too large.' }, 413);
+    }
+    if (parsedBody.error === 'invalid') {
+      return json({ error: 'Invalid JSON request body.' }, 400);
+    }
+    const body = parsedBody.data as {
       email?: unknown;
       source?: unknown;
       website?: unknown;
@@ -307,7 +422,22 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
   if (pathname === '/api/comments/submit' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    const body = (await request.json().catch(() => ({}))) as {
+    const retryAfter = consumePublicSubmissionRateLimit(request, 'comment', 4);
+    if (retryAfter > 0) {
+      return json(
+        { error: 'Too many comments submitted. Please wait before trying again.' },
+        429,
+        { 'Retry-After': String(retryAfter) },
+      );
+    }
+    const parsedBody = await readBoundedJsonBody(request);
+    if (parsedBody.error === 'too-large') {
+      return json({ error: 'Request body is too large.' }, 413);
+    }
+    if (parsedBody.error === 'invalid') {
+      return json({ error: 'Invalid JSON request body.' }, 400);
+    }
+    const body = parsedBody.data as {
       postSlug?: unknown;
       postTitle?: unknown;
       authorName?: unknown;

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 
 interface RouterContextValue {
   pathname: string;
@@ -85,6 +85,7 @@ export function Link({
   onClick,
   ariaLabel,
   ariaCurrent,
+  style,
 }: {
   to: string;
   className?: string;
@@ -92,6 +93,7 @@ export function Link({
   onClick?: () => void;
   ariaLabel?: string;
   ariaCurrent?: 'page' | 'step' | 'location' | 'date' | 'time' | 'true' | 'false';
+  style?: CSSProperties;
 }) {
   const { navigate } = useRouter();
   return (
@@ -100,6 +102,7 @@ export function Link({
       aria-label={ariaLabel}
       aria-current={ariaCurrent}
       className={className}
+      style={style}
       onClick={(e) => {
         if (
           e.metaKey ||
