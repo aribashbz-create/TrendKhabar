@@ -29,6 +29,7 @@ import {
 import { formatEditorialDate } from '../components/ArticleCard.tsx';
 import { BrandLogo } from '../components/BrandLogo.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { buildAdminSeo } from '../lib/seo.ts';
 import { AdminAuthProvider, useAdminAuth } from '../components/admin/AdminAuthContext.tsx';
 import { ArticleEditor } from '../components/admin/ArticleEditor.tsx';
 import { AnalyticsView } from '../components/admin/AnalyticsView.tsx';
@@ -538,9 +539,10 @@ function AdminDashboardContent({
     return (
       <div className="apple-admin-theme min-h-screen flex flex-col items-center justify-center px-4 py-10">
         <SeoHead
-          title="Admin Login — Trend Khabar"
-          description="Sign in to access the administration dashboard."
-          canonicalPath="/admin"
+          seo={buildAdminSeo(
+            'Admin Login — Publisher Workspace',
+            'Sign in to access the Trend Khabar editorial publishing and analytics administration dashboard.',
+          )}
         />
         <div className="w-full max-w-[420px] bg-white border border-[#E5E5EA] rounded-2xl p-8 sm:p-10 shadow-[0_2px_12px_rgba(0,0,0,0.04)] space-y-6">
           <div className="text-center space-y-2 pb-4 border-b border-[#E5E5EA]">
@@ -730,9 +732,10 @@ function AdminDashboardContent({
     return (
       <div className="apple-admin-theme min-h-screen flex items-center justify-center px-4 py-10">
         <SeoHead
-          title="Access Denied — Trend Khabar"
-          description="You do not have permission to access the administration dashboard."
-          canonicalPath="/admin"
+          seo={buildAdminSeo(
+            'Access Denied — Publisher Workspace',
+            'You do not have permission to access the Trend Khabar editorial publishing administration dashboard.',
+          )}
         />
         <div className="w-full max-w-[420px] bg-white border border-[#E5E5EA] rounded-2xl p-8 sm:p-10 shadow-[0_2px_12px_rgba(0,0,0,0.04)] space-y-5 text-center">
           <Link to="/" className="inline-block mb-1" aria-label="Trend Khabar Home">
@@ -848,9 +851,10 @@ function AdminDashboardContent({
   return (
     <div className="apple-admin-theme min-h-screen flex flex-col lg:flex-row">
       <SeoHead
-        title="Admin — Trend Khabar"
-        description="Newsroom publishing dashboard."
-        canonicalPath="/admin"
+        seo={buildAdminSeo(
+          `Admin ${currentTabTitle} — Publisher Workspace`,
+          'Manage newsroom articles, SEO metadata, categories, sponsors, and readership analytics on Trend Khabar.',
+        )}
       />
 
       {/* Mobile Top Bar */}
@@ -1357,6 +1361,7 @@ function AdminDashboardContent({
               <ArticleEditor
                 key={editingArticle ? editingArticle.id : 'new'}
                 initialArticle={editingArticle}
+                allArticles={articles}
                 categories={categories}
                 tags={tags}
                 defaultAuthorName={resolvedProfile.fullName}
@@ -1827,6 +1832,7 @@ function AdminDashboardContent({
           {tab === 'analytics' && (
             <AnalyticsView
               articles={articles}
+              categories={categories}
               onRefreshBootstrap={onRefreshBootstrap}
               onEditArticle={openEditArticleEditor}
               hasGoogleAdmin={hasGoogleAdmin}

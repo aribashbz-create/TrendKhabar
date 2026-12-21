@@ -3,10 +3,10 @@ import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard } from '../components/ArticleCard.tsx';
 import { PaginationNav } from '../components/PaginationNav.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { selectContextualCategoryDesks } from '../lib/internalLinking.ts';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { Link, useRouter } from '../lib/router.tsx';
-import { getCanonicalOrigin } from '../lib/seo.ts';
-import { formatMetaDescription, formatMetaTitle, normalizeSingleSpaces } from '../lib/sharedUtils.ts';
+import { buildCategorySeo, buildNotFoundSeo } from '../lib/seo.ts';
 import { useSsrData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData, Category } from '../types/news.ts';
 
@@ -81,18 +81,11 @@ export function CategoryPage({
     };
   }, [slug, page, getCategoryArticles, ssrData]);
 
-  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
-
   if (notFound) {
+    const notFoundSeo = buildNotFoundSeo('category', slug, bootstrap?.settings, ssrData?.origin);
     return (
       <div className="max-w-[1400px] mx-auto px-4 py-24 text-center">
-        <SeoHead
-          title={formatMetaTitle('Section Not Found', siteName)}
-          description="The requested news category does not exist or has been relocated."
-          canonicalPath={`/category/${slug}`}
-          noIndex
-          siteName={siteName}
-        />
+        <SeoHead seo={notFoundSeo} />
         <h1 className="font-headline text-[36px] font-black text-[#17152B] mb-3">
           Section Not Found
         </h1>
@@ -111,55 +104,24 @@ export function CategoryPage({
 
   const featured = page === 1 && items.length > 0 ? items[0] : null;
   const rest = featured ? items.slice(1) : items;
-  const origin = getCanonicalOrigin(ssrData?.origin);
-  const canonicalPath = page > 1 ? `/category/${slug}?page=${page}` : `/category/${slug}`;
-  const canonicalUrl = `${origin}${canonicalPath}`;
-  const catDisplayName = category?.name || slug;
-  const seoTitle = formatMetaTitle(
-    page > 1 ? `${catDisplayName} News — Page ${page}` : `${catDisplayName} News`,
-    siteName,
-    60,
-  );
-  const seoDesc = formatMetaDescription(
-    category?.description,
-    `Latest reporting, features, and analysis from the ${catDisplayName} desk at ${siteName}.`,
-    160,
-  );
-
-  const categorySchema = [
+  const categorySeo = buildCategorySeo(
     {
-      '@context': 'https://schema.org',
-      '@type': 'CollectionPage',
-      name: seoTitle,
-      description: seoDesc,
-      url: canonicalUrl,
-      isPartOf: {
-        '@type': 'WebSite',
-        name: siteName,
-        url: origin,
-      },
+      name: category?.name || slug,
+      slug,
+      description: category?.description || '',
     },
     {
-      '@context': 'https://schema.org',
-      '@type': 'BreadcrumbList',
-      itemListElement: [
-        { '@type': 'ListItem', position: 1, name: 'Home', item: origin },
-        { '@type': 'ListItem', position: 2, name: catDisplayName, item: `${origin}/category/${slug}` },
-      ],
+      page,
+      total,
+      leadArticle: featured || items[0] || null,
+      settings: bootstrap?.settings,
+      origin: ssrData?.origin,
     },
-  ];
+  );
 
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] pb-20">
-      <SeoHead
-        title={seoTitle}
-        description={seoDesc}
-        canonicalPath={canonicalPath}
-        image={featured?.featuredImage}
-        siteName={siteName}
-        twitterSite={bootstrap?.settings?.twitterHandle}
-        schemaData={categorySchema}
-      />
+      <SeoHead seo={categorySeo} />
 
       <section className="aurora-hero-backdrop text-white pt-12 pb-14 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
         <div className="max-w-[1400px] mx-auto relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -249,6 +211,56 @@ export function CategoryPage({
             </aside>
           </div>
         )}
+
+        {(() => {
+          const siblingDesks = selectContextualCategoryDesks(
+            slug,
+            (bootstrap?.categories || []).filter((c) => c.slug !== slug),
+            [...items, ...popular],
+            6,
+          );
+          if (siblingDesks.length === 0) return null;
+          return (
+            <section
+              aria-labelledby="category-related-desks"
+              className="mt-14 pt-10 border-t border-black/8"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
+                <h2
+                  id="category-related-desks"
+                  className="font-headline text-xl sm:text-2xl font-extrabold text-[#17152B]"
+                >
+                  Related Coverage Desks on Trend Khabar
+                </h2>
+                <div className="flex items-center gap-4 text-xs font-bold uppercase tracking-wider">
+                  <Link to="/latest" className="text-[#F62970] hover:underline">
+                    Latest News Archive →
+                  </Link>
+                  <Link to="/trending" className="text-[#17152B] hover:text-[#F62970] hover:underline">
+                    10-Day Trending Index →
+                  </Link>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {siblingDesks.map(({ category: desk, descriptiveAnchor, reason }) => (
+                  <Link
+                    key={desk.slug}
+                    to={`/category/${desk.slug}`}
+                    className="aurora-card p-5 block group"
+                  >
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#F62970]">
+                      {desk.name}
+                    </span>
+                    <h3 className="font-headline text-base font-bold text-[#17152B] group-hover:text-[#F62970] transition-colors mt-1 mb-1.5">
+                      {descriptiveAnchor}
+                    </h3>
+                    <p className="text-xs text-[#777489] leading-relaxed line-clamp-2">{reason}</p>
+                  </Link>
+                ))}
+              </div>
+            </section>
+          );
+        })()}
       </div>
     </div>
   );

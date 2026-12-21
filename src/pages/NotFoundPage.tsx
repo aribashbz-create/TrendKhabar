@@ -2,15 +2,15 @@ import { useState } from 'react';
 import { ArrowLeft, Compass, Flame, HelpCircle, Search } from 'lucide-react';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { Link, useRouter } from '../lib/router.tsx';
-import { formatMetaTitle, normalizeSingleSpaces } from '../lib/sharedUtils.ts';
+import { buildNotFoundSeo } from '../lib/seo.ts';
 import type { BootstrapData } from '../types/news.ts';
 
 export function NotFoundPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   const { navigate } = useRouter();
   const [searchQuery, setSearchQuery] = useState('');
 
-  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
   const categories = bootstrap?.categories || [];
+  const notFoundSeo = buildNotFoundSeo('page', '', bootstrap?.settings);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -23,13 +23,7 @@ export function NotFoundPage({ bootstrap }: { bootstrap: BootstrapData | null })
 
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] min-h-[70vh] pb-24">
-      <SeoHead
-        title={formatMetaTitle('404 — Page Not Found', siteName, 60)}
-        description="The requested news report, category, or page could not be located on Trend Khabar."
-        canonicalPath="/404"
-        noIndex
-        siteName={siteName}
-      />
+      <SeoHead seo={notFoundSeo} />
 
       <section className="aurora-hero-backdrop text-white pt-14 pb-16 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
         <div className="max-w-[800px] mx-auto text-center relative z-10">

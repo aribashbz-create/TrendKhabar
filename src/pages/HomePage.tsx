@@ -21,13 +21,8 @@ import { EditorialImage } from '../components/EditorialImage.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { Link } from '../lib/router.tsx';
-import { getCanonicalOrigin } from '../lib/seo.ts';
-import {
-  cleanImageAltText,
-  formatMetaDescription,
-  formatMetaTitle,
-  normalizeSingleSpaces,
-} from '../lib/sharedUtils.ts';
+import { buildHomeSeo } from '../lib/seo.ts';
+import { cleanImageAltText } from '../lib/sharedUtils.ts';
 import { useSsrData } from '../lib/ssrContext.tsx';
 import type { BootstrapData, HomeData } from '../types/news.ts';
 
@@ -133,65 +128,9 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   };
 
   const settings = bootstrap?.settings;
-  const siteName = normalizeSingleSpaces(settings?.siteName) || 'Trend Khabar';
-  const seoTitle =
-    normalizeSingleSpaces(settings?.defaultSeoTitle) ||
-    `${siteName} — Global News & Trending Reporting`;
-  const seoDescription =
-    normalizeSingleSpaces(settings?.defaultSeoDescription) ||
-    'Independent global news platform featuring trending investigations, breaking dispatches, and in-depth reporting.';
+  const siteName = settings?.siteName?.trim() || 'Trend Khabar';
   const categories = bootstrap?.categories ?? [];
-
-  let realSocialUrls: string[] = [];
-  if (settings?.socialLinksJson) {
-    try {
-      const parsed = JSON.parse(settings.socialLinksJson) as Record<string, unknown>;
-      realSocialUrls = Object.values(parsed)
-        .filter((val): val is string => typeof val === 'string')
-        .map((val) => {
-          try {
-            const url = new URL(val.trim());
-            if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
-            const pathOnly = url.pathname.replace(/\/+$/, '');
-            if (!pathOnly && !url.search) return '';
-            return url.toString();
-          } catch {
-            return '';
-          }
-        })
-        .filter(Boolean);
-    } catch {
-      realSocialUrls = [];
-    }
-  }
-
-  const homeOrigin = getCanonicalOrigin(ssrData?.origin);
-  const orgSchema = [
-    {
-      '@context': 'https://schema.org',
-      '@type': 'NewsMediaOrganization',
-      name: siteName,
-      url: homeOrigin,
-      description: seoDescription,
-      logo: {
-        '@type': 'ImageObject',
-        url: `${homeOrigin}/Khabar-01.png`,
-      },
-      publishingPrinciples: `${homeOrigin}/editorial-policy`,
-      ...(realSocialUrls.length > 0 ? { sameAs: realSocialUrls } : {}),
-    },
-    {
-      '@context': 'https://schema.org',
-      '@type': 'WebSite',
-      name: siteName,
-      url: homeOrigin,
-      potentialAction: {
-        '@type': 'SearchAction',
-        target: `${homeOrigin}/search?q={search_term_string}`,
-        'query-input': 'required name=search_term_string',
-      },
-    },
-  ];
+  const homeSeo = buildHomeSeo(settings, data?.heroArticle, ssrData?.origin);
 
   const newsletterSection = (
     <section id="newsletter" className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 pt-16 pb-8">
@@ -275,14 +214,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   if (loading && !data) {
     return (
       <div className="min-h-screen bg-[#F5F4FA]">
-        <SeoHead
-          title={seoTitle}
-          description={seoDescription}
-          canonicalPath="/"
-          siteName={siteName}
-          twitterSite={settings?.twitterHandle}
-          schemaData={orgSchema}
-        />
+        <SeoHead seo={homeSeo} />
         <section className="aurora-hero-backdrop pt-8 pb-20 sm:pb-24 px-4 sm:px-6 lg:px-10">
           <div className="max-w-[1400px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
             <div className="lg:col-span-5 space-y-5">
@@ -358,15 +290,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
 
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] selection:bg-[#F62970] selection:text-white">
-      <SeoHead
-        title={seoTitle}
-        description={seoDescription}
-        canonicalPath="/"
-        image={heroArticle?.featuredImage}
-        siteName={siteName}
-        twitterSite={settings?.twitterHandle}
-        schemaData={orgSchema}
-      />
+      <SeoHead seo={homeSeo} />
 
       {/* 1. AURORA PULSE HERO SECTION */}
       <section className="relative aurora-hero-backdrop text-white pt-8 pb-20 sm:pb-24 px-4 sm:px-6 lg:px-10 overflow-hidden">
@@ -410,7 +334,11 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                     to={`/post/${heroArticle.slug}`}
                     className="aurora-cta-btn px-7 py-3.5 rounded-full font-bold text-sm inline-flex items-center gap-2 hover:gap-3 transition-all cursor-pointer shadow-lg"
                   >
-                    <span>Read Full Story</span>
+                    <span>
+                      {heroArticle.category?.name
+                        ? `Full ${heroArticle.category.name} Report`
+                        : 'Full Investigation Report'}
+                    </span>
                     <ArrowRight className="w-4 h-4" />
                   </Link>
 
@@ -421,7 +349,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                     <span className="w-6 h-6 rounded-full bg-[#F62970]/30 border border-[#F62970]/50 flex items-center justify-center">
                       <Play className="w-3 h-3 text-white fill-white ml-0.5" />
                     </span>
-                    <span>Browse Trending</span>
+                    <span>Browse Trending Dispatches</span>
                   </Link>
                 </div>
               </div>
@@ -493,7 +421,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                   to="/trending"
                   className="glass-pill-dark px-5 py-3.5 rounded-full font-semibold text-sm text-white inline-flex items-center gap-2.5 hover:bg-white/15 transition-all cursor-pointer"
                 >
-                  <span>Browse Trending</span>
+                  <span>Browse Trending Dispatches</span>
                 </Link>
               </div>
             </div>
@@ -554,7 +482,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                   to="/latest"
                   className="text-xs font-bold uppercase tracking-wider text-[#F62970] hover:underline ml-2"
                 >
-                  All Latest →
+                  Latest News Archive →
                 </Link>
               </div>
 
@@ -686,10 +614,10 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
             </div>
             <div className="flex items-center gap-4 text-xs font-bold uppercase tracking-wider">
               <Link to="/category/technology" className="text-[#18C7C9] hover:underline">
-                Technology
+                Technology News
               </Link>
               <Link to="/category/business" className="text-[#FF9138] hover:underline">
-                Business
+                Business &amp; Markets
               </Link>
             </div>
           </div>
@@ -724,7 +652,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
               to="/category/world"
               className="text-xs font-bold uppercase tracking-wider text-[#F62970] hover:underline"
             >
-              All World News →
+              World Affairs Desk →
             </Link>
           </div>
 
@@ -750,10 +678,10 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
             </div>
             <div className="flex items-center gap-4 text-xs font-bold uppercase tracking-wider">
               <Link to="/category/sports" className="text-[#FF9138] hover:underline">
-                Sports
+                Sports Coverage
               </Link>
               <Link to="/category/entertainment" className="text-[#F62970] hover:underline">
-                Entertainment
+                Entertainment News
               </Link>
             </div>
           </div>

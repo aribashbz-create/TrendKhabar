@@ -2,10 +2,8 @@ import { useState } from 'react';
 import { Check, Mail } from 'lucide-react';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
-import { getCanonicalOrigin } from '../lib/seo.ts';
+import { buildStaticPageSeo } from '../lib/seo.ts';
 import {
-  formatMetaDescription,
-  formatMetaTitle,
   normalizeSingleSpaces,
   PUBLIC_EDITORIAL_EMAIL,
   sanitizePublicEmail,
@@ -222,58 +220,11 @@ export function StaticPage({
   };
 
   const doc = contentMap[pageKey];
-  const origin = getCanonicalOrigin(ssrData?.origin);
-  const canonicalPath = `/${pageKey}`;
-  const canonicalUrl = `${origin}${canonicalPath}`;
-
-  let socialSameAs: string[] = [];
-  try {
-    const parsed = JSON.parse(bootstrap?.settings?.socialLinksJson || '{}') as Record<string, string>;
-    socialSameAs = Object.values(parsed).filter((v) => typeof v === 'string' && v.startsWith('http'));
-  } catch {
-    socialSameAs = [];
-  }
-
-  const orgSchema = {
-    '@context': 'https://schema.org',
-    '@type': 'NewsMediaOrganization',
-    name: siteName,
-    url: origin,
-    description: bootstrap?.settings?.defaultSeoDescription || doc.subtitle,
-    email: contactEmail,
-    logo: {
-      '@type': 'ImageObject',
-      url: `${origin}/Khabar-01.png`,
-    },
-    publishingPrinciples: `${origin}/editorial-policy`,
-    ...(socialSameAs.length > 0 ? { sameAs: socialSameAs } : {}),
-  };
-
-  const pageSchema =
-    pageKey === 'contact'
-      ? [
-          {
-            '@context': 'https://schema.org',
-            '@type': 'ContactPage',
-            url: canonicalUrl,
-            name: `${doc.title} — ${siteName}`,
-            mainEntity: orgSchema,
-          },
-        ]
-      : pageKey === 'about' || pageKey === 'editorial-policy'
-        ? [orgSchema]
-        : undefined;
+  const staticSeo = buildStaticPageSeo(pageKey, bootstrap?.settings, ssrData?.origin);
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-12 bg-[#FFFFFF]">
-      <SeoHead
-        title={formatMetaTitle(doc.title, siteName, 60)}
-        description={formatMetaDescription(doc.subtitle, '', 160)}
-        canonicalPath={canonicalPath}
-        siteName={siteName}
-        twitterSite={bootstrap?.settings?.twitterHandle}
-        schemaData={pageSchema}
-      />
+      <SeoHead seo={staticSeo} />
 
       <div className="pb-6 border-b border-black/8 pt-4 mb-10">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#F62970]/15 text-[#F62970] text-xs font-bold uppercase tracking-wider mb-3">

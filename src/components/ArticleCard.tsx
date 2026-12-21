@@ -326,7 +326,7 @@ export function ArticleCard({
             to={articleUrl}
             className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-[#F62970] group-hover:text-[#FF9138] transition-colors"
           >
-            <span>Read Story</span>
+            <span>{categoryName} Report</span>
             <ArrowUpRight className="w-4 h-4" />
           </Link>
         </div>

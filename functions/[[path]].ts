@@ -9,7 +9,9 @@ import {
   createNewsletterSignupDoc,
   createPendingCommentDoc,
   fetchUploadedImageDoc,
+  getEmptyFallbackSeoSnapshot,
   getPublicSeoSnapshot,
+  injectFallbackCanonicalIntoHtml,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
   routeExistsInSnapshot,
@@ -400,15 +402,29 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const { request } = context;
   const url = new URL(request.url);
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
+  const isTrailingSlashRedirectable =
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    url.pathname.length > 1 &&
+    url.pathname.endsWith('/') &&
+    !pathname.startsWith('/api/') &&
+    !pathname.startsWith('/assets/') &&
+    !/\.(?:xml|txt)$/i.test(pathname);
 
+  let needsRedirect = false;
   if (url.hostname.toLowerCase() === 'trendkhabar.com') {
     url.protocol = 'https:';
     url.hostname = 'www.trendkhabar.com';
-    return Response.redirect(url.toString(), 301);
+    needsRedirect = true;
   }
-
   if (url.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(url.hostname)) {
     url.protocol = 'https:';
+    needsRedirect = true;
+  }
+  if (isTrailingSlashRedirectable) {
+    url.pathname = pathname;
+    needsRedirect = true;
+  }
+  if (needsRedirect) {
     return Response.redirect(url.toString(), 301);
   }
 
@@ -439,43 +455,71 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       },
     });
   }
+  if (pathname === '/news-sitemap.xml') {
+    let snapshot = null as Awaited<ReturnType<typeof getPublicSeoSnapshot>> | null;
+    let usedFallback = false;
+    try {
+      snapshot = await getPublicSeoSnapshot();
+    } catch (err) {
+      usedFallback = true;
+      console.warn('[TrendKhabar News Sitemap] Firestore fetch failed; returning empty fallback XML:', err);
+      snapshot = getEmptyFallbackSeoSnapshot();
+    }
+    const { xml, stats } = buildNewsSitemapResult(baseUrl, snapshot);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/xml; charset=utf-8',
+      'Cache-Control': usedFallback ? 'no-store' : 'public, max-age=3600',
+      'X-News-Sitemap-Status': usedFallback ? 'fallback' : stats.isEmpty ? 'empty' : 'ok',
+      'X-News-Sitemap-Count': String(stats.recentNewsCount),
+      'X-News-Sitemap-Recent': String(stats.recentNewsCount),
+      'X-News-Sitemap-Older': String(stats.olderPublishedCount),
+      ...securityHeaders,
+    };
+    if (stats.isEmpty || stats.excludedCount > 0 || usedFallback) {
+      headers['X-News-Sitemap-Diagnostic'] = usedFallback
+        ? 'Temporary data source timeout; served empty valid Google News sitemap.'
+        : stats.diagnostic;
+    }
+    return new Response(request.method === 'HEAD' ? null : xml, {
+      status: 200,
+      headers,
+    });
+  }
+  if (pathname === '/rss.xml') {
+    let snapshot = null as Awaited<ReturnType<typeof getPublicSeoSnapshot>> | null;
+    let usedFallback = false;
+    try {
+      snapshot = await getPublicSeoSnapshot();
+    } catch (err) {
+      usedFallback = true;
+      console.warn('[TrendKhabar RSS] Firestore fetch failed; returning empty fallback RSS XML:', err);
+      snapshot = getEmptyFallbackSeoSnapshot();
+    }
+    const body = buildRssXml(baseUrl, snapshot);
+    return new Response(request.method === 'HEAD' ? null : body, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/rss+xml; charset=utf-8',
+        'Cache-Control': usedFallback ? 'no-store' : 'public, max-age=3600',
+        ...securityHeaders,
+      },
+    });
+  }
   const sitemapShard = pathname.match(/^\/sitemap-([1-9]\d*)\.xml$/);
-  if (['/sitemap.xml', '/news-sitemap.xml', '/rss.xml', '/llms.txt', '/llms-full.txt'].includes(pathname) || sitemapShard) {
+  if (['/sitemap.xml', '/llms.txt', '/llms-full.txt'].includes(pathname) || sitemapShard) {
     try {
       const snapshot = await getPublicSeoSnapshot();
-      if (pathname === '/news-sitemap.xml') {
-        const { xml, stats } = buildNewsSitemapResult(baseUrl, snapshot);
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/xml; charset=utf-8',
-          'Cache-Control': stats.isEmpty ? 'no-cache, max-age=0' : 'public, max-age=300',
-          'X-News-Sitemap-Status': stats.isEmpty ? 'empty' : 'ok',
-          'X-News-Sitemap-Count': String(stats.recentNewsCount),
-          'X-News-Sitemap-Recent': String(stats.recentNewsCount),
-          'X-News-Sitemap-Older': String(stats.olderPublishedCount),
-          ...securityHeaders,
-        };
-        if (stats.isEmpty || stats.excludedCount > 0) {
-          headers['X-News-Sitemap-Diagnostic'] = stats.diagnostic;
-        }
-        return new Response(request.method === 'HEAD' ? null : xml, {
-          status: 200,
-          headers,
-        });
-      }
       const bodies: Record<string, string> = {
         '/sitemap.xml': buildSitemapXml(baseUrl, snapshot),
-        '/rss.xml': buildRssXml(baseUrl, snapshot),
         '/llms.txt': buildLlmsTxt(baseUrl, snapshot),
         '/llms-full.txt': buildLlmsFullTxt(baseUrl, snapshot),
       };
       const body = sitemapShard
         ? buildSitemapXml(baseUrl, snapshot, Number(sitemapShard[1]) - 1)
         : bodies[pathname];
-      const contentType = pathname === '/rss.xml'
-        ? 'application/rss+xml; charset=utf-8'
-        : pathname.endsWith('.xml')
-          ? 'application/xml; charset=utf-8'
-          : 'text/plain; charset=utf-8';
+      const contentType = pathname.endsWith('.xml')
+        ? 'application/xml; charset=utf-8'
+        : 'text/plain; charset=utf-8';
       return new Response(request.method === 'HEAD' ? null : body, {
         status: 200,
         headers: { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=300', ...securityHeaders },
@@ -495,9 +539,15 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const targetAuthorSlug = authorToSlug(snapshot?.settings.defaultAuthorName || '');
     return Response.redirect(`${baseUrl}/author/${targetAuthorSlug}${url.search}`, 301);
   }
-  if (!snapshot) return applySecurityHeaders(assetResponse, pathname);
-
   const rawHtml = await assetResponse.text();
+  if (!snapshot) {
+    const fallbackHtml = injectFallbackCanonicalIntoHtml(rawHtml, `${pathname}${url.search}`);
+    const headers = new Headers(assetResponse.headers);
+    headers.set('Content-Type', 'text/html; charset=utf-8');
+    headers.set('Cache-Control', 'no-store');
+    return applySecurityHeaders(new Response(fallbackHtml, { status: assetResponse.status, headers }), pathname);
+  }
+
   try {
     const exists = routeExistsInSnapshot(pathname, snapshot);
     const html = await injectSeoIntoHtml(rawHtml, `${pathname}${url.search}`, baseUrl, snapshot, !exists, context.env);
@@ -506,8 +556,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     headers.set('Cache-Control', 'no-store');
     return applySecurityHeaders(new Response(html, { status: exists ? 200 : 404, headers }), pathname);
   } catch {
+    const fallbackHtml = injectFallbackCanonicalIntoHtml(rawHtml, `${pathname}${url.search}`);
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
-    return applySecurityHeaders(new Response(rawHtml, { status: assetResponse.status, headers }), pathname);
+    return applySecurityHeaders(new Response(fallbackHtml, { status: assetResponse.status, headers }), pathname);
   }
 }

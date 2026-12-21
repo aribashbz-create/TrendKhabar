@@ -103,28 +103,38 @@ export function GoogleIntegrationsHead({
     }
 
     const expectedSrc = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(cleanGa4Id)}`;
-    if (!existingSrc || existingSrc.src !== expectedSrc) {
-      existingSrc?.remove();
-      const srcScript = document.createElement('script');
-      srcScript.id = srcId;
-      srcScript.async = true;
-      srcScript.src = expectedSrc;
-      document.head.appendChild(srcScript);
-    }
+    const injectFallbackGtag = () => {
+      const existingSrcNow = document.getElementById(srcId) as HTMLScriptElement | null;
+      if (!existingSrcNow || existingSrcNow.src !== expectedSrc) {
+        existingSrcNow?.remove();
+        const srcScript = document.createElement('script');
+        srcScript.id = srcId;
+        srcScript.async = true;
+        srcScript.defer = true;
+        srcScript.src = expectedSrc;
+        document.head.appendChild(srcScript);
+      }
 
-    if (!existingInit || existingInit.getAttribute('data-ga4-id') !== cleanGa4Id) {
-      existingInit?.remove();
-      const initScript = document.createElement('script');
-      initScript.id = initId;
-      initScript.setAttribute('data-ga4-id', cleanGa4Id);
-      initScript.textContent = [
-        'window.dataLayer = window.dataLayer || [];',
-        'window.gtag = window.gtag || function gtag(){dataLayer.push(arguments);};',
-        `gtag('js', new Date());`,
-        `gtag('config', ${JSON.stringify(cleanGa4Id)}, { send_page_view: false });`,
-      ].join('\n');
-      document.head.appendChild(initScript);
-    }
+      const existingInitNow = document.getElementById(initId) as HTMLScriptElement | null;
+      if (!existingInitNow || existingInitNow.getAttribute('data-ga4-id') !== cleanGa4Id) {
+        existingInitNow?.remove();
+        const initScript = document.createElement('script');
+        initScript.id = initId;
+        initScript.setAttribute('data-ga4-id', cleanGa4Id);
+        initScript.textContent = [
+          'window.dataLayer = window.dataLayer || [];',
+          'window.gtag = window.gtag || function gtag(){dataLayer.push(arguments);};',
+          `gtag('js', new Date());`,
+          `gtag('config', ${JSON.stringify(cleanGa4Id)}, { send_page_view: false });`,
+        ].join('\n');
+        document.head.appendChild(initScript);
+      }
+    };
+
+    const timer = window.setTimeout(injectFallbackGtag, 1500);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [cleanGa4Id, gtmHasGa4, isAdmin]);
 
   // Public Pageview Tracking with Custom Dimensions for Articles

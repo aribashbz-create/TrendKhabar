@@ -1,4 +1,4 @@
-import crypto from 'crypto';
+import crypto from 'node:crypto';
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   GTM_CONTAINER_ID,
@@ -9,6 +9,21 @@ import {
 } from './googleAnalyticsGsc.ts';
 import { renderPublicAppHtml } from '../src/entry-server.tsx';
 import {
+  buildArticleSeo,
+  buildAuthorSeo,
+  buildCategorySeo,
+  buildHomeSeo,
+  buildLatestSeo,
+  buildNotFoundSeo,
+  buildSearchSeo,
+  buildStaticPageSeo,
+  buildTrendingSeo,
+  type ArticleSeoInput,
+  type SeoMetadata,
+  type StaticPageSlug,
+  type TrendingSortOption,
+} from '../src/lib/seo.ts';
+import {
   authorToSlug,
   cleanArticleBodyHtml,
   cleanImageCaption,
@@ -18,7 +33,6 @@ import {
   DEFAULT_SITE_SETTINGS_PUBLIC,
   estimateReadingTimeMinutes,
   formatMetaDescription,
-  formatMetaTitle,
   normalizeAssetUrl,
   normalizeSingleSpaces,
   normalizeTagList,
@@ -33,6 +47,10 @@ import type {
   SsrPayload,
   SsrRouteData,
 } from '../src/lib/ssrContext.tsx';
+import {
+  appendContextualLinksToBodyHtml,
+  buildGuaranteedRelatedArticles,
+} from '../src/lib/internalLinking.ts';
 import type {
   Article,
   BootstrapData,
@@ -40,6 +58,8 @@ import type {
   HomeData,
   NavItem,
   SiteSettings,
+  SponsorBanner,
+  SponsorPlacement,
   Tag,
 } from '../src/types/news.ts';
 
@@ -523,6 +543,7 @@ interface PublicCatalogSnapshot {
   categories: FirestoreCategory[];
   navigation: FirestoreNavItem[];
   posts: FirestorePost[];
+  sponsors?: SponsorBanner[];
 }
 
 let cachedSnapshot: PublicCatalogSnapshot | null = null;
@@ -589,14 +610,28 @@ async function fetchPublishedPostPages(
       };
     }
 
-    const response = await fetchWithTimeout(`${documentsUrl}:runQuery${keyParam}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Referer: PUBLIC_SITE_REFERER,
-      },
-      body: JSON.stringify({ structuredQuery }),
-    });
+    let response: Response | null = null;
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        response = await fetchWithTimeout(`${documentsUrl}:runQuery${keyParam}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Referer: PUBLIC_SITE_REFERER,
+          },
+          body: JSON.stringify({ structuredQuery }),
+        });
+        if (response.ok || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
+          break;
+        }
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    if (!response) {
+      throw lastError instanceof Error ? lastError : new Error('Firestore sitemap query failed.');
+    }
     if (!response.ok) {
       const responseBody = await response.text().catch(() => '');
       throw new Error(
@@ -619,6 +654,16 @@ async function fetchPublishedPostPages(
   return rows;
 }
 
+export function getEmptyFallbackSeoSnapshot(): PublicCatalogSnapshot {
+  return {
+    fetchedAtMs: Date.now(),
+    settings: { ...DEFAULT_SETTINGS },
+    categories: DEFAULT_CATEGORIES_SEED.map((c) => ({ id: c.slug, ...c })),
+    navigation: DEFAULT_NAVIGATION_SEED.map((n) => ({ ...n })),
+    posts: [],
+  };
+}
+
 export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
   if (cachedSnapshot && Date.now() - cachedSnapshot.fetchedAtMs < SNAPSHOT_TTL_MS) {
     return cachedSnapshot;
@@ -628,7 +673,7 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
   const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents`;
   const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
 
-  const [settingsRes, categoriesRes, navigationRes, postRowsResult] = await Promise.allSettled([
+  const [settingsRes, categoriesRes, navigationRes, sponsorsRes, postRowsResult] = await Promise.allSettled([
     fetchWithTimeout(`${base}/settings/site${keyParam}`, {
       headers: { Referer: PUBLIC_SITE_REFERER },
     }),
@@ -655,6 +700,26 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
         structuredQuery: {
           from: [{ collectionId: 'navigation' }],
           limit: 50,
+        },
+      }),
+    }),
+    fetchWithTimeout(`${base}:runQuery${keyParam}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Referer: PUBLIC_SITE_REFERER,
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'sponsors' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'isActive' },
+              op: 'EQUAL',
+              value: { booleanValue: true },
+            },
+          },
+          limit: 40,
         },
       }),
     }),
@@ -845,7 +910,50 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
     );
   }
 
-  cachedSnapshot = { fetchedAtMs: Date.now(), settings, categories, navigation, posts };
+  const sponsors: SponsorBanner[] = [];
+  if (sponsorsRes.status === 'fulfilled' && sponsorsRes.value.ok) {
+    const rows = (await sponsorsRes.value.json().catch(() => [])) as Array<{
+      document?: { name?: string; fields?: Record<string, FirestoreFieldVal> };
+    }>;
+    for (const row of rows) {
+      const f = row.document?.fields;
+      if (!f) continue;
+      const id = row.document?.name?.split('/').pop() || '';
+      const rawPlacement = readStr(f, 'placement', 'leaderboard');
+      const placement: SponsorPlacement =
+        rawPlacement === 'top-banner' ||
+        rawPlacement === 'leaderboard' ||
+        rawPlacement === 'sidebar-rect' ||
+        rawPlacement === 'sidebar-tall' ||
+        rawPlacement === 'in-article'
+          ? rawPlacement
+          : 'leaderboard';
+      const imageUrl = readStr(f, 'imageUrl', '').trim();
+      const targetUrl = readStr(f, 'targetUrl', '').trim();
+      const isActive = readBool(f, 'isActive', false);
+      if (!id || !isActive || !/^(https?:\/\/|\/)/i.test(imageUrl) || !targetUrl.startsWith('https://')) {
+        continue;
+      }
+      sponsors.push({
+        id,
+        title: normalizeSingleSpaces(readStr(f, 'title', '')),
+        placement,
+        imageUrl,
+        altText: normalizeSingleSpaces(readStr(f, 'altText', '')),
+        targetUrl,
+        badgeText: normalizeSingleSpaces(readStr(f, 'badgeText', 'Sponsored')) || 'Sponsored',
+        isActive,
+        advertiserName: normalizeSingleSpaces(readStr(f, 'advertiserName', '')),
+        durationDays: Math.max(0, Math.round(readNum(f, 'durationDays', 0))),
+        startAtMs: Math.max(0, Math.round(readNum(f, 'startAtMs', 0))),
+        endAtMs: Math.max(0, Math.round(readNum(f, 'endAtMs', 0))),
+        priority: Math.min(100, Math.max(1, Math.round(readNum(f, 'priority', 50)))),
+      });
+    }
+    sponsors.sort((a, b) => (b.priority ?? 50) - (a.priority ?? 50));
+  }
+
+  cachedSnapshot = { fetchedAtMs: Date.now(), settings, categories, navigation, posts, sponsors };
   return cachedSnapshot;
 }
 
@@ -892,77 +1000,48 @@ function safeJsonLd(data: unknown): string {
 }
 
 function resolvePublicImageUrl(rawUrl: string, baseUrl: string): string {
-  if (!rawUrl) return `${baseUrl}/Khabar-01.png`;
-  if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) return rawUrl;
-  if (rawUrl.startsWith('/')) return `${baseUrl}${rawUrl}`;
-  return `${baseUrl}/${rawUrl}`;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /^(?:data|blob):/i.test(trimmed)) return `${baseUrl}/Khabar-01.png`;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/')) return `${baseUrl}${trimmed}`;
+  return `${baseUrl}/${trimmed}`;
 }
 
-export function buildRobotsTxt(_baseUrl: string): string {
+export const PRODUCTION_CANONICAL_ORIGIN = 'https://www.trendkhabar.com';
+
+export function buildRobotsTxt(_baseUrl?: string): string {
   return [
-    "# Trend Khabar — Search & AI Crawler Policy",
-    "User-agent: Googlebot",
-    "Allow: /",
-    "Allow: /api/media/",
-    "Disallow: /admin",
-    "Disallow: /api/",
+    '# Trend Khabar — Search & News Crawler Policy',
+    'User-agent: Googlebot-News',
+    'Allow: /',
+    'Allow: /assets/',
+    'Allow: /api/media/',
+    'Disallow: /admin/',
+    'Disallow: /api/',
     '',
-    "User-agent: Googlebot-News",
-    "Allow: /",
-    "Allow: /api/media/",
-    "Disallow: /admin",
-    "Disallow: /api/",
+    'User-agent: Googlebot',
+    'Allow: /',
+    'Allow: /assets/',
+    'Allow: /api/media/',
+    'Disallow: /admin/',
+    'Disallow: /api/',
     '',
-    "User-agent: Googlebot-Image",
-    "Allow: /",
-    "Allow: /api/media/",
-    "Disallow: /admin",
-    "Disallow: /api/",
+    'User-agent: Googlebot-Image',
+    'Allow: /',
+    'Allow: /assets/',
+    'Allow: /api/media/',
+    'Disallow: /admin/',
+    'Disallow: /api/',
     '',
-    "User-agent: GPTBot",
-    "Allow: /",
-    "Allow: /api/media/",
-    "Disallow: /admin",
-    "Disallow: /api/",
+    'User-agent: *',
+    'Allow: /',
+    'Allow: /assets/',
+    'Allow: /api/media/',
+    'Disallow: /admin/',
+    'Disallow: /api/',
     '',
-    "User-agent: OAI-SearchBot",
-    "Allow: /",
-    "Allow: /api/media/",
-    "Disallow: /admin",
-    "Disallow: /api/",
-    '',
-    "User-agent: Google-Extended",
-    "Allow: /",
-    "Allow: /api/media/",
-    "Disallow: /admin",
-    "Disallow: /api/",
-    '',
-    "User-agent: PerplexityBot",
-    "Allow: /",
-    "Allow: /api/media/",
-    "Disallow: /admin",
-    "Disallow: /api/",
-    '',
-    "User-agent: ClaudeBot",
-    "Allow: /",
-    "Allow: /api/media/",
-    "Disallow: /admin",
-    "Disallow: /api/",
-    '',
-    "User-agent: Applebot-Extended",
-    "Allow: /",
-    "Allow: /api/media/",
-    "Disallow: /admin",
-    "Disallow: /api/",
-    '',
-    "User-agent: *",
-    "Allow: /",
-    "Allow: /api/media/",
-    "Disallow: /admin",
-    "Disallow: /api/",
-    '',
-    "Sitemap: https://www.trendkhabar.com/sitemap.xml",
-    "Sitemap: https://www.trendkhabar.com/news-sitemap.xml",
+    'Sitemap: https://www.trendkhabar.com/sitemap.xml',
+    'Sitemap: https://www.trendkhabar.com/news-sitemap.xml',
     '',
   ].join('\n');
 }
@@ -1182,35 +1261,65 @@ export function buildNewsSitemapXml(
   return buildNewsSitemapResult(baseUrl, snap, nowMs).xml;
 }
 
+function inferRssEnclosureMimeType(imageUrl: string): string {
+  const cleanPath = imageUrl.split('?')[0].split('#')[0].toLowerCase();
+  if (cleanPath.endsWith('.png')) return 'image/png';
+  if (cleanPath.endsWith('.webp')) return 'image/webp';
+  if (cleanPath.endsWith('.gif')) return 'image/gif';
+  if (cleanPath.endsWith('.avif')) return 'image/avif';
+  return 'image/jpeg';
+}
+
 export function buildRssXml(baseUrl: string, snap: PublicCatalogSnapshot): string {
-  const siteName = normalizeSingleSpaces(snap.settings.siteName) || 'Trend Khabar';
-  const siteDesc = formatMetaDescription(snap.settings.defaultSeoDescription, '', 200);
+  const siteName = normalizeNewsText(snap.settings.siteName) || 'Trend Khabar';
+  const siteDesc = normalizeNewsText(formatMetaDescription(snap.settings.defaultSeoDescription, '', 200)) || 'Latest news and analysis from Trend Khabar.';
   const nowRfc822 = new Date().toUTCString();
   const normalizedBase = baseUrl.replace(/\/+$/, '');
-  const latestPosts = snap.posts.slice(0, 50);
+  const latestPosts = snap.posts
+    .filter((post) => {
+      const status = typeof post.status === 'string' ? post.status.trim().toLowerCase() : '';
+      if (status && status !== 'published') return false;
+      const slug = typeof post.slug === 'string' ? post.slug.trim().toLowerCase() : '';
+      const title = typeof post.title === 'string' ? normalizeNewsText(post.title) : '';
+      return Boolean(slug && VALID_POST_SLUG_RE.test(slug) && title);
+    })
+    .slice(0, 50);
 
   const itemsXml = latestPosts
     .map((post) => {
-      const postUrl = `${normalizedBase}/post/${encodeURIComponent(post.slug)}`;
-      const pubDate = new Date(
-        post.publishedAtMs || Date.parse(post.publishedAtIso) || Date.parse(post.createdAtIso) || Date.now(),
-      ).toUTCString();
+      const slug = post.slug.trim().toLowerCase();
+      const postTitle = normalizeNewsText(post.title);
+      const postUrl = `${normalizedBase}/post/${encodeURIComponent(slug)}`;
+      const parsedPub = Date.parse(post.publishedAtIso || '');
+      const parsedCreated = Date.parse(post.createdAtIso || '');
+      const rawTs =
+        (typeof post.publishedAtMs === 'number' && Number.isFinite(post.publishedAtMs) && post.publishedAtMs > 0
+          ? post.publishedAtMs
+          : 0) ||
+        (Number.isFinite(parsedPub) && parsedPub > 0 ? parsedPub : 0) ||
+        (Number.isFinite(parsedCreated) && parsedCreated > 0 ? parsedCreated : 0) ||
+        Date.now();
+      const pubDate = new Date(rawTs).toUTCString();
       const author = resolvePostAuthor(post, snap.settings);
-      const rawExcerpt = post.excerpt || stripHtmlToPlainText(post.content).slice(0, 300);
-      const cleanExcerpt = normalizeSingleSpaces(rawExcerpt);
-      const categoryName = post.categoryName || 'News';
+      const rawExcerpt = post.excerpt || stripHtmlToPlainText(post.content).slice(0, 300) || postTitle;
+      const cleanExcerpt = normalizeNewsText(rawExcerpt) || postTitle;
+      const categoryName = normalizeNewsText(post.categoryName) || 'News';
 
-      const enclosure = post.featuredImage
-        ? `\n      <enclosure url="${escapeXml(resolvePublicImageUrl(post.featuredImage, normalizedBase))}" length="0" type="image/jpeg" />`
+      const rawFeatured = (post.featuredImage || '').trim();
+      const hasValidFeaturedImg = Boolean(rawFeatured && !/^(?:data|blob):/i.test(rawFeatured));
+      const resolvedImg = hasValidFeaturedImg ? resolvePublicImageUrl(rawFeatured, normalizedBase) : '';
+      const isHttpImg = /^https?:\/\//i.test(resolvedImg);
+      const enclosure = isHttpImg
+        ? `\n      <enclosure url="${escapeXml(resolvedImg)}" length="0" type="${inferRssEnclosureMimeType(resolvedImg)}" />`
         : '';
 
       return [
         '    <item>',
-        `      <title>${escapeXml(post.title)}</title>`,
+        `      <title>${escapeXml(postTitle)}</title>`,
         `      <link>${escapeXml(postUrl)}</link>`,
         `      <guid isPermaLink="true">${escapeXml(postUrl)}</guid>`,
         `      <pubDate>${pubDate}</pubDate>`,
-        `      <dc:creator>${escapeXml(author.name)}</dc:creator>`,
+        `      <dc:creator>${escapeXml(normalizeNewsText(author.name) || 'Editorial Desk')}</dc:creator>`,
         `      <category>${escapeXml(categoryName)}</category>`,
         `      <description>${escapeXml(cleanExcerpt)}</description>${enclosure}`,
         '    </item>',
@@ -1228,7 +1337,7 @@ export function buildRssXml(baseUrl: string, snap: PublicCatalogSnapshot): strin
     `    <language>en</language>`,
     `    <lastBuildDate>${nowRfc822}</lastBuildDate>`,
     `    <atom:link href="${escapeXml(`${normalizedBase}/rss.xml`)}" rel="self" type="application/rss+xml" />`,
-    itemsXml,
+    ...(itemsXml ? [itemsXml] : []),
     '  </channel>',
     '</rss>',
     '',
@@ -1505,6 +1614,17 @@ function toPublicArticle(
   };
 }
 
+export function snapshotToArticles(
+  snap: PublicCatalogSnapshot,
+  nowMs = Date.now(),
+): Article[] {
+  const catMap = new Map<string, Category>();
+  for (const cat of snap.categories) {
+    catMap.set(cat.slug, toPublicCategory(cat));
+  }
+  return snap.posts.map((post) => toPublicArticle(post, catMap, nowMs, snap.settings));
+}
+
 function buildBootstrapFromSnapshot(
   snap: PublicCatalogSnapshot,
   articles: Article[],
@@ -1542,11 +1662,19 @@ function buildBootstrapFromSnapshot(
     defaultAuthorBio: snap.settings.defaultAuthorBio,
     defaultAuthorPhoto: snap.settings.defaultAuthorPhoto,
   };
+  const nowMs = Date.now();
+  const activeSponsors = (snap.sponsors || []).filter((s) => {
+    if (!s.isActive) return false;
+    if (s.startAtMs && s.startAtMs > nowMs) return false;
+    if (s.endAtMs && s.endAtMs <= nowMs) return false;
+    return true;
+  });
   return {
     settings,
     categories,
     navigation,
     breaking: articles.filter((a) => a.isBreaking).slice(0, 5),
+    activeSponsors,
   };
 }
 
@@ -1712,22 +1840,11 @@ export function buildSsrPayloadForRequest(
     if (!target) {
       route = { kind: 'article', slug, data: null };
     } else {
-      const targetTagSlugs = new Set(target.tags.map((t) => t.slug));
-      const related = published
-        .filter((a) => {
-          if (a.id === target.id) return false;
-          const sameCategory = Boolean(target.categorySlug && a.categorySlug === target.categorySlug);
-          const sharedTag = a.tags.some((t) => targetTagSlugs.has(t.slug));
-          return sameCategory || sharedTag;
-        })
-        .map((a) => {
-          const sameCategoryScore = target.categorySlug && a.categorySlug === target.categorySlug ? 10 : 0;
-          const sharedTagScore = a.tags.filter((t) => targetTagSlugs.has(t.slug)).length;
-          return { article: a, score: sameCategoryScore + sharedTagScore };
-        })
-        .sort((a, b) => b.score - a.score)
-        .map((entry) => entry.article)
-        .slice(0, 4);
+      const enrichedTarget: Article = {
+        ...target,
+        content: appendContextualLinksToBodyHtml(target.content, target, published, catList),
+      };
+      const related = buildGuaranteedRelatedArticles(enrichedTarget, published, 3, 4);
       const trending = published
         .filter((a) => a.isTrendingActive && a.id !== target.id)
         .slice(0, 5);
@@ -1736,7 +1853,7 @@ export function buildSsrPayloadForRequest(
       const nextArticle =
         currentIdx >= 0 && currentIdx < published.length - 1 ? published[currentIdx + 1] : null;
       const data: ArticleDetailData = {
-        article: target,
+        article: enrichedTarget,
         related,
         trending,
         previousArticle,
@@ -1799,71 +1916,99 @@ export function buildSsrPayloadForRequest(
   };
 }
 
-function buildRouteHeadMetadata(
-  reqPath: string,
-  baseUrl: string,
-  snap: PublicCatalogSnapshot,
-  isNotFound = false,
-): {
-  title: string;
-  description: string;
-  canonicalUrl: string;
-  ogType: 'website' | 'article';
-  ogImage: string;
-  publishedTime?: string;
-  modifiedTime?: string;
-  section?: string;
-  authorName?: string;
-  noIndex?: boolean;
-  schemas: Record<string, unknown>[];
-} {
-  const { pathname: cleanPath, params } = parseReqUrl(reqPath);
-  const page = parsePageParam(params);
-  const siteName = normalizeSingleSpaces(snap.settings.siteName) || 'Trend Khabar';
+function toArticleSeoInput(post: FirestorePost): ArticleSeoInput {
+  return {
+    title: post.title,
+    slug: post.slug,
+    excerpt: post.excerpt,
+    content: post.content,
+    featuredImage: post.featuredImage,
+    categorySlug: post.categorySlug,
+    categoryName: post.categoryName,
+    authorName: post.authorName,
+    authorBio: post.authorBio,
+    authorPhoto: post.authorPhoto,
+    seoTitle: post.seoTitle,
+    seoDescription: post.seoDescription,
+    publishedAt: post.publishedAtIso,
+    publishedAtMs: post.publishedAtMs,
+    updatedAt: post.updatedAtIso,
+    createdAt: post.createdAtIso,
+    tagNames: post.tagNames,
+  };
+}
 
-  let socialSameAs: string[] = [];
-  try {
-    const parsed = JSON.parse(snap.settings.socialLinksJson || '{}') as Record<string, string>;
-    socialSameAs = Object.values(parsed).filter((v) => {
-      if (typeof v !== 'string' || !v.startsWith('https://')) return false;
-      try {
-        return new URL(v).pathname !== '/';
-      } catch {
-        return false;
-      }
+function resolveUniqueArticleSeo(
+  targetPost: FirestorePost,
+  snap: PublicCatalogSnapshot,
+  origin: string,
+): SeoMetadata {
+  const targetInput = toArticleSeoInput(targetPost);
+  const candidate = buildArticleSeo(targetInput, snap.settings, { origin });
+  const otherPosts = snap.posts.filter((other) => other.slug !== targetPost.slug);
+  const hasCollision = otherPosts.some(
+    (other) => buildArticleSeo(toArticleSeoInput(other), snap.settings, { origin }).title === candidate.title,
+  );
+  if (!hasCollision) return candidate;
+
+  const takenTitles = new Set(
+    otherPosts.map((other) => buildArticleSeo(toArticleSeoInput(other), snap.settings, { origin }).title),
+  );
+
+  const pubDate = new Date(
+    targetPost.publishedAtMs || Date.parse(targetPost.publishedAtIso || '') || Date.now(),
+  );
+  const shortDate = Number.isFinite(pubDate.getTime())
+    ? pubDate.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        timeZone: 'UTC',
+      })
+    : '';
+  const slugTailWords = targetPost.slug
+    .split('-')
+    .filter((w) => w.length >= 3)
+    .slice(-2)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+
+  const uniqueQualifiers = [
+    targetPost.tagNames[0],
+    slugTailWords,
+    shortDate,
+    targetPost.categoryName ? `${targetPost.categoryName} Desk` : '',
+    targetPost.slug.slice(-6).toUpperCase(),
+  ].filter((val): val is string => Boolean(val && val.trim()));
+
+  for (const qualifier of uniqueQualifiers) {
+    const disambiguated = buildArticleSeo(targetInput, snap.settings, {
+      origin,
+      disambiguateQualifier: qualifier,
     });
-  } catch {
-    socialSameAs = [];
+    if (!takenTitles.has(disambiguated.title)) {
+      return disambiguated;
+    }
   }
 
-  const orgSchema: Record<string, unknown> = {
-    '@context': 'https://schema.org',
-    '@type': 'NewsMediaOrganization',
-    name: siteName,
-    url: baseUrl,
-    description: formatMetaDescription(snap.settings.defaultSeoDescription, '', 160),
-    logo: {
-      '@type': 'ImageObject',
-      url: `${baseUrl}/Khabar-01.png`,
-    },
-    publishingPrinciples: `${baseUrl}/editorial-policy`,
-    ...(socialSameAs.length > 0 ? { sameAs: socialSameAs } : {}),
-  };
+  return buildArticleSeo(targetInput, snap.settings, {
+    origin,
+    disambiguateQualifier: targetPost.slug.slice(-8).toUpperCase(),
+  });
+}
+
+function buildRouteHeadMetadata(
+  reqPath: string,
+  _baseUrl: string,
+  snap: PublicCatalogSnapshot,
+  isNotFound = false,
+): SeoMetadata {
+  const baseUrl = PRODUCTION_CANONICAL_ORIGIN;
+  const { pathname: cleanPath, params } = parseReqUrl(reqPath);
+  const page = parsePageParam(params);
 
   if (isNotFound || cleanPath === '/404') {
-    return {
-      title: formatMetaTitle('404 — Page Not Found', siteName, 60),
-      description: formatMetaDescription(
-        `The requested news report, category, or page could not be located on ${siteName}.`,
-        '',
-        160,
-      ),
-      canonicalUrl: `${baseUrl}/404`,
-      ogType: 'website',
-      ogImage: `${baseUrl}/Khabar-01.png`,
-      noIndex: true,
-      schemas: [orgSchema],
-    };
+    return buildNotFoundSeo('page', '', snap.settings, baseUrl);
   }
 
   // Article Route (/post/:slug, /news/:slug, /article/:slug, /blog/:slug)
@@ -1872,103 +2017,9 @@ function buildRouteHeadMetadata(
     const slug = safeDecodeSegment(articleMatch[2]).toLowerCase();
     const post = snap.posts.find((p) => p.slug === slug);
     if (!post) {
-      return {
-        title: formatMetaTitle('Story Not Found', siteName, 60),
-        description: formatMetaDescription(
-          'This dispatch may have been relocated or is currently undergoing editorial review.',
-          '',
-          160,
-        ),
-        canonicalUrl: `${baseUrl}/post/${slug}`,
-        ogType: 'website',
-        ogImage: `${baseUrl}/Khabar-01.png`,
-        noIndex: true,
-        schemas: [orgSchema],
-      };
+      return buildNotFoundSeo('article', slug, snap.settings, baseUrl);
     }
-
-    const canonicalUrl = `${baseUrl}/post/${post.slug}`;
-    const ogImage = resolvePublicImageUrl(post.featuredImage, baseUrl);
-    const title = formatMetaTitle(post.seoTitle || post.title, siteName, 60);
-    const description = formatMetaDescription(
-      post.seoDescription || post.excerpt,
-      snap.settings.defaultSeoDescription,
-      160,
-    );
-    const resolvedAuthor = resolvePostAuthor(post, snap.settings);
-    const authorName = resolvedAuthor.name;
-    const authorUrl = `${baseUrl}/author/${resolvedAuthor.slug}`;
-    const authorPhotoUrl = resolvePublicImageUrl(resolvedAuthor.photo, baseUrl);
-    const publishedTime = post.publishedAtIso || post.createdAtIso;
-    const modifiedTime = post.updatedAtIso || publishedTime;
-
-    const newsArticleSchema: Record<string, unknown> = {
-      '@context': 'https://schema.org',
-      '@type': 'NewsArticle',
-      headline: normalizeSingleSpaces(post.seoTitle || post.title),
-      description,
-      image: [ogImage],
-      datePublished: publishedTime,
-      dateModified: modifiedTime,
-      author: {
-        '@type': 'Person',
-        name: authorName,
-        url: authorUrl,
-        description: resolvedAuthor.bio,
-        image: authorPhotoUrl,
-      },
-      publisher: {
-        '@type': 'NewsMediaOrganization',
-        name: siteName,
-        url: baseUrl,
-        logo: {
-          '@type': 'ImageObject',
-          url: `${baseUrl}/Khabar-01.png`,
-        },
-      },
-      ...(post.categoryName ? { articleSection: post.categoryName } : {}),
-      mainEntityOfPage: {
-        '@type': 'WebPage',
-        '@id': canonicalUrl,
-      },
-    };
-
-    const breadcrumbItems: Record<string, unknown>[] = [
-      { '@type': 'ListItem', position: 1, name: 'Home', item: baseUrl },
-    ];
-    if (post.categorySlug) {
-      breadcrumbItems.push({
-        '@type': 'ListItem',
-        position: 2,
-        name: post.categoryName || post.categorySlug,
-        item: `${baseUrl}/category/${post.categorySlug}`,
-      });
-    }
-    breadcrumbItems.push({
-      '@type': 'ListItem',
-      position: post.categorySlug ? 3 : 2,
-      name: post.title,
-      item: canonicalUrl,
-    });
-
-    const breadcrumbSchema: Record<string, unknown> = {
-      '@context': 'https://schema.org',
-      '@type': 'BreadcrumbList',
-      itemListElement: breadcrumbItems,
-    };
-
-    return {
-      title,
-      description,
-      canonicalUrl,
-      ogType: 'article',
-      ogImage,
-      publishedTime,
-      modifiedTime,
-      section: post.categoryName || undefined,
-      authorName,
-      schemas: [newsArticleSchema, breadcrumbSchema, orgSchema],
-    };
+    return resolveUniqueArticleSeo(post, snap, baseUrl);
   }
 
   // Category Route (/category/:slug)
@@ -1976,59 +2027,17 @@ function buildRouteHeadMetadata(
     const slug = safeDecodeSegment(cleanPath.replace('/category/', '').split('/')[0]).toLowerCase();
     const cat = snap.categories.find((c) => c.slug === slug);
     if (!cat) {
-      return {
-        title: formatMetaTitle('Section Not Found', siteName, 60),
-        description: formatMetaDescription(
-          'The requested news category does not exist or has been relocated.',
-          '',
-          160,
-        ),
-        canonicalUrl: `${baseUrl}/category/${slug}`,
-        ogType: 'website',
-        ogImage: `${baseUrl}/Khabar-01.png`,
-        noIndex: true,
-        schemas: [orgSchema],
-      };
+      return buildNotFoundSeo('category', slug, snap.settings, baseUrl);
     }
-    const catName = cat.name || slug;
-    const canonicalPath = page > 1 ? `/category/${slug}?page=${page}` : `/category/${slug}`;
-    const canonicalUrl = `${baseUrl}${canonicalPath}`;
     const firstPost = snap.posts.find((p) => p.categorySlug === slug);
-    const title = formatMetaTitle(
-      page > 1 ? `${catName} News — Page ${page}` : `${catName} News`,
-      siteName,
-      60,
-    );
-    const description = formatMetaDescription(
-      cat.description,
-      `Latest reporting, features, and analysis from the ${catName} desk at ${siteName}.`,
-      160,
-    );
-    return {
-      title,
-      description,
-      canonicalUrl,
-      ogType: 'website',
-      ogImage: resolvePublicImageUrl(firstPost?.featuredImage || '', baseUrl),
-      schemas: [
-        {
-          '@context': 'https://schema.org',
-          '@type': 'CollectionPage',
-          name: title,
-          description,
-          url: canonicalUrl,
-          isPartOf: { '@type': 'WebSite', name: siteName, url: baseUrl },
-        },
-        {
-          '@context': 'https://schema.org',
-          '@type': 'BreadcrumbList',
-          itemListElement: [
-            { '@type': 'ListItem', position: 1, name: 'Home', item: baseUrl },
-            { '@type': 'ListItem', position: 2, name: catName, item: `${baseUrl}/category/${slug}` },
-          ],
-        },
-      ],
-    };
+    return buildCategorySeo(cat, {
+      page,
+      leadArticle: firstPost
+        ? { title: firstPost.title, featuredImage: firstPost.featuredImage }
+        : null,
+      settings: snap.settings,
+      origin: baseUrl,
+    });
   }
 
   // Author Archive Route (/author/:slug)
@@ -2042,286 +2051,159 @@ function buildRouteHeadMetadata(
       (p) => resolvePostAuthor(p, snap.settings).slug === targetAuthorSlug,
     );
     if (!matchedPost) {
-      return {
-        title: formatMetaTitle('Author Archive Not Found', siteName, 60),
-        description: formatMetaDescription(
-          `No published articles were found for this author archive on ${siteName}.`,
-          '',
-          160,
-        ),
-        canonicalUrl: `${baseUrl}/author/${aSlug}`,
-        ogType: 'website',
-        ogImage: `${baseUrl}/Khabar-01.png`,
-        noIndex: true,
-        schemas: [orgSchema],
-      };
+      return buildNotFoundSeo('author', aSlug, snap.settings, baseUrl);
     }
     const resolvedAuthor = resolvePostAuthor(matchedPost, snap.settings);
-    const authorName = resolvedAuthor.name;
-    const authorPhotoUrl = resolvePublicImageUrl(resolvedAuthor.photo, baseUrl);
-    const canonicalSlug = resolvedAuthor.slug;
-    const canonicalPath = page > 1 ? `/author/${canonicalSlug}?page=${page}` : `/author/${canonicalSlug}`;
-    const canonicalUrl = `${baseUrl}${canonicalPath}`;
-    const title = formatMetaTitle(
-      page > 1 ? `Articles by ${authorName} — Page ${page}` : `Articles by ${authorName}`,
-      siteName,
-      60,
-    );
-    const description = formatMetaDescription(
-      resolvedAuthor.bio,
-      `Published articles and investigations attributed to ${authorName} at ${siteName}.`,
-      160,
-    );
-    return {
-      title,
-      description,
-      canonicalUrl,
-      ogType: 'website',
-      ogImage: authorPhotoUrl,
-      authorName,
-      schemas: [
-        {
-          '@context': 'https://schema.org',
-          '@type': 'ProfilePage',
-          url: canonicalUrl,
-          mainEntity: {
-            '@type': 'Person',
-            name: authorName,
-            url: `${baseUrl}/author/${canonicalSlug}`,
-            description: resolvedAuthor.bio,
-            image: authorPhotoUrl,
-            worksFor: { '@type': 'NewsMediaOrganization', name: siteName, url: baseUrl },
-          },
+    return buildAuthorSeo(
+      {
+        name: resolvedAuthor.name,
+        slug: resolvedAuthor.slug,
+        bio: resolvedAuthor.bio,
+        photo: resolvedAuthor.photo,
+      },
+      {
+        page,
+        leadArticle: {
+          title: matchedPost.title,
+          featuredImage: matchedPost.featuredImage,
         },
-        {
-          '@context': 'https://schema.org',
-          '@type': 'BreadcrumbList',
-          itemListElement: [
-            { '@type': 'ListItem', position: 1, name: 'Home', item: baseUrl },
-            { '@type': 'ListItem', position: 2, name: authorName, item: `${baseUrl}/author/${canonicalSlug}` },
-          ],
-        },
-      ],
-    };
+        settings: snap.settings,
+        origin: baseUrl,
+      },
+    );
   }
 
   // Latest Dispatches Archive (/latest)
   if (cleanPath === '/latest') {
-    const canonicalPath = page > 1 ? `/latest?page=${page}` : '/latest';
-    const canonicalUrl = `${baseUrl}${canonicalPath}`;
-    const title = formatMetaTitle(
-      page > 1 ? `Latest News Archive — Page ${page}` : 'Latest News & Dispatches',
-      siteName,
-      60,
-    );
-    const description = formatMetaDescription(
-      `Browse all published news dispatches, investigations, and analysis chronologically on ${siteName}.`,
-      '',
-      160,
-    );
-    return {
-      title,
-      description,
-      canonicalUrl,
-      ogType: 'website',
-      ogImage: resolvePublicImageUrl(snap.posts[0]?.featuredImage || '', baseUrl),
-      schemas: [
-        {
-          '@context': 'https://schema.org',
-          '@type': 'CollectionPage',
-          name: title,
-          description,
-          url: canonicalUrl,
-          isPartOf: { '@type': 'WebSite', name: siteName, url: baseUrl },
-        },
-        {
-          '@context': 'https://schema.org',
-          '@type': 'BreadcrumbList',
-          itemListElement: [
-            { '@type': 'ListItem', position: 1, name: 'Home', item: baseUrl },
-            { '@type': 'ListItem', position: 2, name: 'Latest News', item: `${baseUrl}/latest` },
-          ],
-        },
-      ],
-    };
+    const leadPost = snap.posts[0];
+    return buildLatestSeo({
+      page,
+      total: snap.posts.length,
+      leadArticle: leadPost
+        ? { title: leadPost.title, featuredImage: leadPost.featuredImage }
+        : null,
+      settings: snap.settings,
+      origin: baseUrl,
+    });
   }
 
   // Trending Route (/trending)
   if (cleanPath === '/trending') {
-    const canonicalPath = page > 1 ? `/trending?page=${page}` : '/trending';
-    const canonicalUrl = `${baseUrl}${canonicalPath}`;
-    return {
-      title: formatMetaTitle(
-        page > 1 ? `Trending News — Page ${page}` : 'Trending News',
-        siteName,
-        60,
-      ),
-      description: formatMetaDescription(
-        'Active trending investigations and high-impact dispatches curated for a rolling 10-day editorial window.',
-        '',
-        160,
-      ),
-      canonicalUrl,
-      ogType: 'website',
-      ogImage: resolvePublicImageUrl(
-        snap.posts.find((p) => p.isTrending)?.featuredImage || snap.posts[0]?.featuredImage || '',
-        baseUrl,
-      ),
-      schemas: [orgSchema],
-    };
+    const rawSort = params.get('sort');
+    const sort: TrendingSortOption =
+      rawSort === 'most_viewed' || rawSort === 'editors_choice' ? rawSort : 'newest';
+    const trendingPool = snap.posts.filter((p) => p.isTrending);
+    const pool = trendingPool.length > 0 ? trendingPool : snap.posts;
+    let leadPost = pool[0];
+    if (sort === 'most_viewed') {
+      leadPost = [...pool].sort((a, b) => b.viewsCount - a.viewsCount)[0];
+    } else if (sort === 'editors_choice') {
+      leadPost = pool.find((p) => p.editorsChoice) || pool[0];
+    }
+    return buildTrendingSeo({
+      sort,
+      page,
+      total: trendingPool.length,
+      leadArticle: leadPost
+        ? { title: leadPost.title, featuredImage: leadPost.featuredImage }
+        : null,
+      settings: snap.settings,
+      origin: baseUrl,
+    });
   }
 
   // Search Route (/search)
   if (cleanPath === '/search') {
     const q = normalizeSingleSpaces(params.get('q') || '');
-    return {
-      title: formatMetaTitle(q ? `Search Archive: ${q}` : 'Search Archive', siteName, 60),
-      description: formatMetaDescription(
-        `Search articles, investigations, topics, categories, and tags across ${siteName}.`,
-        '',
-        160,
-      ),
-      canonicalUrl: `${baseUrl}/search`,
-      ogType: 'website',
-      ogImage: `${baseUrl}/Khabar-01.png`,
-      noIndex: true,
-      schemas: [orgSchema],
-    };
+    const categorySlug = normalizeSingleSpaces(params.get('category') || '').toLowerCase();
+    const tagSlug = normalizeSingleSpaces(params.get('tag') || '').toLowerCase();
+    const matchedCat = categorySlug
+      ? snap.categories.find((c) => c.slug === categorySlug)
+      : undefined;
+    return buildSearchSeo({
+      q,
+      categorySlug,
+      categoryName: matchedCat?.name,
+      tagSlug,
+      page,
+      settings: snap.settings,
+      origin: baseUrl,
+    });
   }
 
-  // Static E-E-A-T Routes
-  if (cleanPath === '/about') {
-    return {
-      title: formatMetaTitle(`About ${siteName}`, siteName, 60),
-      description: formatMetaDescription(
-        `Learn about ${siteName}, our independent newsroom mission, coverage desks, and journalistic accountability.`,
-        '',
-        160,
-      ),
-      canonicalUrl: `${baseUrl}/about`,
-      ogType: 'website',
-      ogImage: `${baseUrl}/Khabar-01.png`,
-      schemas: [orgSchema],
-    };
-  }
-  if (cleanPath === '/editorial-policy') {
-    return {
-      title: formatMetaTitle('Editorial Policy & Standards', siteName, 60),
-      description: formatMetaDescription(
-        `Source verification, attribution, independence charter, and corrections policy at ${siteName}.`,
-        '',
-        160,
-      ),
-      canonicalUrl: `${baseUrl}/editorial-policy`,
-      ogType: 'website',
-      ogImage: `${baseUrl}/Khabar-01.png`,
-      schemas: [orgSchema],
-    };
-  }
-  if (cleanPath === '/contact') {
-    return {
-      title: formatMetaTitle('Contact the Newsroom', siteName, 60),
-      description: formatMetaDescription(
-        `Reach ${siteName} editorial desk, corrections team, and press office (${snap.settings.contactEmail}).`,
-        '',
-        160,
-      ),
-      canonicalUrl: `${baseUrl}/contact`,
-      ogType: 'website',
-      ogImage: `${baseUrl}/Khabar-01.png`,
-      schemas: [
-        {
-          '@context': 'https://schema.org',
-          '@type': 'ContactPage',
-          url: `${baseUrl}/contact`,
-          mainEntity: orgSchema,
-        },
-      ],
-    };
-  }
-
-  const staticPageMeta: Record<string, { title: string; description: string }> = {
-    '/privacy-policy': {
-      title: formatMetaTitle('Privacy Policy', siteName, 60),
-      description: formatMetaDescription(
-        `How ${siteName} collects, uses, protects, and shares visitor information, including advertising and cookie disclosures.`,
-        '',
-        160,
-      ),
-    },
-    '/terms': {
-      title: formatMetaTitle('Terms & Conditions', siteName, 60),
-      description: formatMetaDescription(
-        `Terms and conditions governing access to and use of ${siteName} and its published content.`,
-        '',
-        160,
-      ),
-    },
-    '/disclaimer': {
-      title: formatMetaTitle('Disclaimer', siteName, 60),
-      description: formatMetaDescription(
-        `Important information about the scope, accuracy, sources, and use of reporting published by ${siteName}.`,
-        '',
-        160,
-      ),
-    },
-  };
-  const pageMeta = staticPageMeta[cleanPath];
-  if (pageMeta) {
-    const canonicalUrl = `${baseUrl}${cleanPath}`;
-    return {
-      title: pageMeta.title,
-      description: pageMeta.description,
-      canonicalUrl,
-      ogType: 'website',
-      ogImage: `${baseUrl}/Khabar-01.png`,
-      schemas: [orgSchema],
-    };
+  // Static E-E-A-T & Legal Routes
+  if (
+    cleanPath === '/about' ||
+    cleanPath === '/editorial-policy' ||
+    cleanPath === '/contact' ||
+    cleanPath === '/privacy-policy' ||
+    cleanPath === '/terms' ||
+    cleanPath === '/disclaimer'
+  ) {
+    return buildStaticPageSeo(cleanPath.slice(1) as StaticPageSlug, snap.settings, baseUrl);
   }
 
   // Homepage
   if (cleanPath === '/' || cleanPath === '') {
-    return {
-      title: formatMetaTitle(
-        snap.settings.defaultSeoTitle || `${siteName} — Global News & Trending Reporting`,
-        siteName,
-        60,
-      ),
-      description: formatMetaDescription(snap.settings.defaultSeoDescription, '', 160),
-      canonicalUrl: `${baseUrl}/`,
-      ogType: 'website',
-      ogImage: resolvePublicImageUrl(snap.posts[0]?.featuredImage || '', baseUrl),
-      schemas: [
-        orgSchema,
-        {
-          '@context': 'https://schema.org',
-          '@type': 'WebSite',
-          name: siteName,
-          url: baseUrl,
-          potentialAction: {
-            '@type': 'SearchAction',
-            target: `${baseUrl}/search?q={search_term_string}`,
-            'query-input': 'required name=search_term_string',
-          },
-        },
-      ],
-    };
+    const heroPost = snap.posts.find((p) => p.isFeatured) || snap.posts[0];
+    return buildHomeSeo(
+      snap.settings,
+      heroPost ? { featuredImage: heroPost.featuredImage } : null,
+      baseUrl,
+    );
   }
 
   // Unmatched paths fallback
-  return {
-    title: formatMetaTitle('404 — Page Not Found', siteName, 60),
-    description: formatMetaDescription(
-      `The requested news report, category, or page could not be located on ${siteName}.`,
-      '',
-      160,
-    ),
-    canonicalUrl: `${baseUrl}/404`,
-    ogType: 'website',
-    ogImage: `${baseUrl}/Khabar-01.png`,
-    noIndex: true,
-    schemas: [orgSchema],
-  };
+  return buildNotFoundSeo('page', cleanPath, snap.settings, baseUrl);
+}
+
+function buildFallbackCanonicalUrl(reqPath: string): string {
+  const { pathname: rawPath, params } = parseReqUrl(reqPath);
+  const cleanPath = rawPath === '' ? '/' : rawPath;
+  if (cleanPath === '/admin' || cleanPath.startsWith('/admin/')) {
+    return `${PRODUCTION_CANONICAL_ORIGIN}/admin`;
+  }
+  const page = parsePageParam(params);
+  if (cleanPath === '/trending') {
+    const rawSort = params.get('sort');
+    const qs = new URLSearchParams();
+    if (rawSort === 'most_viewed' || rawSort === 'editors_choice') qs.set('sort', rawSort);
+    if (page > 1) qs.set('page', String(page));
+    return `${PRODUCTION_CANONICAL_ORIGIN}/trending${qs.toString() ? `?${qs.toString()}` : ''}`;
+  }
+  if (
+    page > 1 &&
+    (cleanPath === '/latest' ||
+      cleanPath.startsWith('/category/') ||
+      cleanPath.startsWith('/author/'))
+  ) {
+    return `${PRODUCTION_CANONICAL_ORIGIN}${cleanPath}?page=${page}`;
+  }
+  return `${PRODUCTION_CANONICAL_ORIGIN}${cleanPath}`;
+}
+
+export function injectFallbackCanonicalIntoHtml(html: string, reqPath: string): string {
+  const { pathname: cleanPath } = parseReqUrl(reqPath);
+  const canonicalUrl = buildFallbackCanonicalUrl(reqPath);
+  let out = html
+    .replace(/<link\b[^>]*rel=["']?canonical["']?[^>]*>\s*/gi, '')
+    .replace(/<meta\s+name=["']?robots["']?[^>]*>\s*/gi, '');
+
+  const isAdminRoute = cleanPath === '/admin' || cleanPath.startsWith('/admin/');
+  const isSearchRoute = cleanPath === '/search';
+  if (isAdminRoute) {
+    out = out
+      .replace(/<!-- Google Tag Manager -->[\s\S]*?<!-- End Google Tag Manager -->/gi, '')
+      .replace(/<!-- Google Tag Manager \(noscript\) -->[\s\S]*?<!-- End Google Tag Manager \(noscript\) -->/gi, '')
+      .replace(/<script[^>]*id="tk-ga4-[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<script[^>]*src="[^"]*googletagmanager\.com\/(?:gtm|gtag)[^"]*"[^>]*><\/script>/gi, '');
+  }
+
+  const additions = [`<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`];
+  if (isAdminRoute || isSearchRoute) {
+    additions.push('<meta name="robots" content="noindex,follow" />');
+  }
+  return out.replace('</head>', `    ${additions.join('\n    ')}\n  </head>`);
 }
 
 export async function injectSeoIntoHtml(
@@ -2336,46 +2218,52 @@ export async function injectSeoIntoHtml(
 
   // Never inject public SEO/GA4/SSR into /admin console HTML and strictly exclude all GTM/GA4 tracking scripts on admin
   if (cleanPath === '/admin' || cleanPath.startsWith('/admin/')) {
-    const stripped = html
-      .replace(/<!-- Google Tag Manager -->[\s\S]*?<!-- End Google Tag Manager -->/gi, '')
-      .replace(/<!-- Google Tag Manager \(noscript\) -->[\s\S]*?<!-- End Google Tag Manager \(noscript\) -->/gi, '')
-      .replace(/<script[^>]*id="tk-ga4-[^>]*>[\s\S]*?<\/script>/gi, '')
-      .replace(/<script[^>]*src="[^"]*googletagmanager\.com\/(?:gtm|gtag)[^"]*"[^>]*><\/script>/gi, '');
-    return stripped.replace('</head>', '<meta name="robots" content="noindex,follow" /></head>');
+    return injectFallbackCanonicalIntoHtml(html, '/admin');
   }
 
-  const meta = buildRouteHeadMetadata(reqPath, baseUrl, snap, isNotFound);
-  const siteName = normalizeSingleSpaces(snap.settings.siteName) || 'Trend Khabar';
+  const canonicalOrigin = PRODUCTION_CANONICAL_ORIGIN;
+  const meta = buildRouteHeadMetadata(reqPath, canonicalOrigin, snap, isNotFound);
+  const siteName = meta.ogSiteName || normalizeSingleSpaces(snap.settings.siteName) || 'Trend Khabar';
   const cfg = resolveGoogleEnvConfig(env, snap.settings);
   const gtmCheck = await checkGtmContainerForGa4(GTM_CONTAINER_ID, cfg.ga4MeasurementId);
   const effectiveGa4Id = cfg.ga4MeasurementId || gtmCheck.detectedMeasurementIds[0] || '';
   const gscToken = normalizeGscToken(snap.settings.gscVerificationTag);
-  const twitterSite = (snap.settings.twitterHandle || '').trim();
+  const twitterSite = meta.twitterSite || (snap.settings.twitterHandle || '').trim();
 
-  // Replace base placeholder meta tags cleanly to avoid duplicate head tags
+  // Replace base placeholder meta tags cleanly to guarantee exactly one canonical and no duplicate head tags
   let out = html
     .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlText(meta.title)}</title>`)
     .replace(
-      /<meta\s+name="description"[\s\S]*?\/>/i,
+      /<meta\s+name=["']?description["']?[\s\S]*?\/?>/i,
       `<meta name="description" content="${escapeHtmlAttr(meta.description)}" />`,
     )
-    .replace(/<meta\s+property="og:(title|description|type|site_name|image)"[\s\S]*?\/>\s*/gi, '')
-    .replace(/<meta\s+name="twitter:(card|title|description|image)"[\s\S]*?\/>\s*/gi, '')
-    .replace(/<meta\s+name="robots"[\s\S]*?\/>\s*/gi, '');
+    .replace(/<link\b[^>]*rel=["']?canonical["']?[^>]*>\s*/gi, '')
+    .replace(/<link\b[^>]*rel=["']?alternate["']?[^>]*application\/rss\+xml[^>]*>\s*/gi, '')
+    .replace(
+      /<meta\s+property=["']?og:(title|description|type|url|site_name|image)["']?[\s\S]*?\/?>\s*/gi,
+      '',
+    )
+    .replace(
+      /<meta\s+property=["']?article:(published_time|modified_time|section|tag)["']?[\s\S]*?\/?>\s*/gi,
+      '',
+    )
+    .replace(/<meta\s+name=["']?twitter:(card|title|description|image|site)["']?[\s\S]*?\/?>\s*/gi, '')
+    .replace(/<meta\s+name=["']?(author|robots)["']?[\s\S]*?\/?>\s*/gi, '')
+    .replace(/<script\b[^>]*id=["']?meridian-jsonld-schema["']?[^>]*>[\s\S]*?<\/script>\s*/gi, '');
 
   const headAdditions: string[] = [
     `<link rel="canonical" href="${escapeHtmlAttr(meta.canonicalUrl)}" />`,
-    `<link rel="alternate" type="application/rss+xml" title="${escapeHtmlAttr(siteName)} RSS Feed" href="${escapeHtmlAttr(`${baseUrl}/rss.xml`)}" />`,
-    `<meta property="og:title" content="${escapeHtmlAttr(meta.title)}" />`,
-    `<meta property="og:description" content="${escapeHtmlAttr(meta.description)}" />`,
+    `<link rel="alternate" type="application/rss+xml" title="${escapeHtmlAttr(siteName)} RSS Feed" href="${escapeHtmlAttr(`${canonicalOrigin}/rss.xml`)}" />`,
+    `<meta property="og:title" content="${escapeHtmlAttr(meta.ogTitle)}" />`,
+    `<meta property="og:description" content="${escapeHtmlAttr(meta.ogDescription)}" />`,
     `<meta property="og:type" content="${meta.ogType}" />`,
-    `<meta property="og:url" content="${escapeHtmlAttr(meta.canonicalUrl)}" />`,
+    `<meta property="og:url" content="${escapeHtmlAttr(meta.ogUrl)}" />`,
     `<meta property="og:site_name" content="${escapeHtmlAttr(siteName)}" />`,
     `<meta property="og:image" content="${escapeHtmlAttr(meta.ogImage)}" />`,
-    `<meta name="twitter:card" content="summary_large_image" />`,
-    `<meta name="twitter:title" content="${escapeHtmlAttr(meta.title)}" />`,
-    `<meta name="twitter:description" content="${escapeHtmlAttr(meta.description)}" />`,
-    `<meta name="twitter:image" content="${escapeHtmlAttr(meta.ogImage)}" />`,
+    `<meta name="twitter:card" content="${meta.twitterCard}" />`,
+    `<meta name="twitter:title" content="${escapeHtmlAttr(meta.twitterTitle)}" />`,
+    `<meta name="twitter:description" content="${escapeHtmlAttr(meta.twitterDescription)}" />`,
+    `<meta name="twitter:image" content="${escapeHtmlAttr(meta.twitterImage)}" />`,
   ];
 
   if (meta.noIndex) {
@@ -2400,9 +2288,14 @@ export async function injectSeoIntoHtml(
       `<meta property="article:section" content="${escapeHtmlAttr(meta.section)}" />`,
     );
   }
-  if (meta.authorName) {
+  if (meta.tags && meta.tags.length > 0) {
+    for (const tag of meta.tags.slice(0, 8)) {
+      headAdditions.push(`<meta property="article:tag" content="${escapeHtmlAttr(tag)}" />`);
+    }
+  }
+  if (meta.author) {
     headAdditions.push(
-      `<meta name="author" content="${escapeHtmlAttr(meta.authorName)}" />`,
+      `<meta name="author" content="${escapeHtmlAttr(meta.author)}" />`,
     );
   }
   if (gscToken) {
@@ -2413,23 +2306,46 @@ export async function injectSeoIntoHtml(
   // Only inject direct gtag script if GTM container does NOT already load GA4 or target GA4 ID is not matched by GTM
   if (cfg.ga4MeasurementId && (!gtmCheck.hasGa4Tag || !gtmCheck.matchesTarget)) {
     headAdditions.push(
-      `<script id="tk-ga4-gtag-src" async src="https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(cfg.ga4MeasurementId)}"></script>`,
+      `<script id="tk-ga4-gtag-src" async defer src="https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(cfg.ga4MeasurementId)}"></script>`,
       `<script id="tk-ga4-gtag-init" data-ga4-id="${escapeHtmlAttr(cfg.ga4MeasurementId)}">window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);} gtag('js', new Date()); gtag('config', ${JSON.stringify(cfg.ga4MeasurementId)}, { send_page_view: false });</script>`,
     );
   }
-  if (meta.schemas.length > 0) {
+  if (meta.schemaData) {
     headAdditions.push(
-      `<script id="meridian-jsonld-schema" type="application/ld+json">${safeJsonLd(meta.schemas)}</script>`,
+      `<script id="meridian-jsonld-schema" type="application/ld+json">${safeJsonLd(meta.schemaData)}</script>`,
     );
   }
-
-  out = out.replace('</head>', `    ${headAdditions.join('\n    ')}\n  </head>`);
 
   // Render full public React tree on the server for crawlers and instant First Contentful Paint
   const ssrPayload = buildSsrPayloadForRequest(reqPath, baseUrl, snap, Date.now(), {
     ga4MeasurementId: effectiveGa4Id,
     gtmHasGa4: gtmCheck.hasGa4Tag,
   });
+
+  // Preload critical built CSS & route LCP hero/featured image for faster LCP and zero layout jank
+  const cssHrefMatches = Array.from(out.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*href=["'](\/assets\/[^"']+\.css)["'][^>]*>/gi));
+  for (const m of cssHrefMatches) {
+    if (m[1]) {
+      headAdditions.push(`<link rel="preload" as="style" href="${escapeHtmlAttr(m[1])}" />`);
+    }
+  }
+  let lcpHeroImg = '';
+  if (ssrPayload.route.kind === 'home') {
+    lcpHeroImg = normalizeAssetUrl(ssrPayload.route.data.heroArticle?.featuredImage);
+  } else if (ssrPayload.route.kind === 'article' && ssrPayload.route.data?.article) {
+    lcpHeroImg = normalizeAssetUrl(ssrPayload.route.data.article.featuredImage);
+  } else if (ssrPayload.route.kind === 'category' && ssrPayload.route.data?.items[0]) {
+    lcpHeroImg = normalizeAssetUrl(ssrPayload.route.data.items[0].featuredImage);
+  } else if (ssrPayload.route.kind === 'trending' || ssrPayload.route.kind === 'latest') {
+    lcpHeroImg = normalizeAssetUrl(ssrPayload.route.data.items[0]?.featuredImage);
+  }
+  if (lcpHeroImg && !/^(?:data|blob):/i.test(lcpHeroImg)) {
+    headAdditions.push(
+      `<link rel="preload" as="image" href="${escapeHtmlAttr(lcpHeroImg)}" fetchpriority="high" />`,
+    );
+  }
+
+  out = out.replace('</head>', `    ${headAdditions.join('\n    ')}\n  </head>`);
   try {
     const appHtml = renderPublicAppHtml(ssrPayload);
     if (appHtml) {

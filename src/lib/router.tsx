@@ -12,6 +12,11 @@ const RouterContext = createContext<RouterContextValue>({
   navigate: () => {},
 });
 
+function normalizeRouterPathname(pathname: string): string {
+  if (!pathname) return '/';
+  return pathname.length > 1 ? pathname.replace(/\/+$/, '') || '/' : '/';
+}
+
 export function RouterProvider({
   children,
   initialPathname = '/',
@@ -22,8 +27,9 @@ export function RouterProvider({
   initialSearch?: string;
 }) {
   const [locationState, setLocationState] = useState(() => ({
-    pathname:
+    pathname: normalizeRouterPathname(
       typeof window !== 'undefined' ? window.location.pathname || '/' : initialPathname || '/',
+    ),
     search: typeof window !== 'undefined' ? window.location.search || '' : initialSearch || '',
   }));
 
@@ -31,7 +37,7 @@ export function RouterProvider({
     if (typeof window === 'undefined') return;
     const onPopState = () => {
       setLocationState({
-        pathname: window.location.pathname || '/',
+        pathname: normalizeRouterPathname(window.location.pathname || '/'),
         search: window.location.search || '',
       });
     };
@@ -46,9 +52,10 @@ export function RouterProvider({
       return;
     }
     const url = new URL(to, window.location.origin);
-    window.history.pushState({}, '', `${url.pathname}${url.search}`);
+    const normalizedPath = normalizeRouterPathname(url.pathname);
+    window.history.pushState({}, '', `${normalizedPath}${url.search}`);
     setLocationState({
-      pathname: url.pathname || '/',
+      pathname: normalizedPath,
       search: url.search || '',
     });
     window.scrollTo({ top: 0, behavior: 'auto' });

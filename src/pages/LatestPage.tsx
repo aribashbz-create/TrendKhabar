@@ -6,8 +6,7 @@ import { PaginationNav } from '../components/PaginationNav.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { Link, useRouter } from '../lib/router.tsx';
-import { getCanonicalOrigin } from '../lib/seo.ts';
-import { formatMetaDescription, formatMetaTitle, normalizeSingleSpaces } from '../lib/sharedUtils.ts';
+import { buildLatestSeo } from '../lib/seo.ts';
 import { useSsrData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData } from '../types/news.ts';
 
@@ -63,50 +62,17 @@ export function LatestPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     };
   }, [page, getLatestArticles, ssrData]);
 
-  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
-  const origin = getCanonicalOrigin(ssrData?.origin);
-  const canonicalPath = page > 1 ? `/latest?page=${page}` : '/latest';
-  const seoTitle = formatMetaTitle(
-    page > 1 ? `Latest News Archive — Page ${page}` : 'Latest News & Dispatches',
-    siteName,
-    60,
-  );
-  const seoDesc = formatMetaDescription(
-    `Browse all published news dispatches, investigations, and analysis chronologically on ${siteName}.`,
-    '',
-    160,
-  );
-
-  const schemaData = [
-    {
-      '@context': 'https://schema.org',
-      '@type': 'CollectionPage',
-      name: seoTitle,
-      description: seoDesc,
-      url: `${origin}${canonicalPath}`,
-      isPartOf: { '@type': 'WebSite', name: siteName, url: origin },
-    },
-    {
-      '@context': 'https://schema.org',
-      '@type': 'BreadcrumbList',
-      itemListElement: [
-        { '@type': 'ListItem', position: 1, name: 'Home', item: origin },
-        { '@type': 'ListItem', position: 2, name: 'Latest News', item: `${origin}/latest` },
-      ],
-    },
-  ];
+  const latestSeo = buildLatestSeo({
+    page,
+    total,
+    leadArticle: items[0] || null,
+    settings: bootstrap?.settings,
+    origin: ssrData?.origin,
+  });
 
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] pb-20">
-      <SeoHead
-        title={seoTitle}
-        description={seoDesc}
-        canonicalPath={canonicalPath}
-        image={items[0]?.featuredImage}
-        siteName={siteName}
-        twitterSite={bootstrap?.settings?.twitterHandle}
-        schemaData={schemaData}
-      />
+      <SeoHead seo={latestSeo} />
 
       <section className="aurora-hero-backdrop text-white pt-12 pb-14 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
         <div className="max-w-[1400px] mx-auto relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4">

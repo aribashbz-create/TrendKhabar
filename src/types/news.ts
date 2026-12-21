@@ -127,6 +127,7 @@ export interface BootstrapData {
   navigation: NavItem[];
   categories: Category[];
   breaking: Article[];
+  activeSponsors?: SponsorBanner[];
 }
 
 export interface HomeData {

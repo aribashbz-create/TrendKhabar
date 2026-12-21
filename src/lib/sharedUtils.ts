@@ -44,7 +44,7 @@ export function formatMetaTitle(
   if (!cleanTitle) return cleanSite;
 
   if (cleanTitle.toLowerCase().includes(cleanSite.toLowerCase())) {
-    return cleanTitle;
+    return cleanTitle.length <= maxLen ? cleanTitle : truncateAtWordBoundary(cleanTitle, maxLen);
   }
 
   const fullSuffix = ` — ${cleanSite}`;
@@ -64,7 +64,7 @@ export function formatMetaTitle(
     }
   }
 
-  return cleanTitle;
+  return cleanTitle.length <= maxLen ? cleanTitle : truncateAtWordBoundary(cleanTitle, maxLen);
 }
 
 /**
@@ -434,13 +434,25 @@ function isAutoInsertedOrIrrelevantLink(
   const pathname = parsed.pathname.toLowerCase();
   const isInternal = host === 'trendkhabar.com' || host === 'www.trendkhabar.com';
 
-  // Always strip auto-linked category/tag/search keyword links inside article prose
+  // Preserve deliberate internal article, category, and editorial links; strip spammy search/tag keyword links or generic anchors
   if (isInternal) {
     if (
-      pathname.startsWith('/category/') ||
       pathname.startsWith('/tag/') ||
       pathname === '/search' ||
       pathname.startsWith('/search/')
+    ) {
+      return true;
+    }
+    const anchorPlain = stripHtmlToPlainText(anchorInnerHtml)
+      .toLowerCase()
+      .replace(/[.!?,;:→]+$/g, '')
+      .trim();
+    if (
+      !anchorPlain ||
+      anchorPlain === 'click here' ||
+      anchorPlain === 'read more' ||
+      anchorPlain === 'here' ||
+      anchorPlain === 'link'
     ) {
       return true;
     }
@@ -585,6 +597,7 @@ export function sanitizeIsomorphicHtml(rawHtml: string, fallbackAlt = ''): strin
     allowedAttributes: {
       a: ['href', 'target', 'rel'],
       img: ['src', 'alt', 'title', 'width', 'height', 'loading', 'decoding'],
+      div: ['class', 'data-internal-links'],
     },
     allowedSchemes: ['http', 'https', 'mailto'],
     allowedSchemesByTag: {
@@ -599,6 +612,17 @@ export function sanitizeIsomorphicHtml(rawHtml: string, fallbackAlt = ''): strin
       'track', 'canvas',
     ],
     transformTags: {
+      div: (_tagName, attribs) => {
+        const isContextualBox =
+          attribs.class === 'tk-contextual-links' && attribs['data-internal-links'] === 'true';
+        const outAttribs: Record<string, string> = isContextualBox
+          ? { class: 'tk-contextual-links', 'data-internal-links': 'true' }
+          : {};
+        return {
+          tagName: 'div',
+          attribs: outAttribs,
+        };
+      },
       a: (_tagName, attribs) => {
         const href = safeArticleLinkHref(attribs.href);
         const target = attribs.target === '_blank' || attribs.target === '_self'
@@ -624,7 +648,10 @@ export function sanitizeIsomorphicHtml(rawHtml: string, fallbackAlt = ''): strin
       },
       img: (_tagName, attribs) => {
         const src = safeArticleImageSrc(attribs.src);
-        const alt = cleanImageAltText(attribs.alt, fallbackAlt) || fallbackAlt;
+        const alt =
+          cleanImageAltText(attribs.alt, fallbackAlt) ||
+          fallbackAlt ||
+          'Editorial photograph on Trend Khabar';
         const width = /^\d+$/.test(attribs.width || '') ? (attribs.width || '1200') : '1200';
         const height = /^\d+$/.test(attribs.height || '') ? (attribs.height || '675') : '675';
         return {
@@ -651,9 +678,9 @@ export const DEFAULT_SITE_SETTINGS_PUBLIC: SiteSettings = {
   tagline: 'Independent Global Journalism & Trending Reporting',
   logoText: 'Trend Khabar',
   contactEmail: PUBLIC_EDITORIAL_EMAIL,
-  defaultSeoTitle: 'Trend Khabar — Global News & Trending Reporting',
+  defaultSeoTitle: 'Global News, Breaking Stories & Trends — Trend Khabar',
   defaultSeoDescription:
-    'Read trending global investigations, breaking dispatches, and authoritative reporting across world affairs, technology, business, science, and culture.',
+    'Explore breaking global news, verified investigations, and in-depth reporting across world affairs, technology, business, and culture on Trend Khabar.',
   twitterHandle: '@trendkhabar',
   commentsEnabled: false,
   newsletterHeading: 'The Morning Dispatch',

@@ -89,7 +89,7 @@ export function RichTextEditor({
         const safeUrl = escapeHtmlText(cleanUrl);
         const safeAlt = escapeHtmlText(alt.trim());
         insertHtmlAtCursor(
-          `<figure><img src="${safeUrl}" alt="${safeAlt}" /><figcaption>${safeAlt}</figcaption></figure><p></p>`,
+          `<figure><img src="${safeUrl}" alt="${safeAlt}" width="1200" height="675" loading="lazy" decoding="async" /><figcaption>${safeAlt}</figcaption></figure><p></p>`,
         );
       });
     }

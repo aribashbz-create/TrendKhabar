@@ -1,5 +1,23 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "Plus Jakarta Sans Fallback";
+  src: local("Arial"), local("Helvetica Neue"), local("Liberation Sans"), local("DejaVu Sans");
+  size-adjust: 103%;
+  ascent-override: 98%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial"), local("Helvetica Neue"), local("Liberation Sans"), local("DejaVu Sans");
+  size-adjust: 106%;
+  ascent-override: 91%;
+  descent-override: 22%;
+  line-gap-override: 0%;
+}
+
 @layer base {
   :root {
     --color-midnight-indigo: #130D2B;
@@ -12,8 +30,8 @@
     --color-ink-secondary: #777489;
     --color-border-subtle: rgba(23, 21, 43, 0.08);
 
-    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    --font-headline: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-sans: "Inter", "Inter Fallback", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-headline: "Plus Jakarta Sans", "Plus Jakarta Sans Fallback", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   }
 
@@ -22,6 +40,7 @@
     background-color: var(--color-ice-white);
     color: var(--color-ink-primary);
     scroll-behavior: smooth;
+    scrollbar-gutter: stable;
     font-size: 16px;
   }
 
@@ -287,6 +306,44 @@
 
 .editorial-primary-rule {
   border-top: 2px solid #F62970;
+}
+
+.editorial-prose .tk-contextual-links {
+  margin: 2.25rem 0;
+  padding: 1.5rem 1.75rem;
+  border-radius: 1.25rem;
+  background: #FFFFFF;
+  border: 1px solid rgba(23, 21, 43, 0.08);
+  border-left: 4px solid #F62970;
+  box-shadow: 0 8px 24px -6px rgba(19, 13, 43, 0.06);
+}
+
+.editorial-prose .tk-contextual-links h3 {
+  margin-top: 0;
+  margin-bottom: 0.75rem;
+  font-size: 1.05rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #130D2B;
+}
+
+.editorial-prose .tk-contextual-links ul {
+  margin: 0.5rem 0 1rem 1.25rem;
+}
+
+.editorial-prose .tk-contextual-links p:last-child {
+  margin-bottom: 0;
+  font-size: 0.95rem;
+  line-height: 1.65;
+}
+
+[data-ad-placement] {
+  contain: layout style;
+}
+
+.google-auto-placed,
+ins.adsbygoogle {
+  overflow-anchor: none;
 }
 
 .no-scrollbar::-webkit-scrollbar {

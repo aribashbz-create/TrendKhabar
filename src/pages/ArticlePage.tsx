@@ -5,15 +5,14 @@ import { ArticleCard, formatEditorialDate } from '../components/ArticleCard.tsx'
 import { ArticleComments } from '../components/ArticleComments.tsx';
 import { EditorialImage } from '../components/EditorialImage.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { selectContextualCategoryDesks } from '../lib/internalLinking.ts';
 import { usePublicRuntime, type PublicAuthUser } from '../lib/publicRuntime.tsx';
 import { Link } from '../lib/router.tsx';
 import { sanitizeClientHtml } from '../lib/safeHtml.ts';
-import { getCanonicalOrigin } from '../lib/seo.ts';
+import { buildArticleSeo, buildNotFoundSeo, getCanonicalOrigin } from '../lib/seo.ts';
 import {
   cleanImageAltText,
   cleanImageCaption,
-  formatMetaDescription,
-  formatMetaTitle,
   normalizeSingleSpaces,
   resolvePublicAuthor,
 } from '../lib/sharedUtils.ts';
@@ -215,15 +214,10 @@ export function ArticlePage({
   }
 
   if (notFound || !data?.article) {
+    const notFoundSeo = buildNotFoundSeo('article', slug, bootstrap?.settings, ssrData?.origin);
     return (
       <div className="max-w-2xl mx-auto px-4 py-24 text-center">
-        <SeoHead
-          title={formatMetaTitle('Story Not Found', siteName)}
-          description="This dispatch may have been relocated or is currently undergoing editorial review."
-          canonicalPath={`/post/${slug}`}
-          noIndex
-          siteName={siteName}
-        />
+        <SeoHead seo={notFoundSeo} />
         <h1 className="font-headline text-[36px] font-black text-[#17152B] mb-3">
           Story Not Found
         </h1>
@@ -290,88 +284,32 @@ export function ArticlePage({
   const authorSlug = resolvedAuthor.slug;
   const authorBio = resolvedAuthor.bio;
   const authorPhoto = resolvedAuthor.photo;
-  const resolvedAuthorPhotoUrl = authorPhoto.startsWith('http') ? authorPhoto : `${origin}${authorPhoto}`;
-  const authorUrl = `${origin}/author/${authorSlug}`;
   const resolvedImageAlt = cleanImageAltText(article.featuredImageAlt, article.title);
   const resolvedImageCaption = cleanImageCaption(article.featuredImageAlt);
-  const publishedIso = article.publishedAt || article.createdAt;
-  const seoTitleFormatted = formatMetaTitle(article.seoTitle || article.title, siteName, 60);
-  const seoDescFormatted = formatMetaDescription(
-    article.seoDescription || article.excerpt,
-    bootstrap?.settings?.defaultSeoDescription || '',
-    160,
+  const articleSeo = buildArticleSeo(
+    {
+      title: article.title,
+      slug: article.slug,
+      excerpt: article.excerpt,
+      content: article.content,
+      featuredImage: article.featuredImage,
+      categorySlug: article.category?.slug || article.categorySlug,
+      categoryName: article.category?.name || article.categoryName,
+      authorName: article.authorName,
+      authorBio: article.authorBio,
+      authorPhoto: article.authorPhoto,
+      seoTitle: article.seoTitle,
+      seoDescription: article.seoDescription,
+      publishedAt: article.publishedAt,
+      publishedAtMs: article.publishedAtMs,
+      updatedAt: article.updatedAt,
+      createdAt: article.createdAt,
+      tags: article.tags,
+    },
+    bootstrap?.settings,
+    { origin: ssrData?.origin },
   );
-
-  const schemas = [
-    {
-      '@context': 'https://schema.org',
-      '@type': 'NewsArticle',
-      headline: normalizeSingleSpaces(article.seoTitle || article.title),
-      description: seoDescFormatted,
-      image: article.featuredImage
-        ? article.featuredImage.startsWith('http')
-          ? [article.featuredImage]
-          : [`${origin}${article.featuredImage}`]
-        : [`${origin}/Khabar-01.png`],
-      datePublished: publishedIso,
-      dateModified: article.updatedAt || publishedIso,
-      author: {
-        '@type': 'Person',
-        name: cleanAuthorName,
-        url: authorUrl,
-        description: authorBio,
-        image: resolvedAuthorPhotoUrl,
-      },
-      publisher: {
-        '@type': 'NewsMediaOrganization',
-        name: siteName,
-        url: origin,
-        logo: {
-          '@type': 'ImageObject',
-          url: `${origin}/Khabar-01.png`,
-        },
-      },
-      ...(article.category?.name ? { articleSection: article.category.name } : {}),
-      mainEntityOfPage: {
-        '@type': 'WebPage',
-        '@id': shareUrl,
-      },
-    },
-    {
-      '@context': 'https://schema.org',
-      '@type': 'BreadcrumbList',
-      itemListElement: [
-        { '@type': 'ListItem', position: 1, name: 'Home', item: origin },
-        ...(article.category
-          ? [
-              {
-                '@type': 'ListItem',
-                position: 2,
-                name: article.category.name,
-                item: `${origin}/category/${article.category.slug}`,
-              },
-            ]
-          : []),
-        {
-          '@type': 'ListItem',
-          position: article.category ? 3 : 2,
-          name: normalizeSingleSpaces(article.title),
-          item: shareUrl,
-        },
-      ],
-    },
-    {
-      '@context': 'https://schema.org',
-      '@type': 'NewsMediaOrganization',
-      name: siteName,
-      url: origin,
-      logo: {
-        '@type': 'ImageObject',
-        url: `${origin}/Khabar-01.png`,
-      },
-      publishingPrinciples: `${origin}/editorial-policy`,
-    },
-  ];
+  const publishedIso = articleSeo.publishedTime || new Date().toISOString();
 
   const hasSameCategoryRelated = related.some(
     (item) => article.category?.slug && item.categorySlug === article.category.slug,
@@ -385,20 +323,7 @@ export function ArticlePage({
         style={{ width: `${readProgress}%` }}
       />
 
-      <SeoHead
-        title={seoTitleFormatted}
-        description={seoDescFormatted}
-        canonicalPath={canonicalPath}
-        type="article"
-        image={article.featuredImage}
-        siteName={siteName}
-        twitterSite={bootstrap?.settings?.twitterHandle}
-        publishedTime={publishedIso}
-        modifiedTime={article.updatedAt || publishedIso}
-        section={article.category?.name}
-        author={cleanAuthorName}
-        schemaData={schemas}
-      />
+      <SeoHead seo={articleSeo} />
 
       <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 pt-8 sm:pt-12">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
@@ -707,7 +632,7 @@ export function ArticlePage({
                   to="/trending"
                   className="text-xs font-bold uppercase tracking-wider text-[#777489] hover:text-[#F62970]"
                 >
-                  View All →
+                  Trending Index →
                 </Link>
               </div>
 
@@ -755,7 +680,7 @@ export function ArticlePage({
                 to={`/category/${article.category.slug}`}
                 className="text-xs font-bold uppercase tracking-wider text-[#F62970] hover:underline"
               >
-                All {article.category.name} →
+                All {article.category.name} Coverage →
               </Link>
             )}
           </div>
@@ -766,6 +691,55 @@ export function ArticlePage({
           </div>
         </section>
       )}
+
+      {/* Contextual Editorial Desks Cross-Linking Section */}
+      {(() => {
+        const deskLinks = selectContextualCategoryDesks(
+          article.categorySlug || article.category?.slug || '',
+          bootstrap?.categories || [],
+          [article, ...related, ...sidebarTrending],
+          4,
+        );
+        if (deskLinks.length === 0) return null;
+        return (
+          <section
+            aria-labelledby="editorial-desks-heading"
+            className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-10 mt-14 pt-10 border-t border-black/8"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
+              <h2
+                id="editorial-desks-heading"
+                className="font-headline text-xl sm:text-2xl font-extrabold text-[#17152B]"
+              >
+                Explore Related Editorial Desks
+              </h2>
+              <Link
+                to="/latest"
+                className="text-xs font-bold uppercase tracking-wider text-[#F62970] hover:underline"
+              >
+                Latest News Dispatches →
+              </Link>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {deskLinks.map(({ category: deskCat, descriptiveAnchor, reason }) => (
+                <Link
+                  key={deskCat.slug}
+                  to={`/category/${deskCat.slug}`}
+                  className="aurora-card p-5 block group"
+                >
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#F62970]">
+                    {deskCat.name} Desk
+                  </span>
+                  <h3 className="font-headline text-base font-bold text-[#17152B] group-hover:text-[#F62970] transition-colors mt-1 mb-1.5">
+                    {descriptiveAnchor}
+                  </h3>
+                  <p className="text-xs text-[#777489] leading-relaxed line-clamp-2">{reason}</p>
+                </Link>
+              ))}
+            </div>
+          </section>
+        );
+      })()}
     </article>
   );
 }

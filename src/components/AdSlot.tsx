@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { normalizeAssetUrl } from '../lib/sharedUtils.ts';
+import { useSsrData } from '../lib/ssrContext.tsx';
 import type { SponsorBanner, SponsorPlacement } from '../types/news.ts';
 
 interface AdSlotProps {
@@ -17,14 +18,19 @@ function isSponsorBannerLiveClient(banner: SponsorBanner, nowMs = Date.now()): b
 }
 
 /**
- * AdSense Auto Ads remain loaded globally from index.html.
- * Manual placements render the highest-priority active & in-schedule sponsor
- * banner configured in Admin -> Ads & Sponsors, and stay unrendered when empty
- * or expired so readers never see dead placeholder boxes.
+ * AdSense Auto Ads remain deferred in index.html.
+ * Manual sponsor placements hydrate synchronously from SSR activeSponsors when available,
+ * reserve fixed aspect-ratio box geometry before image decode, and never pop in above
+ * existing above-the-fold content after initial paint.
  */
 export function AdSlot({ variant, className = '' }: AdSlotProps) {
+  const ssrData = useSsrData();
   const { getActiveSponsorBanners } = usePublicRuntime();
-  const [banner, setBanner] = useState<SponsorBanner | null>(null);
+  const ssrSponsors = ssrData?.bootstrap?.activeSponsors;
+  const ssrMatch =
+    ssrSponsors?.find((item) => item.placement === variant && isSponsorBannerLiveClient(item)) ||
+    null;
+  const [banner, setBanner] = useState<SponsorBanner | null>(ssrMatch);
 
   useEffect(() => {
     if (!getActiveSponsorBanners) return;
@@ -35,6 +41,10 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
       if (!active) return;
       const match =
         items.find((item) => item.placement === variant && isSponsorBannerLiveClient(item)) || null;
+      // Avoid injecting a top-banner above <main> after initial load if SSR had no top-banner
+      if (variant === 'top-banner' && !ssrMatch && match) {
+        return;
+      }
       setBanner(match);
 
       if (match?.endAtMs) {
@@ -51,7 +61,7 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
       active = false;
       if (expiryTimer !== undefined) window.clearTimeout(expiryTimer);
     };
-  }, [variant, getActiveSponsorBanners]);
+  }, [variant, getActiveSponsorBanners, ssrMatch]);
 
   if (!banner || !isSponsorBannerLiveClient(banner)) {
     return null;
@@ -85,7 +95,7 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
         rel="sponsored noopener noreferrer"
         className="group block overflow-hidden rounded-2xl border border-black/8 bg-white shadow-sm hover:shadow-md transition-all"
       >
-        <div className="flex items-center justify-between gap-3 px-3 py-1.5 border-b border-black/6 bg-[#FAF9FD]">
+        <div className="flex items-center justify-between gap-3 px-3 py-1.5 min-h-[29px] border-b border-black/6 bg-[#FAF9FD]">
           <span className="text-[10px] font-bold uppercase tracking-widest text-[#777489] shrink-0">
             {banner.badgeText || 'Sponsored'}
           </span>

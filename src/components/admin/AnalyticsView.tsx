@@ -25,10 +25,13 @@ import {
   submitSitemapsManually,
   syncAdminSeoReports,
 } from '../../lib/indexingClient.ts';
+import { analyzeInternalLinking } from '../../lib/internalLinking.ts';
 import { subscribeLiveSessions } from '../../lib/newsStore.ts';
+import { runPrePublishSeoAudit, type PrePublishSeoAuditReport } from '../../lib/seoChecklist.ts';
 import type {
   ActiveSessionRecord,
   Article,
+  Category,
   GoogleIntegrationHealth,
   Ga4PeriodStats,
   Ga4RealtimeSnapshot,
@@ -37,6 +40,7 @@ import type {
 
 interface AnalyticsViewProps {
   articles: Article[];
+  categories?: Category[];
   onEditArticle?: (article: Article) => void;
   onRefreshBootstrap: () => Promise<void>;
   hasGoogleAdmin?: boolean;
@@ -69,6 +73,7 @@ function formatRelativeTime(timestampMs: number): string {
 
 export function AnalyticsView({
   articles,
+  categories = [],
   onEditArticle,
   hasGoogleAdmin = false,
   seoReport: initialSeoReport,
@@ -82,6 +87,8 @@ export function AnalyticsView({
   const [report, setReport] = useState<SeoDashboardReport | null>(initialSeoReport || null);
   const [syncingFull, setSyncingFull] = useState(false);
   const [submittingSitemaps, setSubmittingSitemaps] = useState(false);
+  const [runningChecklist, setRunningChecklist] = useState(false);
+  const [prePublishAudit, setPrePublishAudit] = useState<PrePublishSeoAuditReport | null>(null);
   const [actionNotice, setActionNotice] = useState('');
   const [actionError, setActionError] = useState('');
 
@@ -222,6 +229,31 @@ export function AnalyticsView({
       setSubmittingSitemaps(false);
     }
   };
+
+  const handleRunPrePublishChecklist = async () => {
+    setRunningChecklist(true);
+    setActionError('');
+    try {
+      const auditResult = await runPrePublishSeoAudit(window.location.origin);
+      setPrePublishAudit(auditResult);
+      setActionNotice(
+        `Pre-Publish SEO Audit finished: ${auditResult.passedCount}/${auditResult.totalChecks} checks PASSED.`,
+      );
+      setTimeout(() => setActionNotice(''), 5000);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to run pre-publish audit.');
+    } finally {
+      setRunningChecklist(false);
+    }
+  };
+
+  const internalLinkingReport = useMemo(() => {
+    return analyzeInternalLinking({
+      posts: articles,
+      categories,
+      siteOrigin: 'https://www.trendkhabar.com',
+    });
+  }, [articles, categories]);
 
   const copyServiceAccountEmail = () => {
     if (!health?.serviceAccountEmail) return;
@@ -1178,6 +1210,100 @@ export function AnalyticsView({
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+
+          {/* Pre-Publish Technical SEO Checklist & Internal Linking Report */}
+          <div className="pt-4 border-t border-[#E5E5EA] space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h4 className="text-base font-semibold text-[#1D1D1F] flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#0071E3]" />
+                  <span>Pre-Publish SEO Checklist &amp; Internal Linking Audit</span>
+                </h4>
+                <p className="text-xs text-[#6E6E73] mt-0.5">
+                  Automated checks for HTTP 200 status, robots.txt JS/CSS access, XML sitemaps, canonical domain, JSON-LD, view-source SSR, unique meta tags, and image alt attributes.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={runningChecklist}
+                onClick={() => void handleRunPrePublishChecklist()}
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-4 rounded-xl text-xs font-semibold bg-[#0071E3] hover:bg-[#0077ED] text-white cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${runningChecklist ? 'animate-spin' : ''}`} />
+                <span>{runningChecklist ? 'Running Audit...' : 'Run 8-Point SEO Audit'}</span>
+              </button>
+            </div>
+
+            {prePublishAudit && (
+              <div className="rounded-xl border border-[#E5E5EA] overflow-hidden">
+                <div className="px-4 py-2.5 bg-[#F5F5F7] border-b border-[#E5E5EA] flex items-center justify-between text-xs font-semibold">
+                  <span>
+                    Audited {prePublishAudit.discoveredUrls.length} public URLs
+                  </span>
+                  <span
+                    className={
+                      prePublishAudit.overallStatus === 'PASS'
+                        ? 'text-[#15803D]'
+                        : 'text-[#DC2626]'
+                    }
+                  >
+                    {prePublishAudit.overallStatus} ({prePublishAudit.passedCount}/{prePublishAudit.totalChecks})
+                  </span>
+                </div>
+                <div className="divide-y divide-[#E5E5EA] text-xs">
+                  {prePublishAudit.checks.map((chk) => (
+                    <div key={chk.id} className="px-4 py-2.5 flex items-start justify-between gap-4">
+                      <div>
+                        <div className="font-semibold text-[#1D1D1F]">
+                          #{chk.id} {chk.name}
+                        </div>
+                        <div className="text-[#6E6E73] mt-0.5">{chk.summary}</div>
+                      </div>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold shrink-0 ${
+                          chk.status === 'PASS'
+                            ? 'bg-[#ECFDF5] text-[#15803D]'
+                            : 'bg-[#FEF2F2] text-[#DC2626]'
+                        }`}
+                      >
+                        {chk.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
+                <span className="text-[#6E6E73] block">Raw Body Orphan Articles</span>
+                <span className="text-lg font-bold font-tabular text-[#1D1D1F]">
+                  {internalLinkingReport.orphanArticlesInBodyGraph.length}
+                </span>
+                <span className="text-[11px] text-[#6E6E73] block mt-0.5">
+                  Auto-linked via SSR contextual blocks
+                </span>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
+                <span className="text-[#6E6E73] block">Underlinked Category Desks</span>
+                <span className="text-lg font-bold font-tabular text-[#1D1D1F]">
+                  {internalLinkingReport.orphanCategoriesInEditorialGraph.length}
+                </span>
+                <span className="text-[11px] text-[#6E6E73] block mt-0.5">
+                  Cross-linked across article &amp; desk hubs
+                </span>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
+                <span className="text-[#6E6E73] block">Contextual Link Suggestions</span>
+                <span className="text-lg font-bold font-tabular text-[#1D1D1F]">
+                  {internalLinkingReport.suggestedLinks.length}
+                </span>
+                <span className="text-[11px] text-[#6E6E73] block mt-0.5">
+                  Ready inside Article Editor Assistant
+                </span>
+              </div>
             </div>
           </div>
         </div>

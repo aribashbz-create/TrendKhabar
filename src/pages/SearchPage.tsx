@@ -5,7 +5,7 @@ import { PaginationNav } from '../components/PaginationNav.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { useRouter } from '../lib/router.tsx';
-import { formatMetaTitle, normalizeSingleSpaces } from '../lib/sharedUtils.ts';
+import { buildSearchSeo } from '../lib/seo.ts';
 import { useSsrData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData, Tag } from '../types/news.ts';
 
@@ -110,26 +110,22 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     applySearch(queryInput, selectedCat, selectedTag);
   };
 
-  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
   const categories = bootstrap?.categories || [];
+  const activeCatName = categories.find((c) => c.slug === initialCat)?.name;
+  const searchSeo = buildSearchSeo({
+    q: initialQ,
+    categorySlug: initialCat,
+    categoryName: activeCatName,
+    tagSlug: initialTag,
+    page,
+    total,
+    settings: bootstrap?.settings,
+    origin: ssrData?.origin,
+  });
 
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] pb-20">
-      <SeoHead
-        title={formatMetaTitle(
-          initialQ
-            ? `Search Archive: ${initialQ}`
-            : initialTag
-              ? `Topic: #${initialTag.replace(/-/g, ' ')}`
-              : 'Search Archive',
-          siteName,
-          60,
-        )}
-        description="Search articles, investigations, topics, categories, and tags across Trend Khabar."
-        canonicalPath="/search"
-        noIndex
-        siteName={siteName}
-      />
+      <SeoHead seo={searchSeo} />
 
       <section className="aurora-hero-backdrop text-white pt-12 pb-14 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
         <div className="max-w-[1100px] mx-auto relative z-10">

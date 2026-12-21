@@ -6,13 +6,8 @@ import { PaginationNav } from '../components/PaginationNav.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { Link, useRouter } from '../lib/router.tsx';
-import { getCanonicalOrigin } from '../lib/seo.ts';
-import {
-  formatMetaDescription,
-  formatMetaTitle,
-  normalizeSingleSpaces,
-  resolvePublicAuthor,
-} from '../lib/sharedUtils.ts';
+import { buildAuthorSeo, buildNotFoundSeo } from '../lib/seo.ts';
+import { resolvePublicAuthor } from '../lib/sharedUtils.ts';
 import { useSsrData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData } from '../types/news.ts';
 
@@ -89,10 +84,6 @@ export function AuthorPage({
     };
   }, [slug, page, getAuthorArticles, ssrData]);
 
-  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
-  const origin = getCanonicalOrigin(ssrData?.origin);
-  const canonicalPath = page > 1 ? `/author/${slug}?page=${page}` : `/author/${slug}`;
-  const canonicalUrl = `${origin}${canonicalPath}`;
   const resolvedAuthor = resolvePublicAuthor({
     authorName: authorName || items[0]?.authorName || slug.replace(/-/g, ' '),
     authorBio: authorBio || items[0]?.authorBio,
@@ -103,19 +94,12 @@ export function AuthorPage({
   const displayAuthor = resolvedAuthor.name;
   const displayBio = resolvedAuthor.bio;
   const displayPhoto = resolvedAuthor.photo;
-  const resolvedPhotoUrl = displayPhoto.startsWith('http') ? displayPhoto : `${origin}${displayPhoto}`;
 
   if (notFound) {
+    const notFoundSeo = buildNotFoundSeo('author', slug, bootstrap?.settings, ssrData?.origin);
     return (
       <div className="max-w-[1400px] mx-auto px-4 py-24 text-center">
-        <SeoHead
-          title={formatMetaTitle('Author Archive Not Found', siteName)}
-          description={`No published articles were found for this author archive on ${siteName}.`}
-          canonicalPath={`/author/${slug}`}
-          noIndex
-          siteName={siteName}
-          twitterSite={bootstrap?.settings?.twitterHandle}
-        />
+        <SeoHead seo={notFoundSeo} />
         <h1 className="font-headline text-[36px] font-black text-[#17152B] mb-3">
           Author Archive Not Found
         </h1>
@@ -132,50 +116,25 @@ export function AuthorPage({
     );
   }
 
-  const authorSchema = [
+  const authorSeo = buildAuthorSeo(
     {
-      '@context': 'https://schema.org',
-      '@type': 'ProfilePage',
-      url: canonicalUrl,
-      mainEntity: {
-        '@type': 'Person',
-        name: displayAuthor,
-        url: `${origin}/author/${slug}`,
-        description: displayBio,
-        image: resolvedPhotoUrl,
-        worksFor: {
-          '@type': 'NewsMediaOrganization',
-          name: siteName,
-          url: origin,
-        },
-      },
+      name: displayAuthor,
+      slug,
+      bio: displayBio,
+      photo: displayPhoto,
     },
     {
-      '@context': 'https://schema.org',
-      '@type': 'BreadcrumbList',
-      itemListElement: [
-        { '@type': 'ListItem', position: 1, name: 'Home', item: origin },
-        { '@type': 'ListItem', position: 2, name: displayAuthor, item: `${origin}/author/${slug}` },
-      ],
+      page,
+      total,
+      leadArticle: items[0] || null,
+      settings: bootstrap?.settings,
+      origin: ssrData?.origin,
     },
-  ];
+  );
 
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] pb-20">
-      <SeoHead
-        title={formatMetaTitle(`Articles by ${displayAuthor}`, siteName, 60)}
-        description={formatMetaDescription(
-          displayBio,
-          `Published articles and investigations attributed to ${displayAuthor} at ${siteName}.`,
-          160,
-        )}
-        canonicalPath={canonicalPath}
-        image={displayPhoto}
-        siteName={siteName}
-        twitterSite={bootstrap?.settings?.twitterHandle}
-        author={displayAuthor}
-        schemaData={authorSchema}
-      />
+      <SeoHead seo={authorSeo} />
 
       <section className="aurora-hero-backdrop text-white pt-12 pb-14 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
         <div className="max-w-[1400px] mx-auto relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-6">

@@ -6,7 +6,7 @@ import { PaginationNav } from '../components/PaginationNav.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { Link, useRouter } from '../lib/router.tsx';
-import { formatMetaTitle, normalizeSingleSpaces } from '../lib/sharedUtils.ts';
+import { buildTrendingSeo } from '../lib/seo.ts';
 import { useSsrData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData } from '../types/news.ts';
 
@@ -77,7 +77,6 @@ export function TrendingPage({ bootstrap }: { bootstrap: BootstrapData | null })
 
   const leadStory = page === 1 && items.length > 0 ? items[0] : null;
   const gridStories = leadStory ? items.slice(1) : items;
-  const siteName = normalizeSingleSpaces(bootstrap?.settings?.siteName) || 'Trend Khabar';
 
   const buildHref = (targetPage: number, targetSort: SortOption = sort) => {
     const qs = new URLSearchParams();
@@ -87,15 +86,18 @@ export function TrendingPage({ bootstrap }: { bootstrap: BootstrapData | null })
     return `/trending${qStr ? `?${qStr}` : ''}`;
   };
 
+  const trendingSeo = buildTrendingSeo({
+    sort,
+    page,
+    total,
+    leadArticle: leadStory || items[0] || null,
+    settings: bootstrap?.settings,
+    origin: ssrData?.origin,
+  });
+
   return (
     <div className="bg-[#F5F4FA] text-[#17152B] pb-20">
-      <SeoHead
-        title={formatMetaTitle(page > 1 ? `Trending News — Page ${page}` : 'Trending News', siteName, 60)}
-        description="Active trending investigations and high-impact dispatches curated for a rolling 10-day editorial window."
-        canonicalPath={page > 1 ? `/trending?page=${page}` : '/trending'}
-        image={leadStory?.featuredImage}
-        siteName={siteName}
-      />
+      <SeoHead seo={trendingSeo} />
 
       <section className="aurora-hero-backdrop text-white pt-12 pb-16 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
         <div className="max-w-[1400px] mx-auto relative z-10 flex flex-col lg:flex-row lg:items-end justify-between gap-6">

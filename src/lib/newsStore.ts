@@ -54,6 +54,10 @@ import {
   normalizeTagList,
   resolvePublicAuthor,
 } from './sharedUtils.ts';
+import {
+  appendContextualLinksToBodyHtml,
+  buildGuaranteedRelatedArticles,
+} from './internalLinking.ts';
 import type {
   ActiveSessionRecord,
   AdminOverviewData,
@@ -144,9 +148,9 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   tagline: 'Independent Global Journalism & Trending Investigations',
   logoText: 'Trend Khabar',
   contactEmail: PUBLIC_EDITORIAL_EMAIL,
-  defaultSeoTitle: 'Trend Khabar — Global News & Trending Reporting',
+  defaultSeoTitle: 'Global News, Breaking Stories & Trends — Trend Khabar',
   defaultSeoDescription:
-    'Read trending global investigations, breaking dispatches, and authoritative reporting across world affairs, technology, business, science, and culture.',
+    'Explore breaking global news, verified investigations, and in-depth reporting across world affairs, technology, business, and culture on Trend Khabar.',
   twitterHandle: '@trendkhabar',
   commentsEnabled: false,
   newsletterHeading: 'The Morning Dispatch',
@@ -536,10 +540,11 @@ async function fetchPublishedPosts(
 export async function getPublicBootstrap(options?: {
   fromServer?: boolean;
 }): Promise<BootstrapData> {
-  const [settingsResult, categoriesResult, navResult] = await Promise.allSettled([
+  const [settingsResult, categoriesResult, navResult, sponsorsResult] = await Promise.allSettled([
     fetchSiteSettingsSafe(Boolean(options?.fromServer)),
     fetchCategoriesMap(),
     fetchAllDocs('navigation'),
+    getActiveSponsorBanners(),
   ]);
 
   const settings =
@@ -573,6 +578,9 @@ export async function getPublicBootstrap(options?: {
     breaking = [];
   }
 
+  const activeSponsors =
+    sponsorsResult.status === 'fulfilled' ? sponsorsResult.value : [];
+
   return {
     settings,
     categories:
@@ -584,6 +592,7 @@ export async function getPublicBootstrap(options?: {
         ? navList
         : DEFAULT_NAVIGATION_SEED.map((n) => ({ ...n, isActive: true })),
     breaking,
+    activeSponsors,
   };
 }
 
@@ -758,7 +767,7 @@ export async function getArticleBySlug(slug: string): Promise<{
     return null;
   }
 
-  const [{ map: catMap }, settings] = await Promise.all([
+  const [{ list: catList, map: catMap }, settings] = await Promise.all([
     fetchCategoriesMap(),
     fetchSiteSettingsSafe(false),
   ]);
@@ -782,23 +791,20 @@ export async function getArticleBySlug(slug: string): Promise<{
   }
   if (!targetDoc) return null;
 
-  // Strictly match same-category OR shared-tag articles; return [] when none match
-  const targetTagSlugs = new Set(targetDoc.tags.map((t) => t.slug));
-  const related = published
-    .filter((a) => {
-      if (a.id === targetDoc!.id) return false;
-      const sameCategory = Boolean(targetDoc!.categorySlug && a.categorySlug === targetDoc!.categorySlug);
-      const sharedTag = a.tags.some((t) => targetTagSlugs.has(t.slug));
-      return sameCategory || sharedTag;
-    })
-    .map((a) => {
-      const sameCategoryScore = targetDoc!.categorySlug && a.categorySlug === targetDoc!.categorySlug ? 10 : 0;
-      const sharedTagScore = a.tags.filter((t) => targetTagSlugs.has(t.slug)).length;
-      return { article: a, score: sameCategoryScore + sharedTagScore };
-    })
-    .sort((a, b) => b.score - a.score)
-    .map((entry) => entry.article)
-    .slice(0, 4);
+  const effectiveCategories =
+    catList.length > 0 ? catList : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug }));
+
+  const enrichedTarget: Article = {
+    ...targetDoc,
+    content: appendContextualLinksToBodyHtml(
+      targetDoc.content,
+      targetDoc,
+      published,
+      effectiveCategories,
+    ),
+  };
+
+  const related = buildGuaranteedRelatedArticles(enrichedTarget, published, 3, 4);
 
   const trending = published
     .filter((a) => a.isTrendingActive && a.id !== targetDoc!.id)
@@ -810,7 +816,7 @@ export async function getArticleBySlug(slug: string): Promise<{
     currentIdx >= 0 && currentIdx < published.length - 1 ? published[currentIdx + 1] : null;
 
   return {
-    article: targetDoc,
+    article: enrichedTarget,
     related,
     trending,
     previousArticle,

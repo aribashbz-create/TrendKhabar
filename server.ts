@@ -16,7 +16,9 @@ import {
   createNewsletterSignupDoc,
   createPendingCommentDoc,
   fetchUploadedImageDoc,
+  getEmptyFallbackSeoSnapshot,
   getPublicSeoSnapshot,
+  injectFallbackCanonicalIntoHtml,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
   routeExistsInSnapshot,
@@ -49,12 +51,24 @@ app.use((req, res, next) => {
     .trim()
     .toLowerCase();
 
-  if (hostname === 'trendkhabar.com') {
-    res.redirect(301, `${CANONICAL_ORIGIN}${req.originalUrl}`);
+  const qIdx = req.originalUrl.indexOf('?');
+  const rawPath = qIdx >= 0 ? req.originalUrl.slice(0, qIdx) : req.originalUrl;
+  const search = qIdx >= 0 ? req.originalUrl.slice(qIdx) : '';
+  const hasTrailingSlash =
+    (req.method === 'GET' || req.method === 'HEAD') &&
+    rawPath.length > 1 &&
+    rawPath.endsWith('/') &&
+    !rawPath.startsWith('/api/') &&
+    !rawPath.startsWith('/assets/') &&
+    !/\.(?:xml|txt)\/$/i.test(rawPath);
+  const normalizedPath = hasTrailingSlash ? rawPath.replace(/\/+$/, '') || '/' : rawPath;
+
+  if (hostname === 'trendkhabar.com' || (hostname === 'www.trendkhabar.com' && proto === 'http')) {
+    res.redirect(301, `${CANONICAL_ORIGIN}${normalizedPath}${search}`);
     return;
   }
-  if (hostname === 'www.trendkhabar.com' && proto === 'http') {
-    res.redirect(301, `${CANONICAL_ORIGIN}${req.originalUrl}`);
+  if (hasTrailingSlash) {
+    res.redirect(301, `${normalizedPath}${search}`);
     return;
   }
   next();
@@ -529,7 +543,7 @@ app.get('/news-sitemap.xml', async (req, res) => {
     const { xml, stats } = buildNewsSitemapResult(getBaseUrl(req), snap);
     const headers: Record<string, string> = {
       'Content-Type': 'application/xml; charset=utf-8',
-      'Cache-Control': stats.isEmpty ? 'no-cache, max-age=0' : 'public, max-age=60',
+      'Cache-Control': 'public, max-age=3600',
       'X-News-Sitemap-Status': stats.isEmpty ? 'empty' : 'ok',
       'X-News-Sitemap-Count': String(stats.recentNewsCount),
       'X-News-Sitemap-Recent': String(stats.recentNewsCount),
@@ -539,8 +553,17 @@ app.get('/news-sitemap.xml', async (req, res) => {
       headers['X-News-Sitemap-Diagnostic'] = stats.diagnostic;
     }
     res.status(200).set(headers).send(xml);
-  } catch {
-    res.status(500).type('text/plain').send('Unable to generate news sitemap.');
+  } catch (err) {
+    console.warn('[TrendKhabar News Sitemap] Firestore fetch failed; returning empty fallback XML:', err);
+    const { xml } = buildNewsSitemapResult(getBaseUrl(req), getEmptyFallbackSeoSnapshot());
+    res
+      .status(200)
+      .set({
+        'Content-Type': 'application/xml; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-News-Sitemap-Status': 'fallback',
+      })
+      .send(xml);
   }
 });
 
@@ -581,11 +604,18 @@ app.get('/rss.xml', async (req, res) => {
       .status(200)
       .set({
         'Content-Type': 'application/rss+xml; charset=utf-8',
-        'Cache-Control': 'public, max-age=300',
+        'Cache-Control': 'public, max-age=3600',
       })
       .send(buildRssXml(getBaseUrl(req), snap));
-  } catch {
-    res.status(500).type('text/plain').send('Unable to generate RSS feed.');
+  } catch (err) {
+    console.warn('[TrendKhabar RSS] Firestore fetch failed; returning empty fallback RSS XML:', err);
+    res
+      .status(200)
+      .set({
+        'Content-Type': 'application/rss+xml; charset=utf-8',
+        'Cache-Control': 'no-store',
+      })
+      .send(buildRssXml(getBaseUrl(req), getEmptyFallbackSeoSnapshot()));
   }
 });
 
@@ -634,7 +664,7 @@ async function startServer() {
         const exists = snap ? routeExistsInSnapshot(cleanPath, snap) : true;
         const finalHtml = snap
           ? await injectSeoIntoHtml(transformed, req.originalUrl, getBaseUrl(req), snap, !exists, process.env)
-          : transformed;
+          : injectFallbackCanonicalIntoHtml(transformed, req.originalUrl);
         res
           .status(exists ? 200 : 404)
           .set({ 'Content-Type': 'text/html; charset=utf-8' })
@@ -674,13 +704,17 @@ async function startServer() {
         const exists = snap ? routeExistsInSnapshot(cleanPath, snap) : true;
         const finalHtml = snap
           ? await injectSeoIntoHtml(rawHtml, req.originalUrl, getBaseUrl(req), snap, !exists, process.env)
-          : rawHtml;
+          : injectFallbackCanonicalIntoHtml(rawHtml, req.originalUrl);
         res
           .status(exists ? 200 : 404)
           .set({ 'Content-Type': 'text/html; charset=utf-8' })
           .end(finalHtml);
       } catch {
-        res.sendFile(indexHtmlPath);
+        const rawHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
+        res
+          .status(200)
+          .set({ 'Content-Type': 'text/html; charset=utf-8' })
+          .end(injectFallbackCanonicalIntoHtml(rawHtml, req.originalUrl));
       }
     });
   }

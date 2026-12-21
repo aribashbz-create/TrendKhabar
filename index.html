@@ -4,53 +4,97 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="google-adsense-account" content="ca-pub-8709385555944517" />
-    <script
-      async
-      src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8709385555944517"
-      crossorigin="anonymous"
-    ></script>
-    <!-- Google Tag Manager -->
-    <script>(function(w,d,s,l,i){
-      if (/^\/admin(?:\/|$)/i.test(w.location.pathname)) return;
-      w[l]=w[l]||[];w[l].push({'gtm.start':
-      new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
-      j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
-      'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
-    })(window,document,'script','dataLayer','GTM-K45WWRFN');</script>
-    <!-- End Google Tag Manager -->
     <link rel="alternate" type="application/rss+xml" title="Trend Khabar RSS Feed" href="/rss.xml" />
-    <title>Trend Khabar — Global News &amp; Trending Reporting</title>
+    <title>Global News, Breaking Stories &amp; Trends — Trend Khabar</title>
     <meta
       name="description"
-      content="Read trending global investigations, breaking dispatches, and authoritative reporting across world affairs, technology, business, science, and culture."
+      content="Explore breaking global news, verified investigations, and in-depth reporting across world affairs, technology, business, and culture on Trend Khabar."
     />
+    <link rel="canonical" href="https://www.trendkhabar.com/" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="apple-touch-icon" href="/favicon.png" />
-    <meta property="og:title" content="Trend Khabar — Global News & Trending Reporting" />
+    <link rel="preload" as="image" href="/Khabar-01.png" />
+    <meta property="og:title" content="Global News, Breaking Stories & Trends — Trend Khabar" />
     <meta
       property="og:description"
-      content="Read trending global investigations, breaking dispatches, and authoritative reporting across world affairs, technology, business, science, and culture."
+      content="Explore breaking global news, verified investigations, and in-depth reporting across world affairs, technology, business, and culture on Trend Khabar."
     />
     <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://www.trendkhabar.com/" />
     <meta property="og:site_name" content="Trend Khabar" />
-    <meta property="og:image" content="/Khabar-01.png" />
+    <meta property="og:image" content="https://www.trendkhabar.com/Khabar-01.png" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Trend Khabar — Global News & Trending Reporting" />
+    <meta name="twitter:title" content="Global News, Breaking Stories & Trends — Trend Khabar" />
     <meta
       name="twitter:description"
-      content="Read trending global investigations, breaking dispatches, and authoritative reporting across world affairs, technology, business, science, and culture."
+      content="Explore breaking global news, verified investigations, and in-depth reporting across world affairs, technology, business, and culture on Trend Khabar."
     />
-    <meta name="twitter:image" content="/Khabar-01.png" />
+    <meta name="twitter:image" content="https://www.trendkhabar.com/Khabar-01.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400;1,500&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,600;1,700;1,800&family=JetBrains+Mono:wght@400;500;600&display=swap"
-      rel="stylesheet"
+      rel="preload"
+      as="style"
+      href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Plus+Jakarta+Sans:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
     />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Plus+Jakarta+Sans:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+    />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Plus+Jakarta+Sans:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
+    <!-- Deferred non-critical third-party bootstrap (GTM + AdSense) to prevent CLS & render blocking -->
+    <script>
+      (function (w, d) {
+        if (/^\/admin(?:\/|$)/i.test(w.location.pathname)) return;
+        w.dataLayer = w.dataLayer || [];
+        w.dataLayer.push({ 'gtm.start': new Date().getTime(), event: 'gtm.js' });
+        var loaded = false;
+        function loadThirdParty() {
+          if (loaded) return;
+          loaded = true;
+          var gtm = d.createElement('script');
+          gtm.async = true;
+          gtm.defer = true;
+          gtm.src = 'https://www.googletagmanager.com/gtm.js?id=GTM-K45WWRFN';
+          d.head.appendChild(gtm);
+
+          var ads = d.createElement('script');
+          ads.async = true;
+          ads.defer = true;
+          ads.crossOrigin = 'anonymous';
+          ads.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8709385555944517';
+          d.head.appendChild(ads);
+        }
+        function scheduleDeferred() {
+          if ('requestIdleCallback' in w) {
+            w.requestIdleCallback(loadThirdParty, { timeout: 3500 });
+          } else {
+            w.setTimeout(loadThirdParty, 2200);
+          }
+        }
+        ['pointerdown', 'keydown', 'scroll'].forEach(function (evt) {
+          w.addEventListener(evt, loadThirdParty, { once: true, passive: true });
+        });
+        if (d.readyState === 'complete') {
+          w.setTimeout(scheduleDeferred, 1200);
+        } else {
+          w.addEventListener('load', function () {
+            w.setTimeout(scheduleDeferred, 1200);
+          }, { once: true });
+        }
+      })(window, document);
+    </script>
   </head>
   <body class="bg-[#F5F4FA] text-[#17152B] antialiased selection:bg-[#F62970] selection:text-white">
     <!-- Google Tag Manager (noscript) -->
-    <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-K45WWRFN"
+    <noscript><iframe title="Google Tag Manager" src="https://www.googletagmanager.com/ns.html?id=GTM-K45WWRFN"
     height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     <!-- End Google Tag Manager (noscript) -->
     <div id="root"></div>

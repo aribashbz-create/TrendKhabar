@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   AlertTriangle,
   BarChart2,
+  Link2,
 } from 'lucide-react';
 import { checkIsAuthorizedFirebaseAdmin } from '../../lib/firebase.ts';
 import { invalidateSeoCache, triggerSitemapSyncAndSubmit } from '../../lib/indexingClient.ts';
@@ -27,10 +28,15 @@ import {
   normalizeAssetUrl,
   saveAdminPost,
 } from '../../lib/newsStore.ts';
+import { buildArticleSeo } from '../../lib/seo.ts';
+import {
+  buildGuaranteedRelatedArticles,
+  extractInternalLinksFromHtml,
+  selectContextualCategoryDesks,
+} from '../../lib/internalLinking.ts';
 import {
   cleanImageCaption,
   DEFAULT_PUBLIC_AUTHOR,
-  formatMetaTitle,
   isGenericAdminAuthor,
   normalizeTagList,
 } from '../../lib/sharedUtils.ts';
@@ -41,6 +47,7 @@ import { MediaLibraryView } from './MediaLibraryView.tsx';
 
 interface ArticleEditorProps {
   initialArticle?: Article | null;
+  allArticles?: Article[];
   categories: Category[];
   tags: Tag[];
   defaultAuthorName: string;
@@ -73,6 +80,7 @@ function toDateTimeLocal(iso?: string | null) {
 
 export function ArticleEditor({
   initialArticle,
+  allArticles = [],
   categories,
   tags,
   defaultAuthorName,
@@ -744,21 +752,184 @@ export function ArticleEditor({
                 <Globe className="w-4 h-4 text-[#0071E3]" />
                 <span>How it looks on Google</span>
               </div>
-              <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl p-4 space-y-1">
-                <div className="text-[13px] font-tabular text-[#6E6E73] truncate">
-                  trendkhabar.com/post/{slug || 'article-slug'}
-                </div>
-                <div className="text-[16px] font-semibold text-[#0071E3] line-clamp-1">
-                  {formatMetaTitle(seoTitle || title || 'Your article headline', 'Trend Khabar', 60)}
-                </div>
-                <div className="text-sm text-[#1D1D1F] line-clamp-2">
-                  {seoDescription ||
-                    excerpt ||
-                    'Your short summary will appear here in search results.'}
-                </div>
-              </div>
+              {(() => {
+                const selectedCat = categories.find((c) => c.slug === categorySlug);
+                const previewSeo = buildArticleSeo({
+                  title: title || 'Your article headline for Trend Khabar readers',
+                  slug: slug || 'article-slug',
+                  excerpt,
+                  content,
+                  featuredImage,
+                  categorySlug,
+                  categoryName: selectedCat?.name || '',
+                  authorName,
+                  seoTitle,
+                  seoDescription,
+                });
+                return (
+                  <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl p-4 space-y-1">
+                    <div className="text-[13px] font-tabular text-[#6E6E73] truncate">
+                      {previewSeo.canonicalUrl}
+                    </div>
+                    <div className="text-[16px] font-semibold text-[#0071E3] line-clamp-1">
+                      {previewSeo.title}
+                    </div>
+                    <div className="text-sm text-[#1D1D1F] line-clamp-2">
+                      {previewSeo.description}
+                    </div>
+                    <div className="pt-1 text-[11px] font-tabular text-[#6E6E73]">
+                      Optimized Title: {previewSeo.title.length} chars · Description: {previewSeo.description.length} chars · OG Type: {previewSeo.ogType}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
+
+          {/* Internal Linking Assistant */}
+          {(() => {
+            const bodyInternalLinks = extractInternalLinksFromHtml(content);
+            const postLinkCount = bodyInternalLinks.filter((l) => l.pathname.startsWith('/post/')).length;
+            const catLinkCount = bodyInternalLinks.filter((l) => l.pathname.startsWith('/category/')).length;
+            const badAnchors = bodyInternalLinks.filter((l) => !l.isDescriptive);
+            const existingPathSet = new Set(bodyInternalLinks.map((l) => l.pathname));
+
+            const draftStub: Article = {
+              id: initialArticle?.id || 'draft-preview',
+              title: title || 'Draft Story',
+              slug: slug || 'draft-story',
+              excerpt,
+              content,
+              featuredImage,
+              featuredImageAlt,
+              categoryId: categorySlug || null,
+              categorySlug,
+              categoryName: categories.find((c) => c.slug === categorySlug)?.name || '',
+              category: null,
+              tags: [],
+              authorName,
+              authorBio,
+              authorPhoto,
+              status: 'published',
+              isTrending: false,
+              trendingStartedAt: null,
+              trendingExpiresAt: null,
+              trendingStartedAtMs: 0,
+              trendingExpiresAtMs: 0,
+              isTrendingActive: false,
+              trendingRemainingDays: 0,
+              trendingRemainingHours: 0,
+              isBreaking: false,
+              isFeatured: false,
+              editorsChoice: false,
+              seoTitle,
+              seoDescription,
+              readingTimeMinutes: 3,
+              viewsCount: 0,
+              hasViewData: false,
+              publishedAt: null,
+              publishedAtMs: Date.now(),
+              scheduledFor: null,
+              scheduledForMs: 0,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            };
+
+            const publishedPool = allArticles.filter((a) => a.status === 'published');
+            const suggestedPosts = buildGuaranteedRelatedArticles(draftStub, publishedPool, 3, 4).filter(
+              (rel) => !existingPathSet.has(`/post/${rel.slug.toLowerCase()}`),
+            );
+            const suggestedDesks = selectContextualCategoryDesks(
+              categorySlug,
+              categories,
+              publishedPool,
+              3,
+            ).filter((d) => !existingPathSet.has(`/category/${d.category.slug.toLowerCase()}`));
+
+            const insertLinkParagraph = (href: string, anchor: string, prefix: string) => {
+              const safeHref = href.replace(/"/g, '&quot;');
+              const safeAnchor = anchor
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+              const snippet = `<p>${prefix} <a href="${safeHref}">${safeAnchor}</a>.</p>`;
+              setContent((prev) => `${(prev || '').trim()}\n${snippet}`);
+            };
+
+            return (
+              <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xl font-semibold text-[#1D1D1F] flex items-center gap-2">
+                    <Link2 className="w-5 h-5 text-[#0071E3]" />
+                    <span>Internal Linking Health</span>
+                  </h3>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                      postLinkCount >= 3
+                        ? 'bg-[#ECFDF5] text-[#15803D]'
+                        : 'bg-[#FFFBEB] text-[#B45309]'
+                    }`}
+                  >
+                    {postLinkCount} / 3+ in-body article links · {catLinkCount} desk links
+                  </span>
+                </div>
+
+                {badAnchors.length > 0 && (
+                  <p className="text-xs text-[#DC2626] bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-3 py-2">
+                    Non-descriptive anchor text detected ({badAnchors.map((b) => `"${b.anchorText}"`).join(', ')}). Replace generic wording with descriptive topic keywords.
+                  </p>
+                )}
+
+                {(suggestedPosts.length > 0 || suggestedDesks.length > 0) && (
+                  <div className="space-y-2.5">
+                    <p className="text-xs text-[#6E6E73]">
+                      Click any suggestion below to append a contextual internal link with descriptive anchor text directly into your article body:
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {suggestedPosts.map((rel) => (
+                        <button
+                          key={rel.slug}
+                          type="button"
+                          onClick={() =>
+                            insertLinkParagraph(`/post/${rel.slug}`, rel.title, 'Related reporting:')
+                          }
+                          className="text-left p-2.5 rounded-xl border border-[#E5E5EA] bg-[#F5F5F7] hover:bg-white hover:border-[#0071E3] transition-colors cursor-pointer"
+                        >
+                          <span className="block text-[11px] font-semibold text-[#0071E3]">
+                            + Link Article ({rel.category?.name || 'News'})
+                          </span>
+                          <span className="block text-xs font-medium text-[#1D1D1F] line-clamp-1 mt-0.5">
+                            {rel.title}
+                          </span>
+                        </button>
+                      ))}
+                      {suggestedDesks.map(({ category: desk, descriptiveAnchor }) => (
+                        <button
+                          key={desk.slug}
+                          type="button"
+                          onClick={() =>
+                            insertLinkParagraph(
+                              `/category/${desk.slug}`,
+                              descriptiveAnchor,
+                              'Explore further coverage in our',
+                            )
+                          }
+                          className="text-left p-2.5 rounded-xl border border-[#E5E5EA] bg-[#F5F5F7] hover:bg-white hover:border-[#0071E3] transition-colors cursor-pointer"
+                        >
+                          <span className="block text-[11px] font-semibold text-[#7C3AED]">
+                            + Link Category Desk ({desk.name})
+                          </span>
+                          <span className="block text-xs font-medium text-[#1D1D1F] line-clamp-1 mt-0.5">
+                            {descriptiveAnchor}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         <div className="lg:col-span-4 space-y-6">
@@ -1003,6 +1174,10 @@ export function ArticleEditor({
                 <img
                   src={normalizedFeaturedPreview}
                   alt={featuredImageAlt || 'Cover preview'}
+                  width={800}
+                  height={450}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
