@@ -127,7 +127,7 @@ export function StaticPage({
         },
         {
           heading: 'Ownership, Funding and Accountability',
-          body: 'Trend Khabar is operated as an independent digital publication. Editorial decisions are intended to remain separate from commercial relationships. Where a story involves a material conflict of interest, relevant context should be disclosed to readers. Readers can use the newsroom contact channel to raise factual concerns, request clarification, or report a potential conflict. The publication does not claim that every report is original on-the-ground reporting; readers should consult each article's attribution and source references to understand the basis of its claims.',
+          body: `Trend Khabar is operated as an independent digital publication. Editorial decisions are intended to remain separate from commercial relationships. Where a story involves a material conflict of interest, relevant context should be disclosed to readers. Readers can use the newsroom contact channel to raise factual concerns, request clarification, or report a potential conflict. The publication does not claim that every report is original on-the-ground reporting; readers should consult each article's attribution and source references to understand the basis of its claims.`,
         },
       ],
     },
@@ -218,7 +218,7 @@ export function StaticPage({
         },
         {
           heading: 'Accuracy and Editorial Responsibility',
-          body: 'Readers may quote short extracts for commentary, criticism or reporting when the quotation is proportionate, accurately reproduced, attributed to Trend Khabar, and linked to the original article. Republishing a complete article, removing attribution, altering a report in a misleading way, or presenting our material as another publisher's work is not permitted without written authorization where required by law.',
+          body: `Readers may quote short extracts for commentary, criticism or reporting when the quotation is proportionate, accurately reproduced, attributed to Trend Khabar, and linked to the original article. Republishing a complete article, removing attribution, altering a report in a misleading way, or presenting our material as another publisher's work is not permitted without written authorization where required by law.`,
         },
         {
           heading: 'Reader Conduct and Submissions',
@@ -253,7 +253,7 @@ export function StaticPage({
         },
         {
           heading: 'Corrections and Third-Party Material',
-          body: 'If you identify a factual error, contact the newsroom with the article link and supporting evidence. Quotations, documents, data, and links from outside organizations remain subject to their original context and may change after publication. The inclusion of a third-party source does not mean that Trend Khabar endorses every statement or service on that source's website.',
+          body: `If you identify a factual error, contact the newsroom with the article link and supporting evidence. Quotations, documents, data, and links from outside organizations remain subject to their original context and may change after publication. The inclusion of a third-party source does not mean that Trend Khabar endorses every statement or service on that source's website.`,
         },
       ],
     },
