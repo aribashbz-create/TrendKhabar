@@ -3,7 +3,7 @@ compatibility_date = "2026-12-16"
 compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = "./dist"
 
-[vars]
+[env.production.vars]
 APP_URL = "https://www.trendkhabar.com"
 GA4_PROPERTY_ID = "570769384"
 GA4_MEASUREMENT_ID = "G-RL62MVDJCM"
