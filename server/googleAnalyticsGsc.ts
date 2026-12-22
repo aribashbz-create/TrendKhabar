@@ -2,12 +2,15 @@ import firebaseConfig from '../firebase-applet-config.json';
 import type {
   ArticleIndexingStatusKind,
   ArticleInspectionItem,
+  ConnectionStatusKind,
+  EnvPresenceDiagnostics,
   Ga4PeriodStats,
   Ga4RealtimeSnapshot,
   Ga4TrafficSnapshot,
   GoogleIntegrationHealth,
   GscSearchAnalyticsSnapshot,
   GscSitemapInfo,
+  ReportSectionStatus,
   SeoDashboardReport,
   SitemapSubmissionLogEntry,
 } from '../src/types/news.ts';
@@ -19,6 +22,7 @@ const GSC_SCOPE = 'https://www.googleapis.com/auth/webmasters';
 const DATASTORE_SCOPE = 'https://www.googleapis.com/auth/datastore';
 const PUBLIC_SITE_REFERER = 'https://www.trendkhabar.com/';
 const CANONICAL_ORIGIN = 'https://www.trendkhabar.com';
+const GA4_PROPERTY_ID_RE = /^\d+$/;
 
 export type RuntimeEnvMap = Record<string, string | undefined>;
 
@@ -27,7 +31,9 @@ export interface ResolvedGoogleSecrets {
   ga4PropertyId: string;
   ga4MeasurementId: string;
   gscSiteUrl: string;
+  gscSiteUrlSource: 'env' | 'settings' | 'default';
   cronSecret: string;
+  appUrl: string;
 }
 
 export interface ParsedServiceAccount {
@@ -45,15 +51,36 @@ export interface GtmDetectionResult {
   checkedAtMs: number;
 }
 
+/**
+ * Reads a runtime variable from the explicit binding map (Cloudflare Pages `context.env`
+ * or Node `process.env` when explicitly passed). Only falls back to `process.env` when
+ * `env` is omitted (`undefined`) so Cloudflare Pages Functions never silently mask missing
+ * Production bindings with `process.env`.
+ */
 function readRuntimeVar(env: RuntimeEnvMap | undefined, key: string): string {
-  const fromEnv = env?.[key];
-  if (typeof fromEnv === 'string' && fromEnv.trim()) {
-    return fromEnv.trim();
+  if (env !== undefined) {
+    const fromEnv = env[key];
+    return typeof fromEnv === 'string' ? fromEnv.trim() : '';
   }
   if (typeof process !== 'undefined' && process.env && typeof process.env[key] === 'string') {
     return (process.env[key] || '').trim();
   }
   return '';
+}
+
+export function getEnvPresenceDiagnostics(env?: RuntimeEnvMap): EnvPresenceDiagnostics {
+  return {
+    GOOGLE_SERVICE_ACCOUNT_JSON: Boolean(readRuntimeVar(env, 'GOOGLE_SERVICE_ACCOUNT_JSON')),
+    GA4_PROPERTY_ID: Boolean(readRuntimeVar(env, 'GA4_PROPERTY_ID')),
+    GA4_MEASUREMENT_ID: Boolean(readRuntimeVar(env, 'GA4_MEASUREMENT_ID')),
+    GSC_SITE_URL: Boolean(readRuntimeVar(env, 'GSC_SITE_URL')),
+    CRON_SECRET: Boolean(readRuntimeVar(env, 'CRON_SECRET')),
+    APP_URL: Boolean(readRuntimeVar(env, 'APP_URL')),
+  };
+}
+
+export function isValidGa4PropertyId(propertyId: string): boolean {
+  return GA4_PROPERTY_ID_RE.test(propertyId.trim());
 }
 
 export function normalizeGa4MeasurementId(raw?: string | null): string {
@@ -66,19 +93,29 @@ export function resolveGoogleEnvConfig(
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null,
 ): ResolvedGoogleSecrets {
   const serviceAccountRaw = readRuntimeVar(env, 'GOOGLE_SERVICE_ACCOUNT_JSON');
-  const rawPropertyId = readRuntimeVar(env, 'GA4_PROPERTY_ID').replace(/^properties\//i, '');
+  const rawPropertyId = readRuntimeVar(env, 'GA4_PROPERTY_ID').replace(/^properties\//i, '').trim();
   const envMeasurementId = normalizeGa4MeasurementId(readRuntimeVar(env, 'GA4_MEASUREMENT_ID'));
   const settingsMeasurementId = normalizeGa4MeasurementId(settingsFallback?.ga4MeasurementId);
   const envGscSiteUrl = readRuntimeVar(env, 'GSC_SITE_URL');
   const settingsGscSiteUrl = (settingsFallback?.gscSiteUrl || '').trim();
   const cronSecret = readRuntimeVar(env, 'CRON_SECRET');
+  const appUrl = readRuntimeVar(env, 'APP_URL');
+
+  const gscSiteUrl = envGscSiteUrl || settingsGscSiteUrl || 'sc-domain:trendkhabar.com';
+  const gscSiteUrlSource: ResolvedGoogleSecrets['gscSiteUrlSource'] = envGscSiteUrl
+    ? 'env'
+    : settingsGscSiteUrl
+      ? 'settings'
+      : 'default';
 
   return {
     serviceAccountRaw,
     ga4PropertyId: rawPropertyId,
     ga4MeasurementId: envMeasurementId || settingsMeasurementId,
-    gscSiteUrl: envGscSiteUrl || settingsGscSiteUrl || 'sc-domain:trendkhabar.com',
+    gscSiteUrl,
+    gscSiteUrlSource,
     cronSecret,
+    appUrl,
   };
 }
 
@@ -100,14 +137,23 @@ function base64UrlEncodeText(text: string): string {
 }
 
 function pemToPkcs8Buffer(pem: string): ArrayBuffer {
-  const cleaned = pem
+  const normalized = pem.replace(/\\n/g, '\n').replace(/\r\n/g, '\n').trim();
+  if (!normalized.includes('-----BEGIN PRIVATE KEY-----') || !normalized.includes('-----END PRIVATE KEY-----')) {
+    throw new Error('Service account private_key is missing PKCS#8 BEGIN/END PRIVATE KEY markers.');
+  }
+  const cleaned = normalized
     .replace(/-----BEGIN PRIVATE KEY-----/g, '')
     .replace(/-----END PRIVATE KEY-----/g, '')
     .replace(/[\r\n\s]/g, '');
   if (!cleaned) {
     throw new Error('Service account private_key is empty or malformed.');
   }
-  const binary = atob(cleaned);
+  let binary: string;
+  try {
+    binary = atob(cleaned);
+  } catch {
+    throw new Error('Service account private_key contains invalid base64 encoding.');
+  }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
@@ -120,26 +166,73 @@ export function parseServiceAccountJson(rawJson: string): ParsedServiceAccount {
   if (!trimmed) {
     throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON secret is not configured.');
   }
-  let parsed: Record<string, unknown>;
+  let parsedValue: unknown;
   try {
-    parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    parsedValue = JSON.parse(trimmed);
   } catch {
     throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON.');
   }
 
+  if (!parsedValue || typeof parsedValue !== 'object' || Array.isArray(parsedValue)) {
+    throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON must be a JSON object.');
+  }
+  const parsed = parsedValue as Record<string, unknown>;
+
   const clientEmail = typeof parsed.client_email === 'string' ? parsed.client_email.trim() : '';
   const rawPrivateKey = typeof parsed.private_key === 'string' ? parsed.private_key : '';
-  const privateKeyPem = rawPrivateKey.replace(/\\n/g, '\n').trim();
+  const privateKeyPem = rawPrivateKey.replace(/\\n/g, '\n').replace(/\r\n/g, '\n').trim();
   const projectId = typeof parsed.project_id === 'string' ? parsed.project_id.trim() : '';
 
-  if (!clientEmail || !clientEmail.includes('@')) {
+  if (!clientEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail)) {
     throw new Error('Service account JSON is missing a valid client_email.');
   }
-  if (!privateKeyPem.includes('BEGIN PRIVATE KEY')) {
+  if (!projectId) {
+    throw new Error('Service account JSON is missing project_id.');
+  }
+  if (!privateKeyPem.includes('-----BEGIN PRIVATE KEY-----') || !privateKeyPem.includes('-----END PRIVATE KEY-----')) {
     throw new Error('Service account JSON is missing a valid PKCS#8 private_key.');
   }
+  // Verify base64 body decodes cleanly before attempting WebCrypto import.
+  pemToPkcs8Buffer(privateKeyPem);
 
   return { clientEmail, privateKeyPem, projectId };
+}
+
+export async function validateAndImportServiceAccountKey(sa: ParsedServiceAccount): Promise<CryptoKey> {
+  const keyBuffer = pemToPkcs8Buffer(sa.privateKeyPem);
+  try {
+    return await crypto.subtle.importKey(
+      'pkcs8',
+      keyBuffer,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+  } catch {
+    throw new Error('Service account private_key could not be imported as a valid PKCS#8 RSA key.');
+  }
+}
+
+export class GoogleOAuthError extends Error {
+  readonly kind: 'invalid_credentials' | 'api_unavailable';
+  readonly statusCode: number;
+
+  constructor(message: string, kind: 'invalid_credentials' | 'api_unavailable', statusCode = 0) {
+    super(message);
+    this.name = 'GoogleOAuthError';
+    this.kind = kind;
+    this.statusCode = statusCode;
+  }
+}
+
+function keyFingerprint(pem: string): string {
+  // Lightweight non-reversible fingerprint solely to invalidate tokenCache if rotated.
+  let h1 = 0x811c9dc5;
+  for (let i = 0; i < pem.length; i += 1) {
+    h1 ^= pem.charCodeAt(i);
+    h1 = Math.imul(h1, 0x01000193);
+  }
+  return `${pem.length}:${(h1 >>> 0).toString(16)}`;
 }
 
 const tokenCache = new Map<string, { accessToken: string; expiresAtMs: number }>();
@@ -160,14 +253,7 @@ async function signJwtAssertionWithWebCrypto(
     }),
   );
   const signingInput = `${headerB64}.${claimB64}`;
-  const keyBuffer = pemToPkcs8Buffer(sa.privateKeyPem);
-  const cryptoKey = await crypto.subtle.importKey(
-    'pkcs8',
-    keyBuffer,
-    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
+  const cryptoKey = await validateAndImportServiceAccountKey(sa);
   const signatureBuffer = await crypto.subtle.sign(
     'RSASSA-PKCS1-v1_5',
     cryptoKey,
@@ -181,32 +267,51 @@ export async function getGoogleAccessToken(
   sa: ParsedServiceAccount,
   scope: string,
 ): Promise<string> {
-  const cacheKey = `${sa.clientEmail}|${scope}`;
+  const cacheKey = `${sa.clientEmail}|${scope}|${keyFingerprint(sa.privateKeyPem)}`;
   const cached = tokenCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAtMs - 120_000) {
     return cached.accessToken;
   }
 
-  const assertion = await signJwtAssertionWithWebCrypto(sa, scope);
+  let assertion: string;
+  try {
+    assertion = await signJwtAssertionWithWebCrypto(sa, scope);
+  } catch (err) {
+    throw new GoogleOAuthError(
+      err instanceof Error ? err.message : 'Unable to sign OAuth JWT assertion with service account key.',
+      'invalid_credentials',
+    );
+  }
+
   const body = new URLSearchParams({
     grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
     assertion,
   });
 
-  const res = await fetchWithRetry(OAUTH_TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
+  let res: Response;
+  try {
+    res = await fetchWithRetry(OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    });
+  } catch (err) {
+    throw new GoogleOAuthError(
+      err instanceof Error ? `Google OAuth service unreachable: ${err.message}` : 'Google OAuth service unreachable.',
+      'api_unavailable',
+    );
+  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Google OAuth token exchange failed (${res.status}): ${errText.slice(0, 260)}`);
+    const parsedErr = parseGoogleApiError(res.status, errText);
+    const kind = res.status === 429 || res.status >= 500 ? 'api_unavailable' : 'invalid_credentials';
+    throw new GoogleOAuthError(`Google OAuth token exchange failed (${res.status}): ${parsedErr}`, kind, res.status);
   }
 
   const tokenData = (await res.json()) as { access_token?: string; expires_in?: number };
   if (!tokenData.access_token) {
-    throw new Error('Google OAuth response did not contain an access_token.');
+    throw new GoogleOAuthError('Google OAuth response did not contain an access_token.', 'api_unavailable');
   }
 
   const ttlMs = Math.max(300, Number(tokenData.expires_in) || 3600) * 1000;
@@ -215,6 +320,11 @@ export async function getGoogleAccessToken(
     expiresAtMs: Date.now() + ttlMs,
   });
   return tokenData.access_token;
+}
+
+export function clearGoogleTokenCacheForTesting(): void {
+  tokenCache.clear();
+  gtmCache = null;
 }
 
 // ============================================================================
@@ -264,13 +374,109 @@ async function fetchWithRetry(
 function parseGoogleApiError(status: number, bodyText: string): string {
   try {
     const parsed = JSON.parse(bodyText) as {
-      error?: { message?: string; status?: string };
+      error?: string | { message?: string; status?: string };
+      error_description?: string;
     };
-    const msg = parsed.error?.message || bodyText.slice(0, 220);
+    if (typeof parsed.error === 'string') {
+      return parsed.error_description || parsed.error || `HTTP ${status}`;
+    }
+    const msg = parsed.error?.message || parsed.error_description || bodyText.slice(0, 220);
     return msg || `HTTP ${status}`;
   } catch {
     return bodyText.slice(0, 220) || `HTTP ${status}`;
   }
+}
+
+function classifyGoogleHttpFailure(
+  status: number,
+  apiErr: string,
+  context: 'ga4' | 'gsc',
+  sa: ParsedServiceAccount,
+  target: string,
+): { status: Exclude<ConnectionStatusKind, 'connected' | 'unconfigured'>; message: string } {
+  const errLower = apiErr.toLowerCase();
+  const isApiDisabled =
+    errLower.includes('has not been used') ||
+    errLower.includes('is disabled') ||
+    errLower.includes('accessnotconfigured');
+
+  if (isApiDisabled) {
+    const apiName = context === 'ga4' ? 'Google Analytics Data API' : 'Google Search Console API';
+    return {
+      status: 'permission_denied',
+      message: `${apiName} is not enabled for Google Cloud project "${sa.projectId}". Enable it in Google Cloud Console → APIs & Services.`,
+    };
+  }
+  if (status === 401) {
+    return {
+      status: 'invalid_credentials',
+      message: `Google rejected credentials for ${sa.clientEmail} (HTTP 401): ${apiErr}`,
+    };
+  }
+  if (status === 403) {
+    return {
+      status: 'permission_denied',
+      message:
+        context === 'ga4'
+          ? `Add ${sa.clientEmail} to GA4 Property ${target} (Admin → Property Access Management) as Viewer.`
+          : `Add ${sa.clientEmail} as a Full user in Google Search Console (${target} → Settings → Users and permissions).`,
+    };
+  }
+  if (status === 404) {
+    return {
+      status: 'error',
+      message:
+        context === 'ga4'
+          ? `GA4 Property ${target} not found (HTTP 404). Verify GA4_PROPERTY_ID.`
+          : `Search Console property "${target}" not found or unverified (HTTP 404). Confirm GSC_SITE_URL matches the exact verified property (e.g. sc-domain:trendkhabar.com).`,
+    };
+  }
+  if (status === 429 || status >= 500) {
+    return {
+      status: 'api_unavailable',
+      message: `${context === 'ga4' ? 'GA4 Data API' : 'Search Console API'} temporarily unavailable (HTTP ${status}): ${apiErr}`,
+    };
+  }
+  return {
+    status: 'error',
+    message: `${context === 'ga4' ? 'GA4' : 'Search Console'} API error (${status}): ${apiErr}`,
+  };
+}
+
+function classifyThrownGoogleError(
+  err: unknown,
+  fallbackMessage: string,
+): { status: 'invalid_credentials' | 'api_unavailable' | 'error'; message: string } {
+  if (err instanceof GoogleOAuthError) {
+    return { status: err.kind, message: err.message };
+  }
+  const msg = err instanceof Error ? err.message : fallbackMessage;
+  return { status: 'api_unavailable', message: msg };
+}
+
+function validateGa4PropertyIdValue(propertyId: string): { valid: boolean; status: ConnectionStatusKind; message: string } {
+  if (!propertyId) {
+    return {
+      valid: false,
+      status: 'unconfigured',
+      message: 'GA4_PROPERTY_ID secret is not set. Add your numeric GA4 Property ID.',
+    };
+  }
+  if (/^G-/i.test(propertyId)) {
+    return {
+      valid: false,
+      status: 'error',
+      message: `GA4_PROPERTY_ID ("${propertyId}") is a Measurement ID, not a Property ID. Use the numeric Property ID from GA4 Admin → Property Details.`,
+    };
+  }
+  if (!isValidGa4PropertyId(propertyId)) {
+    return {
+      valid: false,
+      status: 'error',
+      message: `GA4_PROPERTY_ID ("${propertyId}") must contain digits only. Copy the numeric Property ID from GA4 Admin → Property Details.`,
+    };
+  }
+  return { valid: true, status: 'connected', message: '' };
 }
 
 // ============================================================================
@@ -346,19 +552,24 @@ export async function checkGoogleConnectionsHealth(
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null,
 ): Promise<GoogleIntegrationHealth> {
   const cfg = resolveGoogleEnvConfig(env, settingsFallback);
+  const envDiagnostics = getEnvPresenceDiagnostics(env);
   const gtmCheck = await checkGtmContainerForGa4(GTM_CONTAINER_ID, cfg.ga4MeasurementId);
   const effectiveMeasurementId =
     cfg.ga4MeasurementId || gtmCheck.detectedMeasurementIds[0] || '';
+  const ga4PropCheck = validateGa4PropertyIdValue(cfg.ga4PropertyId);
 
   let sa: ParsedServiceAccount | null = null;
   let saError: string | null = null;
+  const serviceAccountConfigured = Boolean(cfg.serviceAccountRaw);
 
-  if (!cfg.serviceAccountRaw) {
+  if (!serviceAccountConfigured) {
     saError = 'GOOGLE_SERVICE_ACCOUNT_JSON secret is not configured.';
   } else {
     try {
       sa = parseServiceAccountJson(cfg.serviceAccountRaw);
+      await validateAndImportServiceAccountKey(sa);
     } catch (err) {
+      sa = null;
       saError = err instanceof Error ? err.message : 'Invalid GOOGLE_SERVICE_ACCOUNT_JSON.';
     }
   }
@@ -367,20 +578,19 @@ export async function checkGoogleConnectionsHealth(
   let ga4Message = '';
   let gscStatus: GoogleIntegrationHealth['gscStatus'] = 'unconfigured';
   let gscMessage = '';
+  let gscPermissionLevel: string | null = null;
 
   if (!sa) {
-    ga4Status = 'unconfigured';
+    const missingOrInvalid: ConnectionStatusKind = serviceAccountConfigured ? 'invalid_credentials' : 'unconfigured';
+    ga4Status = missingOrInvalid;
     ga4Message = saError || 'Add GOOGLE_SERVICE_ACCOUNT_JSON secret to enable GA4 reports.';
-    gscStatus = 'unconfigured';
+    gscStatus = missingOrInvalid;
     gscMessage = saError || 'Add GOOGLE_SERVICE_ACCOUNT_JSON secret to enable Search Console automation.';
   } else {
     // Check GA4
-    if (!cfg.ga4PropertyId) {
-      ga4Status = 'unconfigured';
-      ga4Message = 'GA4_PROPERTY_ID secret is not set. Add your numeric GA4 Property ID.';
-    } else if (/^G-/i.test(cfg.ga4PropertyId)) {
-      ga4Status = 'error';
-      ga4Message = `GA4_PROPERTY_ID ("${cfg.ga4PropertyId}") looks like a Measurement ID. Use the numeric Property ID from GA4 Admin → Property Details.`;
+    if (!ga4PropCheck.valid) {
+      ga4Status = ga4PropCheck.status;
+      ga4Message = ga4PropCheck.message;
     } else {
       try {
         const token = await getGoogleAccessToken(sa, GA4_SCOPE);
@@ -401,21 +611,15 @@ export async function checkGoogleConnectionsHealth(
         } else {
           const text = await res.text().catch(() => '');
           const apiErr = parseGoogleApiError(res.status, text);
-          if (res.status === 401 || res.status === 403) {
-            ga4Status = 'permission_denied';
-            ga4Message = `Add ${sa.clientEmail} to GA4 (Admin → Property Access Management) as Viewer.`;
-          } else if (res.status === 404) {
-            ga4Status = 'error';
-            ga4Message = `GA4 Property ${cfg.ga4PropertyId} not found. Verify GA4_PROPERTY_ID.`;
-          } else {
-            ga4Status = 'error';
-            ga4Message = `GA4 API error (${res.status}): ${apiErr}`;
-          }
+          const classified = classifyGoogleHttpFailure(res.status, apiErr, 'ga4', sa, cfg.ga4PropertyId);
+          ga4Status = classified.status;
+          ga4Message = classified.message;
           console.error('[TrendKhabar GA4 Health]', res.status, apiErr);
         }
       } catch (err) {
-        ga4Status = 'error';
-        ga4Message = err instanceof Error ? err.message : 'Unable to reach GA4 Data API.';
+        const classified = classifyThrownGoogleError(err, 'Unable to reach GA4 Data API.');
+        ga4Status = classified.status;
+        ga4Message = classified.message;
         console.error('[TrendKhabar GA4 Health]', ga4Message);
       }
     }
@@ -435,9 +639,10 @@ export async function checkGoogleConnectionsHealth(
         if (res.ok) {
           const siteInfo = (await res.json().catch(() => ({}))) as { permissionLevel?: string };
           const perm = siteInfo.permissionLevel || '';
+          gscPermissionLevel = perm || null;
           if (perm === 'siteRestrictedUser' || perm === 'siteUnverifiedUser') {
             gscStatus = 'permission_denied';
-            gscMessage = `Service account ${sa.clientEmail} has "${perm}" access. Upgrade it to Full user in Search Console to allow automated sitemap submission and URL Inspection.`;
+            gscMessage = `Service account ${sa.clientEmail} has "${perm}" access on ${cfg.gscSiteUrl}. Upgrade it to Full user in Search Console for sitemap submission and URL Inspection.`;
           } else {
             gscStatus = 'connected';
             gscMessage = `Connected to Search Console (${cfg.gscSiteUrl}${perm ? ` · ${perm}` : ''}).`;
@@ -445,28 +650,28 @@ export async function checkGoogleConnectionsHealth(
         } else {
           const text = await res.text().catch(() => '');
           const apiErr = parseGoogleApiError(res.status, text);
-          if (res.status === 401 || res.status === 403 || res.status === 404) {
-            gscStatus = 'permission_denied';
-            gscMessage = `Add ${sa.clientEmail} as a Full user in Google Search Console (${cfg.gscSiteUrl} → Settings → Users and permissions).`;
-          } else {
-            gscStatus = 'error';
-            gscMessage = `Search Console API error (${res.status}): ${apiErr}`;
-          }
+          const classified = classifyGoogleHttpFailure(res.status, apiErr, 'gsc', sa, cfg.gscSiteUrl);
+          gscStatus = classified.status;
+          gscMessage = classified.message;
           console.error('[TrendKhabar GSC Health]', res.status, apiErr);
         }
       } catch (err) {
-        gscStatus = 'error';
-        gscMessage = err instanceof Error ? err.message : 'Unable to reach Search Console API.';
+        const classified = classifyThrownGoogleError(err, 'Unable to reach Search Console API.');
+        gscStatus = classified.status;
+        gscMessage = classified.message;
         console.error('[TrendKhabar GSC Health]', gscMessage);
       }
     }
   }
 
   return {
-    serviceAccountConfigured: Boolean(sa),
+    serviceAccountConfigured,
+    serviceAccountValid: Boolean(sa),
     serviceAccountEmail: sa?.clientEmail || null,
+    serviceAccountProjectId: sa?.projectId || null,
     serviceAccountError: saError,
     ga4PropertyId: cfg.ga4PropertyId,
+    ga4PropertyIdValid: ga4PropCheck.valid,
     ga4MeasurementId: effectiveMeasurementId,
     gtmContainerId: GTM_CONTAINER_ID,
     gtmHasGa4: gtmCheck.hasGa4Tag,
@@ -474,8 +679,13 @@ export async function checkGoogleConnectionsHealth(
     ga4Status,
     ga4Message,
     gscSiteUrl: cfg.gscSiteUrl,
+    gscSiteUrlSource: cfg.gscSiteUrlSource,
+    gscPermissionLevel,
     gscStatus,
     gscMessage,
+    cronSecretConfigured: envDiagnostics.CRON_SECRET,
+    appUrlConfigured: envDiagnostics.APP_URL,
+    envDiagnostics,
     checkedAtMs: Date.now(),
   };
 }
@@ -499,12 +709,23 @@ export async function fetchGa4RealtimeSnapshot(
 ): Promise<Ga4RealtimeSnapshot> {
   const cfg = resolveGoogleEnvConfig(env, settingsFallback);
   const nowMs = Date.now();
-  if (!cfg.serviceAccountRaw || !cfg.ga4PropertyId) {
+  if (!cfg.serviceAccountRaw) {
     return {
       status: 'unconfigured',
-      message: !cfg.serviceAccountRaw
-        ? 'GOOGLE_SERVICE_ACCOUNT_JSON secret not set.'
-        : 'GA4_PROPERTY_ID secret not set.',
+      message: 'GOOGLE_SERVICE_ACCOUNT_JSON secret not set.',
+      activeUsers: 0,
+      topPages: [],
+      topCountries: [],
+      devices: [],
+      fetchedAtMs: nowMs,
+    };
+  }
+
+  const propCheck = validateGa4PropertyIdValue(cfg.ga4PropertyId);
+  if (!propCheck.valid) {
+    return {
+      status: propCheck.status === 'unconfigured' ? 'unconfigured' : 'error',
+      message: propCheck.message,
       activeUsers: 0,
       topPages: [],
       topCountries: [],
@@ -516,9 +737,10 @@ export async function fetchGa4RealtimeSnapshot(
   let sa: ParsedServiceAccount;
   try {
     sa = parseServiceAccountJson(cfg.serviceAccountRaw);
+    await validateAndImportServiceAccountKey(sa);
   } catch (err) {
     return {
-      status: 'error',
+      status: 'invalid_credentials',
       message: err instanceof Error ? err.message : 'Invalid service account JSON.',
       activeUsers: 0,
       topPages: [],
@@ -574,13 +796,11 @@ export async function fetchGa4RealtimeSnapshot(
     if (!totalRes.ok) {
       const errText = await totalRes.text().catch(() => '');
       const parsed = parseGoogleApiError(totalRes.status, errText);
-      const isPerm = totalRes.status === 401 || totalRes.status === 403;
+      const classified = classifyGoogleHttpFailure(totalRes.status, parsed, 'ga4', sa, cfg.ga4PropertyId);
       console.error('[TrendKhabar GA4 Realtime]', totalRes.status, parsed);
       return {
-        status: isPerm ? 'permission_denied' : 'error',
-        message: isPerm
-          ? `Add ${sa.clientEmail} to GA4 Property Access Management as Viewer.`
-          : parsed,
+        status: classified.status,
+        message: classified.message,
         activeUsers: 0,
         topPages: [],
         topCountries: [],
@@ -590,6 +810,14 @@ export async function fetchGa4RealtimeSnapshot(
     }
 
     const totalJson = (await totalRes.json()) as Ga4RunReportResponse;
+    const partialFailures: string[] = [];
+    if (!pagesRes.ok) partialFailures.push(`pages (${pagesRes.status})`);
+    if (!countriesRes.ok) partialFailures.push(`countries (${countriesRes.status})`);
+    if (!devicesRes.ok) partialFailures.push(`devices (${devicesRes.status})`);
+    if (partialFailures.length > 0) {
+      console.warn('[TrendKhabar GA4 Realtime] partial breakdown failure:', partialFailures.join(', '));
+    }
+
     const pagesJson = pagesRes.ok ? ((await pagesRes.json()) as Ga4RunReportResponse) : { rows: [] };
     const countriesJson = countriesRes.ok ? ((await countriesRes.json()) as Ga4RunReportResponse) : { rows: [] };
     const devicesJson = devicesRes.ok ? ((await devicesRes.json()) as Ga4RunReportResponse) : { rows: [] };
@@ -621,7 +849,10 @@ export async function fetchGa4RealtimeSnapshot(
 
     return {
       status: 'ok',
-      message: 'Live GA4 Realtime connected.',
+      message:
+        partialFailures.length > 0
+          ? `Live GA4 Realtime connected (unavailable breakdowns: ${partialFailures.join(', ')}).`
+          : 'Live GA4 Realtime connected.',
       activeUsers,
       topPages,
       topCountries,
@@ -629,11 +860,11 @@ export async function fetchGa4RealtimeSnapshot(
       fetchedAtMs: nowMs,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to fetch GA4 Realtime report.';
-    console.error('[TrendKhabar GA4 Realtime]', msg);
+    const classified = classifyThrownGoogleError(err, 'Unable to fetch GA4 Realtime report.');
+    console.error('[TrendKhabar GA4 Realtime]', classified.message);
     return {
-      status: 'error',
-      message: msg,
+      status: classified.status,
+      message: classified.message,
       activeUsers: 0,
       topPages: [],
       topCountries: [],
@@ -655,12 +886,24 @@ export async function fetchGa4TrafficSnapshot(
     last28d: { views: 0, users: 0, sessions: 0 },
   };
 
-  if (!cfg.serviceAccountRaw || !cfg.ga4PropertyId) {
+  if (!cfg.serviceAccountRaw) {
     return {
       status: 'unconfigured',
-      message: !cfg.serviceAccountRaw
-        ? 'GOOGLE_SERVICE_ACCOUNT_JSON secret not set.'
-        : 'GA4_PROPERTY_ID secret not set.',
+      message: 'GOOGLE_SERVICE_ACCOUNT_JSON secret not set.',
+      periods: emptyPeriods,
+      topArticles: [],
+      sources: [],
+      countries: [],
+      devices: [],
+      syncedAtMs: nowMs,
+    };
+  }
+
+  const propCheck = validateGa4PropertyIdValue(cfg.ga4PropertyId);
+  if (!propCheck.valid) {
+    return {
+      status: propCheck.status === 'unconfigured' ? 'unconfigured' : 'error',
+      message: propCheck.message,
       periods: emptyPeriods,
       topArticles: [],
       sources: [],
@@ -673,9 +916,10 @@ export async function fetchGa4TrafficSnapshot(
   let sa: ParsedServiceAccount;
   try {
     sa = parseServiceAccountJson(cfg.serviceAccountRaw);
+    await validateAndImportServiceAccountKey(sa);
   } catch (err) {
     return {
-      status: 'error',
+      status: 'invalid_credentials',
       message: err instanceof Error ? err.message : 'Invalid service account JSON.',
       periods: emptyPeriods,
       topArticles: [],
@@ -760,13 +1004,11 @@ export async function fetchGa4TrafficSnapshot(
     if (!periodsRes.ok) {
       const errText = await periodsRes.text().catch(() => '');
       const parsed = parseGoogleApiError(periodsRes.status, errText);
-      const isPerm = periodsRes.status === 401 || periodsRes.status === 403;
+      const classified = classifyGoogleHttpFailure(periodsRes.status, parsed, 'ga4', sa, cfg.ga4PropertyId);
       console.error('[TrendKhabar GA4 Traffic]', periodsRes.status, parsed);
       return {
-        status: isPerm ? 'permission_denied' : 'error',
-        message: isPerm
-          ? `Add ${sa.clientEmail} to GA4 Property Access Management as Viewer.`
-          : parsed,
+        status: classified.status,
+        message: classified.message,
         periods: emptyPeriods,
         topArticles: [],
         sources: [],
@@ -792,9 +1034,16 @@ export async function fetchGa4TrafficSnapshot(
       last28d: extractPeriod(periodsJson.reports?.[2]),
     };
 
-    const breakdownJson = breakdownRes.ok
-      ? ((await breakdownRes.json()) as { reports?: Ga4RunReportResponse[] })
-      : { reports: [] };
+    let breakdownWarning = '';
+    let breakdownJson: { reports?: Ga4RunReportResponse[] } = { reports: [] };
+    if (breakdownRes.ok) {
+      breakdownJson = (await breakdownRes.json()) as { reports?: Ga4RunReportResponse[] };
+    } else {
+      const bText = await breakdownRes.text().catch(() => '');
+      const bErr = parseGoogleApiError(breakdownRes.status, bText);
+      breakdownWarning = ` (breakdown tables unavailable: HTTP ${breakdownRes.status} — ${bErr})`;
+      console.warn('[TrendKhabar GA4 Traffic] breakdown request failed:', breakdownRes.status, bErr);
+    }
 
     const pagesReport = breakdownJson.reports?.[0];
     const sourcesReport = breakdownJson.reports?.[1];
@@ -849,7 +1098,7 @@ export async function fetchGa4TrafficSnapshot(
 
     return {
       status: 'ok',
-      message: 'GA4 traffic data synced.',
+      message: `GA4 traffic data synced${breakdownWarning}.`,
       periods,
       topArticles,
       sources,
@@ -858,11 +1107,11 @@ export async function fetchGa4TrafficSnapshot(
       syncedAtMs: nowMs,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to fetch GA4 traffic data.';
-    console.error('[TrendKhabar GA4 Traffic]', msg);
+    const classified = classifyThrownGoogleError(err, 'Unable to fetch GA4 traffic data.');
+    console.error('[TrendKhabar GA4 Traffic]', classified.message);
     return {
-      status: 'error',
-      message: msg,
+      status: classified.status,
+      message: classified.message,
       periods: emptyPeriods,
       topArticles: [],
       sources: [],
@@ -981,9 +1230,10 @@ export async function fetchGscSearchAnalyticsSnapshot(
   let sa: ParsedServiceAccount;
   try {
     sa = parseServiceAccountJson(cfg.serviceAccountRaw);
+    await validateAndImportServiceAccountKey(sa);
   } catch (err) {
     return {
-      status: 'error',
+      status: 'invalid_credentials',
       message: err instanceof Error ? err.message : 'Invalid service account JSON.',
       totals: emptyTotals,
       daily: [],
@@ -1030,13 +1280,11 @@ export async function fetchGscSearchAnalyticsSnapshot(
     if (!dailyRes.ok) {
       const body = await dailyRes.text().catch(() => '');
       const parsed = parseGoogleApiError(dailyRes.status, body);
-      const isPerm = dailyRes.status === 401 || dailyRes.status === 403 || dailyRes.status === 404;
+      const classified = classifyGoogleHttpFailure(dailyRes.status, parsed, 'gsc', sa, cfg.gscSiteUrl);
       console.error('[TrendKhabar GSC Search Analytics]', dailyRes.status, parsed);
       return {
-        status: isPerm ? 'permission_denied' : 'error',
-        message: isPerm
-          ? `Add ${sa.clientEmail} as a Full user in Search Console (${cfg.gscSiteUrl}).`
-          : parsed,
+        status: classified.status,
+        message: classified.message,
         totals: emptyTotals,
         daily: [],
         topQueries: [],
@@ -1045,6 +1293,15 @@ export async function fetchGscSearchAnalyticsSnapshot(
         devices: [],
         syncedAtMs: nowMs,
       };
+    }
+
+    const partialFailures: string[] = [];
+    if (!queryRes.ok) partialFailures.push(`queries (${queryRes.status})`);
+    if (!pageRes.ok) partialFailures.push(`pages (${pageRes.status})`);
+    if (!countryRes.ok) partialFailures.push(`countries (${countryRes.status})`);
+    if (!deviceRes.ok) partialFailures.push(`devices (${deviceRes.status})`);
+    if (partialFailures.length > 0) {
+      console.warn('[TrendKhabar GSC Search Analytics] partial breakdown failure:', partialFailures.join(', '));
     }
 
     const dailyRows = ((await dailyRes.json()) as { rows?: GscQueryRow[] }).rows || [];
@@ -1063,14 +1320,13 @@ export async function fetchGscSearchAnalyticsSnapshot(
 
     const totalClicks = daily.reduce((s, d) => s + d.clicks, 0);
     const totalImpressions = daily.reduce((s, d) => s + d.impressions, 0);
-    const weightedPosSum = daily.reduce((s, d) => s + d.position * Math.max(1, d.impressions), 0);
-    const weightTotal = daily.reduce((s, d) => s + Math.max(1, d.impressions), 0);
+    const weightedPosSum = daily.reduce((s, d) => s + d.position * d.impressions, 0);
 
     const totals = {
       clicks: totalClicks,
       impressions: totalImpressions,
       ctr: totalImpressions > 0 ? Number(((totalClicks / totalImpressions) * 100).toFixed(2)) : 0,
-      position: daily.length > 0 ? Number((weightedPosSum / weightTotal).toFixed(1)) : 0,
+      position: totalImpressions > 0 ? Number((weightedPosSum / totalImpressions).toFixed(1)) : 0,
     };
 
     const topQueries = queryRows.map((r) => ({
@@ -1113,7 +1369,10 @@ export async function fetchGscSearchAnalyticsSnapshot(
 
     return {
       status: 'ok',
-      message: 'Search Console analytics synced.',
+      message:
+        partialFailures.length > 0
+          ? `Search Console analytics synced (unavailable breakdowns: ${partialFailures.join(', ')}).`
+          : 'Search Console analytics synced.',
       totals,
       daily,
       topQueries,
@@ -1123,11 +1382,11 @@ export async function fetchGscSearchAnalyticsSnapshot(
       syncedAtMs: nowMs,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to fetch Search Console analytics.';
-    console.error('[TrendKhabar GSC Search Analytics]', msg);
+    const classified = classifyThrownGoogleError(err, 'Unable to fetch Search Console analytics.');
+    console.error('[TrendKhabar GSC Search Analytics]', classified.message);
     return {
-      status: 'error',
-      message: msg,
+      status: classified.status,
+      message: classified.message,
       totals: emptyTotals,
       daily: [],
       topQueries: [],
@@ -1788,6 +2047,11 @@ export async function runFullSeoSync(opts: {
   return report;
 }
 
+function mapConnectionToReportStatus(status: ConnectionStatusKind): ReportSectionStatus {
+  if (status === 'connected') return 'not_synced';
+  return status;
+}
+
 export async function loadCachedSeoReport(opts: {
   env?: RuntimeEnvMap;
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null;
@@ -1804,11 +2068,14 @@ export async function loadCachedSeoReport(opts: {
   ]);
 
   const mem = getInMemorySeoReport();
-  const nowMs = Date.now();
 
+  const trafficFallbackStatus = mapConnectionToReportStatus(health.ga4Status);
   const traffic = (trafficDoc as unknown as Ga4TrafficSnapshot | null) || mem?.traffic || {
-    status: health.ga4Status === 'connected' ? 'ok' : health.ga4Status === 'permission_denied' ? 'permission_denied' : 'unconfigured',
-    message: health.ga4Message,
+    status: trafficFallbackStatus,
+    message:
+      health.ga4Status === 'connected'
+        ? 'Connected to GA4. Run "Sync Google Data" to load traffic reports.'
+        : health.ga4Message,
     periods: {
       today: { views: 0, users: 0, sessions: 0 },
       last7d: { views: 0, users: 0, sessions: 0 },
@@ -1821,9 +2088,13 @@ export async function loadCachedSeoReport(opts: {
     syncedAtMs: 0,
   };
 
+  const gscFallbackStatus = mapConnectionToReportStatus(health.gscStatus);
   const search = (searchDoc as unknown as GscSearchAnalyticsSnapshot | null) || mem?.search || {
-    status: health.gscStatus === 'connected' ? 'ok' : health.gscStatus === 'permission_denied' ? 'permission_denied' : 'unconfigured',
-    message: health.gscMessage,
+    status: gscFallbackStatus,
+    message:
+      health.gscStatus === 'connected'
+        ? 'Connected to Search Console. Run "Sync Google Data" to load search analytics.'
+        : health.gscMessage,
     totals: { clicks: 0, impressions: 0, ctr: 0, position: 0 },
     daily: [],
     topQueries: [],
@@ -1834,8 +2105,11 @@ export async function loadCachedSeoReport(opts: {
   };
 
   const indexing = (indexingDoc as unknown as SeoDashboardReport['indexing'] | null) || mem?.indexing || {
-    status: health.gscStatus === 'connected' ? 'ok' : health.gscStatus === 'permission_denied' ? 'permission_denied' : 'unconfigured',
-    message: health.gscMessage,
+    status: gscFallbackStatus,
+    message:
+      health.gscStatus === 'connected'
+        ? 'Connected to Search Console. Run "Sync Google Data" to inspect article URLs.'
+        : health.gscMessage,
     items: [],
     syncedAtMs: 0,
   };
@@ -1845,22 +2119,25 @@ export async function loadCachedSeoReport(opts: {
     : getInMemorySubmissionLogs();
 
   const sitemaps = (sitemapsDoc as unknown as SeoDashboardReport['sitemaps'] | null) || mem?.sitemaps || {
-    status: health.gscStatus === 'connected' ? 'ok' : health.gscStatus === 'permission_denied' ? 'permission_denied' : 'unconfigured',
-    message: health.gscMessage,
+    status: gscFallbackStatus,
+    message:
+      health.gscStatus === 'connected'
+        ? 'Connected to Search Console. Run "Sync Google Data" to load sitemap statuses.'
+        : health.gscMessage,
     items: [],
     recentSubmissions: storedSubs,
     syncedAtMs: 0,
   };
 
   const syncedAtMs = Math.max(
-    traffic.syncedAtMs || 0,
-    search.syncedAtMs || 0,
-    indexing.syncedAtMs || 0,
-    sitemaps.syncedAtMs || 0,
+    traffic.status === 'ok' ? traffic.syncedAtMs || 0 : 0,
+    search.status === 'ok' ? search.syncedAtMs || 0 : 0,
+    indexing.status === 'ok' ? indexing.syncedAtMs || 0 : 0,
+    sitemaps.status === 'ok' ? sitemaps.syncedAtMs || 0 : 0,
   );
 
   return {
-    syncedAtMs: syncedAtMs || nowMs,
+    syncedAtMs,
     health,
     traffic,
     search,

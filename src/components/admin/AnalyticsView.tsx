@@ -32,9 +32,12 @@ import type {
   ActiveSessionRecord,
   Article,
   Category,
+  ConnectionStatusKind,
+  GoogleEnvVarName,
   GoogleIntegrationHealth,
   Ga4PeriodStats,
   Ga4RealtimeSnapshot,
+  ReportSectionStatus,
   SeoDashboardReport,
 } from '../../types/news.ts';
 
@@ -71,6 +74,77 @@ function formatRelativeTime(timestampMs: number): string {
   return `${diffDays}d ago`;
 }
 
+const REQUIRED_ENV_VARS: GoogleEnvVarName[] = [
+  'GOOGLE_SERVICE_ACCOUNT_JSON',
+  'GA4_PROPERTY_ID',
+  'GA4_MEASUREMENT_ID',
+  'GSC_SITE_URL',
+  'CRON_SECRET',
+  'APP_URL',
+];
+
+function getConnectionBadgeMeta(status?: ConnectionStatusKind): {
+  label: string;
+  className: string;
+  kind: 'ok' | 'warn' | 'error';
+} {
+  switch (status) {
+    case 'connected':
+      return { label: 'Connected', className: 'text-[#15803D]', kind: 'ok' };
+    case 'invalid_credentials':
+      return { label: 'Invalid Credentials', className: 'text-[#DC2626]', kind: 'error' };
+    case 'permission_denied':
+      return { label: 'Permission Denied', className: 'text-[#DC2626]', kind: 'error' };
+    case 'api_unavailable':
+      return { label: 'API Unavailable', className: 'text-[#B45309]', kind: 'warn' };
+    case 'error':
+      return { label: 'Error', className: 'text-[#DC2626]', kind: 'error' };
+    case 'unconfigured':
+    default:
+      return { label: 'Missing Config', className: 'text-[#B45309]', kind: 'warn' };
+  }
+}
+
+function getSectionStatusLabel(status: ReportSectionStatus): string {
+  switch (status) {
+    case 'ok':
+      return 'Connected';
+    case 'unconfigured':
+      return 'Missing configuration';
+    case 'invalid_credentials':
+      return 'Invalid credentials';
+    case 'permission_denied':
+      return 'Permission denied';
+    case 'api_unavailable':
+      return 'API unavailable';
+    case 'not_synced':
+      return 'Connected — awaiting first sync';
+    case 'error':
+    default:
+      return 'Error';
+  }
+}
+
+function SectionStatusBanner({ status, message }: { status: ReportSectionStatus; message?: string }) {
+  if (status === 'ok') return null;
+  const isError = status === 'invalid_credentials' || status === 'permission_denied' || status === 'error';
+  const boxClass = isError
+    ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+    : status === 'not_synced'
+      ? 'bg-[#EFF6FF] border-[#BFDBFE] text-[#1E40AF]'
+      : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]';
+
+  return (
+    <div className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${boxClass}`}>
+      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+      <div>
+        <span className="font-semibold">{getSectionStatusLabel(status)}:</span>{' '}
+        <span>{message || 'Run "Sync Google Data" after verifying configuration.'}</span>
+      </div>
+    </div>
+  );
+}
+
 export function AnalyticsView({
   articles,
   categories = [],
@@ -93,10 +167,12 @@ export function AnalyticsView({
   const [actionError, setActionError] = useState('');
 
   const [health, setHealth] = useState<GoogleIntegrationHealth | null>(null);
+  const [healthError, setHealthError] = useState('');
   const [_loadingHealth, setLoadingHealth] = useState(true);
   const [copiedEmail, setCopiedEmail] = useState(false);
 
   const [realtime, setRealtime] = useState<Ga4RealtimeSnapshot | null>(null);
+  const [realtimeError, setRealtimeError] = useState('');
   const [refreshingRealtime, setRefreshingRealtime] = useState(false);
   const [realtimeCountdown, setRealtimeCountdown] = useState(30);
 
@@ -117,7 +193,10 @@ export function AnalyticsView({
         setReport(data);
         onSeoReportUpdated?.(data);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!active) return;
+        setActionError(err instanceof Error ? err.message : 'Unable to load cached SEO reports.');
+      });
     return () => {
       active = false;
     };
@@ -125,11 +204,12 @@ export function AnalyticsView({
 
   const refreshHealth = useCallback(async () => {
     setLoadingHealth(true);
+    setHealthError('');
     try {
       const data = await fetchGoogleIntegrationHealth();
       setHealth(data);
-    } catch {
-      // Fallback
+    } catch (err) {
+      setHealthError(err instanceof Error ? err.message : 'Unable to check Google integration health.');
     } finally {
       setLoadingHealth(false);
     }
@@ -155,12 +235,13 @@ export function AnalyticsView({
 
   const refreshRealtime = useCallback(async () => {
     setRefreshingRealtime(true);
+    setRealtimeError('');
     try {
       const data = await fetchGa4RealtimeReport();
       setRealtime(data);
       setRealtimeCountdown(30);
-    } catch {
-      // Non-blocking
+    } catch (err) {
+      setRealtimeError(err instanceof Error ? err.message : 'Unable to reach GA4 Realtime endpoint.');
     } finally {
       setRefreshingRealtime(false);
     }
@@ -191,8 +272,18 @@ export function AnalyticsView({
       setReport(updated);
       onSeoReportUpdated?.(updated);
       await refreshHealth();
-      setActionNotice('Full SEO & Analytics sync completed successfully.');
-      setTimeout(() => setActionNotice(''), 4000);
+      const failures: string[] = [];
+      if (updated.traffic.status !== 'ok') failures.push(`GA4 Traffic (${getSectionStatusLabel(updated.traffic.status)})`);
+      if (updated.search.status !== 'ok') failures.push(`Search Analytics (${getSectionStatusLabel(updated.search.status)})`);
+      if (updated.indexing.status !== 'ok') failures.push(`URL Inspection (${getSectionStatusLabel(updated.indexing.status)})`);
+      if (updated.sitemaps.status !== 'ok') failures.push(`Sitemaps (${getSectionStatusLabel(updated.sitemaps.status)})`);
+
+      if (failures.length === 0) {
+        setActionNotice('Full SEO & Analytics sync completed successfully.');
+        setTimeout(() => setActionNotice(''), 4000);
+      } else {
+        setActionError(`Sync finished with issues: ${failures.join(', ')}.`);
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Sync failed. Check Google service account credentials.');
     } finally {
@@ -346,17 +437,29 @@ export function AnalyticsView({
 
   const healthIssues = useMemo(() => {
     const issues: string[] = [];
-    if (!health?.serviceAccountConfigured) {
+    if (healthError) {
+      issues.push(healthError);
+    }
+    if (!health) return issues;
+    if (!health.serviceAccountConfigured) {
       issues.push('GOOGLE_SERVICE_ACCOUNT_JSON secret is not configured.');
+    } else if (health.serviceAccountValid === false) {
+      issues.push(health.serviceAccountError || 'GOOGLE_SERVICE_ACCOUNT_JSON is invalid.');
     }
-    if (health?.ga4Status !== 'connected') {
-      issues.push(health?.ga4Message || 'GA4 property is not connected.');
+    if (health.ga4Status !== 'connected') {
+      issues.push(health.ga4Message || 'GA4 property is not connected.');
     }
-    if (health?.gscStatus !== 'connected') {
-      issues.push(health?.gscMessage || 'Search Console property is not connected.');
+    if (health.gscStatus !== 'connected') {
+      issues.push(health.gscMessage || 'Search Console property is not connected.');
     }
-    return issues;
-  }, [health]);
+    return Array.from(new Set(issues));
+  }, [health, healthError]);
+
+  const ga4TrafficOk = report?.traffic.status === 'ok';
+  const gscSearchOk = report?.search.status === 'ok';
+  const ga4RealtimeOk = realtime?.status === 'ok' && !realtimeError;
+  const ga4Badge = getConnectionBadgeMeta(health?.ga4Status);
+  const gscBadge = getConnectionBadgeMeta(health?.gscStatus);
 
   return (
     <div className="space-y-6 max-w-6xl">
@@ -523,9 +626,9 @@ export function AnalyticsView({
           </div>
 
           <div className="flex items-center gap-2 text-xs text-[#6E6E73]">
-            <span>Last full sync:</span>
+            <span>Last successful sync:</span>
             <span className="font-semibold text-[#1D1D1F]">
-              {report?.syncedAtMs ? formatRelativeTime(report.syncedAtMs) : 'Pending sync'}
+              {report?.syncedAtMs ? formatRelativeTime(report.syncedAtMs) : 'Never synced'}
             </span>
           </div>
         </div>
@@ -534,15 +637,20 @@ export function AnalyticsView({
           <div className="p-3.5 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-[#6E6E73]">Service Account</span>
-              {health?.serviceAccountConfigured ? (
+              {health?.serviceAccountConfigured && health.serviceAccountValid !== false ? (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>Configured</span>
                 </span>
-              ) : (
+              ) : health?.serviceAccountConfigured && health.serviceAccountValid === false ? (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#DC2626]">
                   <XCircle className="w-3.5 h-3.5" />
-                  <span>Missing Key</span>
+                  <span>Invalid Credentials</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B45309]">
+                  <AlertCircle className="w-3.5 h-3.5" />
+                  <span>Missing Config</span>
                 </span>
               )}
             </div>
@@ -566,17 +674,16 @@ export function AnalyticsView({
           <div className="p-3.5 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-[#6E6E73]">Google Analytics 4</span>
-              {health?.ga4Status === 'connected' ? (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
+              <span className={`inline-flex items-center gap-1 text-xs font-semibold ${ga4Badge.className}`}>
+                {ga4Badge.kind === 'ok' ? (
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Connected</span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B45309]">
+                ) : ga4Badge.kind === 'error' ? (
+                  <XCircle className="w-3.5 h-3.5" />
+                ) : (
                   <AlertCircle className="w-3.5 h-3.5" />
-                  <span>Not Connected</span>
-                </span>
-              )}
+                )}
+                <span>{ga4Badge.label}</span>
+              </span>
             </div>
             <p className="text-xs text-[#1D1D1F] truncate">
               {health?.ga4PropertyId ? `Property ${health.ga4PropertyId}` : 'GA4_PROPERTY_ID not set'}
@@ -587,29 +694,50 @@ export function AnalyticsView({
           <div className="p-3.5 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-[#6E6E73]">Search Console</span>
-              {health?.gscStatus === 'connected' ? (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
+              <span className={`inline-flex items-center gap-1 text-xs font-semibold ${gscBadge.className}`}>
+                {gscBadge.kind === 'ok' ? (
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Connected</span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B45309]">
+                ) : gscBadge.kind === 'error' ? (
+                  <XCircle className="w-3.5 h-3.5" />
+                ) : (
                   <AlertCircle className="w-3.5 h-3.5" />
-                  <span>Not Connected</span>
-                </span>
-              )}
+                )}
+                <span>{gscBadge.label}</span>
+              </span>
             </div>
             <p className="text-xs text-[#1D1D1F] truncate" title={health?.gscSiteUrl || ''}>
               {health?.gscSiteUrl ? health.gscSiteUrl : 'GSC_SITE_URL not set'}
+              {health?.gscSiteUrlSource === 'default' && ' (default)'}
             </p>
           </div>
         </div>
+
+        {health?.envDiagnostics && (
+          <div className="p-3.5 rounded-xl bg-[#FBFBFD] border border-[#E5E5EA] space-y-2">
+            <span className="text-[11px] font-semibold text-[#6E6E73] uppercase tracking-wider block">
+              Runtime Environment Variable Presence (Values Never Exposed)
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+              {REQUIRED_ENV_VARS.map((key) => {
+                const isSet = Boolean(health.envDiagnostics?.[key]);
+                return (
+                  <div key={key} className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white border border-[#E5E5EA]">
+                    <span className="font-mono text-[11px] text-[#1D1D1F] truncate pr-2">{key}</span>
+                    <span className={`font-semibold text-[11px] shrink-0 ${isSet ? 'text-[#15803D]' : 'text-[#DC2626]'}`}>
+                      {isSet ? 'Set' : 'Missing'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {healthIssues.length > 0 && (
           <div className="p-3.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] space-y-1">
             <p className="font-semibold flex items-center gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 text-[#D97706]" />
-              <span>Setup required to activate automated Google syncing:</span>
+              <span>Action required to complete Google integration:</span>
             </p>
             <ul className="list-disc pl-5 space-y-0.5">
               {healthIssues.map((iss, idx) => (
@@ -643,15 +771,21 @@ export function AnalyticsView({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E5E5EA]">
             <div className="flex items-center gap-2.5">
               <span className="relative flex h-3 w-3">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#16A34A] opacity-75" />
-                <span className="relative inline-flex rounded-full h-3 w-3 bg-[#16A34A]" />
+                {ga4RealtimeOk && (
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#16A34A] opacity-75" />
+                )}
+                <span
+                  className={`relative inline-flex rounded-full h-3 w-3 ${
+                    ga4RealtimeOk ? 'bg-[#16A34A]' : 'bg-[#A1A1AA]'
+                  }`}
+                />
               </span>
               <div>
                 <h3 className="text-lg font-semibold text-[#1D1D1F]">
                   Realtime Readers (Past 30 Minutes)
                 </h3>
                 <p className="text-xs text-[#6E6E73]">
-                  Direct GA4 Realtime report · auto-refreshes every 30s ({realtimeCountdown}s)
+                  Official GA4 Realtime report · auto-refreshes every 30s ({realtimeCountdown}s)
                 </p>
               </div>
             </div>
@@ -666,14 +800,20 @@ export function AnalyticsView({
             </button>
           </div>
 
+          {realtimeError ? (
+            <SectionStatusBanner status="api_unavailable" message={realtimeError} />
+          ) : realtime && realtime.status !== 'ok' ? (
+            <SectionStatusBanner status={realtime.status} message={realtime.message} />
+          ) : null}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] text-center">
               <span className="block text-4xl font-extrabold font-tabular text-[#1D1D1F]">
-                {realtime?.activeUsers ?? activeFirstPartyUsers}
+                {ga4RealtimeOk && realtime ? realtime.activeUsers.toLocaleString() : '—'}
               </span>
               <span className="text-xs font-medium text-[#6E6E73] mt-1 inline-flex items-center gap-1 justify-center">
-                <Activity className="w-3.5 h-3.5 text-[#16A34A]" />
-                <span>Active Readers Right Now</span>
+                <Activity className={`w-3.5 h-3.5 ${ga4RealtimeOk ? 'text-[#16A34A]' : 'text-[#86868B]'}`} />
+                <span>Active Readers Right Now (GA4)</span>
               </span>
             </div>
 
@@ -681,7 +821,7 @@ export function AnalyticsView({
               <span className="text-xs font-semibold text-[#6E6E73] block uppercase tracking-wider">
                 Top Active Pages Now
               </span>
-              {realtime && realtime.topPages.length > 0 ? (
+              {ga4RealtimeOk && realtime && realtime.topPages.length > 0 ? (
                 <div className="space-y-1.5 max-h-24 overflow-y-auto text-xs">
                   {realtime.topPages.slice(0, 3).map((p, idx) => (
                     <div key={idx} className="flex items-center justify-between gap-2">
@@ -695,7 +835,9 @@ export function AnalyticsView({
                   ))}
                 </div>
               ) : (
-                <p className="text-xs text-[#86868B] italic">No active reader pages recorded right now</p>
+                <p className="text-xs text-[#86868B] italic">
+                  {ga4RealtimeOk ? 'No active reader pages recorded right now' : 'Unavailable while GA4 Realtime is disconnected'}
+                </p>
               )}
             </div>
 
@@ -703,7 +845,7 @@ export function AnalyticsView({
               <span className="text-xs font-semibold text-[#6E6E73] block uppercase tracking-wider">
                 Top Countries Now
               </span>
-              {realtime && realtime.topCountries.length > 0 ? (
+              {ga4RealtimeOk && realtime && realtime.topCountries.length > 0 ? (
                 <div className="space-y-1.5 max-h-24 overflow-y-auto text-xs">
                   {realtime.topCountries.slice(0, 3).map((c, idx) => (
                     <div key={idx} className="flex items-center justify-between gap-2">
@@ -715,9 +857,18 @@ export function AnalyticsView({
                   ))}
                 </div>
               ) : (
-                <p className="text-xs text-[#86868B] italic">No active country traffic recorded right now</p>
+                <p className="text-xs text-[#86868B] italic">
+                  {ga4RealtimeOk ? 'No active country traffic recorded right now' : 'Unavailable while GA4 Realtime is disconnected'}
+                </p>
               )}
             </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] flex items-center justify-between text-xs text-[#6E6E73]">
+            <span>First-party Firestore live sessions (past 90s, separate from GA4):</span>
+            <span className="font-semibold text-[#1D1D1F] font-tabular">
+              {hasGoogleAdmin ? `${activeFirstPartyUsers.toLocaleString()} active` : 'Admin session required'}
+            </span>
           </div>
         </div>
       )}
@@ -772,25 +923,29 @@ export function AnalyticsView({
             </div>
           </div>
 
+          {report && report.traffic.status !== 'ok' && (
+            <SectionStatusBanner status={report.traffic.status} message={report.traffic.message} />
+          )}
+
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
             <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
               <span className="text-xs font-medium text-[#6E6E73] block">Page Views (GA4)</span>
               <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#1D1D1F] mt-1 block">
-                {activePeriodStats?.views.toLocaleString() ?? '—'}
+                {ga4TrafficOk && activePeriodStats ? activePeriodStats.views.toLocaleString() : '—'}
               </span>
             </div>
 
             <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
               <span className="text-xs font-medium text-[#6E6E73] block">Active Users</span>
               <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#1D1D1F] mt-1 block">
-                {activePeriodStats?.users.toLocaleString() ?? '—'}
+                {ga4TrafficOk && activePeriodStats ? activePeriodStats.users.toLocaleString() : '—'}
               </span>
             </div>
 
             <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
               <span className="text-xs font-medium text-[#6E6E73] block">Sessions</span>
               <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#1D1D1F] mt-1 block">
-                {activePeriodStats?.sessions.toLocaleString() ?? '—'}
+                {ga4TrafficOk && activePeriodStats ? activePeriodStats.sessions.toLocaleString() : '—'}
               </span>
             </div>
           </div>
@@ -885,32 +1040,38 @@ export function AnalyticsView({
             </div>
           </div>
 
+          {report && report.search.status !== 'ok' && (
+            <SectionStatusBanner status={report.search.status} message={report.search.message} />
+          )}
+
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
             <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
               <span className="text-xs font-medium text-[#6E6E73] block">Total Search Clicks</span>
               <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#0071E3] mt-1 block">
-                {report?.search.totals.clicks.toLocaleString() ?? '—'}
+                {gscSearchOk && report ? report.search.totals.clicks.toLocaleString() : '—'}
               </span>
             </div>
 
             <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
               <span className="text-xs font-medium text-[#6E6E73] block">Total Impressions</span>
               <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#1D1D1F] mt-1 block">
-                {report?.search.totals.impressions.toLocaleString() ?? '—'}
+                {gscSearchOk && report ? report.search.totals.impressions.toLocaleString() : '—'}
               </span>
             </div>
 
             <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
               <span className="text-xs font-medium text-[#6E6E73] block">Average CTR</span>
               <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#1D1D1F] mt-1 block">
-                {report?.search.totals.ctr ? `${(report.search.totals.ctr * 100).toFixed(1)}%` : '—'}
+                {gscSearchOk && report ? `${report.search.totals.ctr.toFixed(2)}%` : '—'}
               </span>
             </div>
 
             <div className="p-4 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA]">
               <span className="text-xs font-medium text-[#6E6E73] block">Average Position</span>
               <span className="text-2xl sm:text-3xl font-extrabold font-tabular text-[#1D1D1F] mt-1 block">
-                {report?.search.totals.position ? `#${report.search.totals.position.toFixed(1)}` : '—'}
+                {gscSearchOk && report && report.search.totals.position > 0
+                  ? `#${report.search.totals.position.toFixed(1)}`
+                  : '—'}
               </span>
             </div>
           </div>

@@ -1,0 +1,543 @@
+/**
+ * Integration tests for TrendKhabar Google Analytics 4, Search Console,
+ * service-account validation, OAuth JWT signing, and Cloudflare env bindings.
+ *
+ * Uses ephemeral WebCrypto RSA keys generated at runtime — zero real secrets.
+ * Run with: npx tsx scripts/google-integrations.test.ts
+ */
+import assert from 'node:assert/strict';
+import {
+  checkGoogleConnectionsHealth,
+  clearGoogleTokenCacheForTesting,
+  fetchGa4RealtimeSnapshot,
+  fetchGa4TrafficSnapshot,
+  fetchGscSearchAnalyticsSnapshot,
+  fetchGscSitemapsStatus,
+  getEnvPresenceDiagnostics,
+  isValidGa4PropertyId,
+  loadCachedSeoReport,
+  parseServiceAccountJson,
+  resolveGoogleEnvConfig,
+  validateAndImportServiceAccountKey,
+} from '../server/googleAnalyticsGsc.ts';
+
+function arrayBufferToPem(buf: ArrayBuffer, label: string): string {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64 = btoa(binary);
+  const lines = b64.match(/.{1,64}/g) || [];
+  return `-----BEGIN ${label}-----\n${lines.join('\n')}\n-----END ${label}-----\n`;
+}
+
+async function generateEphemeralServiceAccountJson(options?: {
+  escapedNewlines?: boolean;
+  projectId?: string;
+  clientEmail?: string;
+}): Promise<{ json: string; email: string; projectId: string; rawPem: string }> {
+  const keyPair = await crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify'],
+  );
+  const pkcs8 = await crypto.subtle.exportKey('pkcs8', keyPair.privateKey);
+  const rawPem = arrayBufferToPem(pkcs8, 'PRIVATE KEY');
+  const email = options?.clientEmail ?? 'tk-audit-test@demo-project.iam.gserviceaccount.com';
+  const projectId = options?.projectId ?? 'demo-trendkhabar-project';
+  const privateKeyField = options?.escapedNewlines ? rawPem.replace(/\n/g, '\\n') : rawPem;
+  const json = JSON.stringify({
+    type: 'service_account',
+    project_id: projectId,
+    client_email: email,
+    private_key: privateKeyField,
+  });
+  return { json, email, projectId, rawPem };
+}
+
+function makeJsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+let passed = 0;
+let failed = 0;
+
+async function runTest(name: string, fn: () => Promise<void> | void) {
+  try {
+    clearGoogleTokenCacheForTesting();
+    await fn();
+    console.log(`PASS: ${name}`);
+    passed += 1;
+  } catch (err) {
+    failed += 1;
+    console.error(`FAIL: ${name}`);
+    console.error('  ', err instanceof Error ? err.stack || err.message : err);
+  }
+}
+
+async function main() {
+  const origFetch = globalThis.fetch;
+  const saFixture = await generateEphemeralServiceAccountJson({ escapedNewlines: true });
+  const saCrlfFixture = await generateEphemeralServiceAccountJson();
+  const sentinelCronSecret = 'super-secret-cron-value-do-not-leak';
+  const sentinelAccessToken = 'ya29.mock-access-token-do-not-leak';
+
+  const fullMockEnv = {
+    GOOGLE_SERVICE_ACCOUNT_JSON: saFixture.json,
+    GA4_PROPERTY_ID: '123456789',
+    GA4_MEASUREMENT_ID: 'G-RL62MVDJCM',
+    GSC_SITE_URL: 'sc-domain:trendkhabar.com',
+    CRON_SECRET: sentinelCronSecret,
+    APP_URL: 'https://www.trendkhabar.com',
+  };
+
+  try {
+    // 1. Cloudflare env isolation vs process.env
+    await runTest('Cloudflare env binding does NOT fall back to process.env when env object is passed', () => {
+      const prevSa = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+      const prevProp = process.env.GA4_PROPERTY_ID;
+      const prevCron = process.env.CRON_SECRET;
+      try {
+        process.env.GOOGLE_SERVICE_ACCOUNT_JSON = saFixture.json;
+        process.env.GA4_PROPERTY_ID = '999888777';
+        process.env.CRON_SECRET = sentinelCronSecret;
+
+        const emptyCloudflareEnv = {};
+        const diag = getEnvPresenceDiagnostics(emptyCloudflareEnv);
+        assert.deepEqual(diag, {
+          GOOGLE_SERVICE_ACCOUNT_JSON: false,
+          GA4_PROPERTY_ID: false,
+          GA4_MEASUREMENT_ID: false,
+          GSC_SITE_URL: false,
+          CRON_SECRET: false,
+          APP_URL: false,
+        });
+
+        const cfg = resolveGoogleEnvConfig(emptyCloudflareEnv);
+        assert.equal(cfg.serviceAccountRaw, '');
+        assert.equal(cfg.ga4PropertyId, '');
+        assert.equal(cfg.cronSecret, '');
+        assert.equal(cfg.gscSiteUrlSource, 'default');
+      } finally {
+        if (prevSa === undefined) delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+        else process.env.GOOGLE_SERVICE_ACCOUNT_JSON = prevSa;
+        if (prevProp === undefined) delete process.env.GA4_PROPERTY_ID;
+        else process.env.GA4_PROPERTY_ID = prevProp;
+        if (prevCron === undefined) delete process.env.CRON_SECRET;
+        else process.env.CRON_SECRET = prevCron;
+      }
+    });
+
+    // 2. Missing secrets & safe diagnostics
+    await runTest('Missing secrets return unconfigured and never expose secret values', async () => {
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('googletagmanager.com/gtm.js')) {
+          return new Response('', { status: 404 });
+        }
+        throw new Error(`Unexpected fetch in missing-secrets test: ${url}`);
+      };
+
+      const health = await checkGoogleConnectionsHealth({});
+      assert.equal(health.serviceAccountConfigured, false);
+      assert.equal(health.serviceAccountValid, false);
+      assert.equal(health.ga4Status, 'unconfigured');
+      assert.equal(health.gscStatus, 'unconfigured');
+      assert.equal(health.cronSecretConfigured, false);
+      assert.equal(health.appUrlConfigured, false);
+      assert.equal(health.envDiagnostics?.GOOGLE_SERVICE_ACCOUNT_JSON, false);
+
+      const rt = await fetchGa4RealtimeSnapshot({});
+      assert.equal(rt.status, 'unconfigured');
+      const tr = await fetchGa4TrafficSnapshot({});
+      assert.equal(tr.status, 'unconfigured');
+      const sc = await fetchGscSearchAnalyticsSnapshot({});
+      assert.equal(sc.status, 'unconfigured');
+    });
+
+    // 3. Service account JSON validation edge cases
+    await runTest('parseServiceAccountJson rejects malformed JSON, missing fields, and bad base64', async () => {
+      assert.throws(() => parseServiceAccountJson(''), /not configured/i);
+      assert.throws(() => parseServiceAccountJson('{bad json'), /not valid JSON/i);
+      assert.throws(() => parseServiceAccountJson('[]'), /JSON object/i);
+      assert.throws(
+        () => parseServiceAccountJson(JSON.stringify({ project_id: 'p', private_key: 'x' })),
+        /client_email/i,
+      );
+      assert.throws(
+        () => parseServiceAccountJson(JSON.stringify({ client_email: 'a@b.com', private_key: 'x' })),
+        /project_id/i,
+      );
+      assert.throws(
+        () =>
+          parseServiceAccountJson(
+            JSON.stringify({
+              client_email: 'a@b.com',
+              project_id: 'p',
+              private_key: 'not-a-pem',
+            }),
+          ),
+        /private_key/i,
+      );
+      assert.throws(
+        () =>
+          parseServiceAccountJson(
+            JSON.stringify({
+              client_email: 'a@b.com',
+              project_id: 'p',
+              private_key: '-----BEGIN PRIVATE KEY-----\n%%%INVALID_BASE64%%%\n-----END PRIVATE KEY-----',
+            }),
+          ),
+        /invalid base64/i,
+      );
+
+      // Valid base64 but corrupt PKCS#8 DER bytes fails importKey
+      const badDerSa = parseServiceAccountJson(
+        JSON.stringify({
+          client_email: 'a@b.com',
+          project_id: 'p',
+          private_key: `-----BEGIN PRIVATE KEY-----\n${btoa('not-valid-pkcs8-der-bytes')}\n-----END PRIVATE KEY-----`,
+        }),
+      );
+      await assert.rejects(() => validateAndImportServiceAccountKey(badDerSa), /PKCS#8/i);
+    });
+
+    // 4. Escaped newline & CRLF normalization + WebCrypto import
+    await runTest('Private key newline normalization and WebCrypto PKCS#8 import succeed', async () => {
+      const parsedEscaped = parseServiceAccountJson(saFixture.json);
+      assert.equal(parsedEscaped.projectId, saFixture.projectId);
+      assert.equal(parsedEscaped.clientEmail, saFixture.email);
+      const cryptoKey1 = await validateAndImportServiceAccountKey(parsedEscaped);
+      assert.equal(cryptoKey1.algorithm.name, 'RSASSA-PKCS1-v1_5');
+
+      const crlfJson = JSON.stringify({
+        project_id: saCrlfFixture.projectId,
+        client_email: saCrlfFixture.email,
+        private_key: saCrlfFixture.rawPem.replace(/\n/g, '\r\n'),
+      });
+      const parsedCrlf = parseServiceAccountJson(crlfJson);
+      const cryptoKey2 = await validateAndImportServiceAccountKey(parsedCrlf);
+      assert.equal(cryptoKey2.algorithm.name, 'RSASSA-PKCS1-v1_5');
+    });
+
+    // 5. Invalid credentials health status (not misreported as unconfigured)
+    await runTest('Corrupt service account reports invalid_credentials instead of unconfigured', async () => {
+      globalThis.fetch = async (input) => {
+        if (String(input).includes('googletagmanager.com/gtm.js')) {
+          return new Response('', { status: 404 });
+        }
+        throw new Error(`Unexpected fetch: ${String(input)}`);
+      };
+      const health = await checkGoogleConnectionsHealth({
+        ...fullMockEnv,
+        GOOGLE_SERVICE_ACCOUNT_JSON: '{broken-json',
+      });
+      assert.equal(health.serviceAccountConfigured, true);
+      assert.equal(health.serviceAccountValid, false);
+      assert.equal(health.ga4Status, 'invalid_credentials');
+      assert.equal(health.gscStatus, 'invalid_credentials');
+    });
+
+    // 6. Numeric GA4_PROPERTY_ID enforcement
+    await runTest('GA4_PROPERTY_ID rejects Measurement ID and non-numeric strings', async () => {
+      assert.equal(isValidGa4PropertyId('123456789'), true);
+      assert.equal(isValidGa4PropertyId('G-RL62MVDJCM'), false);
+      assert.equal(isValidGa4PropertyId('abc123'), false);
+
+      globalThis.fetch = async (input) => {
+        if (String(input).includes('googletagmanager.com/gtm.js')) {
+          return new Response('', { status: 404 });
+        }
+        throw new Error(`Should not call Google API with invalid GA4_PROPERTY_ID: ${String(input)}`);
+      };
+
+      const rtMeasurement = await fetchGa4RealtimeSnapshot({
+        ...fullMockEnv,
+        GA4_PROPERTY_ID: 'G-RL62MVDJCM',
+      });
+      assert.equal(rtMeasurement.status, 'error');
+      assert.match(rtMeasurement.message, /Measurement ID/i);
+
+      const trAlpha = await fetchGa4TrafficSnapshot({
+        ...fullMockEnv,
+        GA4_PROPERTY_ID: 'properties/not-a-number',
+      });
+      assert.equal(trAlpha.status, 'error');
+      assert.match(trAlpha.message, /digits only/i);
+    });
+
+    // 7. Permission denied (403), disabled API, and API unavailable (503)
+    await runTest('Handles 403 permission denied, disabled API, GSC siteRestrictedUser, and 404 mismatch accurately', async () => {
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('googletagmanager.com/gtm.js')) return new Response('', { status: 404 });
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return makeJsonResponse({ access_token: sentinelAccessToken, expires_in: 3600 });
+        }
+        if (url.includes('analyticsdata.googleapis.com')) {
+          return makeJsonResponse(
+            { error: { message: 'User does not have sufficient permissions for this property.' } },
+            403,
+          );
+        }
+        if (url.includes('webmasters/v3/sites/')) {
+          return makeJsonResponse({ permissionLevel: 'siteRestrictedUser' }, 200);
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+
+      const health = await checkGoogleConnectionsHealth(fullMockEnv);
+      assert.equal(health.ga4Status, 'permission_denied');
+      assert.match(health.ga4Message, /Viewer/i);
+      assert.equal(health.gscStatus, 'permission_denied');
+      assert.equal(health.gscPermissionLevel, 'siteRestrictedUser');
+      assert.match(health.gscMessage, /Full user/i);
+
+      // Ensure no secret value leaks anywhere in the serialized health payload
+      const serialized = JSON.stringify(health);
+      assert.equal(serialized.includes('BEGIN PRIVATE KEY'), false);
+      assert.equal(serialized.includes(sentinelAccessToken), false);
+      assert.equal(serialized.includes(sentinelCronSecret), false);
+
+      // Test disabled API detection
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return makeJsonResponse({ access_token: sentinelAccessToken, expires_in: 3600 });
+        }
+        if (url.includes('analyticsdata.googleapis.com')) {
+          return makeJsonResponse(
+            { error: { message: 'Google Analytics Data API has not been used in project demo-trendkhabar-project before or it is disabled.' } },
+            403,
+          );
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+      const disabledRt = await fetchGa4RealtimeSnapshot(fullMockEnv);
+      assert.equal(disabledRt.status, 'permission_denied');
+      assert.match(disabledRt.message, /not enabled/i);
+
+      // Test 404 property URL mismatch on GSC
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return makeJsonResponse({ access_token: sentinelAccessToken, expires_in: 3600 });
+        }
+        if (url.includes('searchconsole.googleapis.com')) {
+          return makeJsonResponse({ error: { message: 'Site not found.' } }, 404);
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+      const notFoundGsc = await fetchGscSearchAnalyticsSnapshot(fullMockEnv);
+      assert.equal(notFoundGsc.status, 'error');
+      assert.match(notFoundGsc.message, /not found or unverified/i);
+    });
+
+    // 8. Successful mocked GA4 Realtime, Traffic, GSC Search Analytics (CTR math!), and Health
+    await runTest('Successful mocked GA4 and GSC responses return accurate metrics and CTR percentages', async () => {
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        if (url.includes('googletagmanager.com/gtm.js')) {
+          return new Response('/* G-RL62MVDJCM */', { status: 200 });
+        }
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return makeJsonResponse({ access_token: sentinelAccessToken, expires_in: 3600 });
+        }
+        if (url.includes(':runRealtimeReport')) {
+          const bodyStr = String(init?.body || '');
+          if (bodyStr.includes('unifiedScreenName')) {
+            return makeJsonResponse({
+              rows: [{ dimensionValues: [{ value: 'Breaking Story' }], metricValues: [{ value: '7' }] }],
+            });
+          }
+          if (bodyStr.includes('country')) {
+            return makeJsonResponse({
+              rows: [{ dimensionValues: [{ value: 'Pakistan' }], metricValues: [{ value: '5' }] }],
+            });
+          }
+          if (bodyStr.includes('deviceCategory')) {
+            return makeJsonResponse({
+              rows: [{ dimensionValues: [{ value: 'mobile' }], metricValues: [{ value: '6' }] }],
+            });
+          }
+          return makeJsonResponse({ rows: [{ metricValues: [{ value: '9' }] }] });
+        }
+        if (url.includes(':batchRunReports')) {
+          const bodyStr = String(init?.body || '');
+          if (bodyStr.includes('pagePath')) {
+            return makeJsonResponse({
+              reports: [
+                {
+                  rows: [
+                    {
+                      dimensionValues: [{ value: '/post/sample' }, { value: 'Sample Post' }],
+                      metricValues: [{ value: '120' }, { value: '80' }, { value: '4800' }],
+                    },
+                  ],
+                },
+                {
+                  rows: [
+                    {
+                      dimensionValues: [{ value: 'google' }, { value: 'organic' }],
+                      metricValues: [{ value: '60' }, { value: '55' }, { value: '90' }],
+                    },
+                  ],
+                },
+                {
+                  rows: [
+                    {
+                      dimensionValues: [{ value: 'Pakistan' }, { value: 'PK' }],
+                      metricValues: [{ value: '70' }, { value: '110' }],
+                    },
+                  ],
+                },
+                {
+                  rows: [
+                    {
+                      dimensionValues: [{ value: 'mobile' }],
+                      metricValues: [{ value: '65' }, { value: '100' }],
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          return makeJsonResponse({
+            reports: [
+              { rows: [{ metricValues: [{ value: '20' }, { value: '15' }, { value: '18' }] }] },
+              { rows: [{ metricValues: [{ value: '150' }, { value: '95' }, { value: '110' }] }] },
+              { rows: [{ metricValues: [{ value: '500' }, { value: '320' }, { value: '380' }] }] },
+            ],
+          });
+        }
+        if (url.includes('searchAnalytics/query')) {
+          const bodyStr = String(init?.body || '');
+          if (bodyStr.includes('"date"')) {
+            return makeJsonResponse({
+              rows: [
+                { keys: ['2026-12-20'], clicks: 30, impressions: 600, ctr: 0.05, position: 8.0 },
+                { keys: ['2026-12-21'], clicks: 20, impressions: 400, ctr: 0.05, position: 12.0 },
+                { keys: ['2026-12-22'], clicks: 0, impressions: 0, ctr: 0, position: 50.0 },
+              ],
+            });
+          }
+          if (bodyStr.includes('"query"')) {
+            return makeJsonResponse({
+              rows: [{ keys: ['trend khabar'], clicks: 25, impressions: 250, ctr: 0.1, position: 3.2 }],
+            });
+          }
+          return makeJsonResponse({ rows: [] });
+        }
+        if (url.endsWith('/sitemaps')) {
+          return makeJsonResponse({
+            sitemap: [
+              {
+                path: 'https://www.trendkhabar.com/sitemap.xml',
+                isPending: false,
+                warnings: '0',
+                errors: '0',
+                contents: [{ type: 'web', submitted: '28', indexed: '12' }],
+              },
+            ],
+          });
+        }
+        if (url.includes('webmasters/v3/sites/')) {
+          return makeJsonResponse({ permissionLevel: 'siteFullUser' }, 200);
+        }
+        if (url.includes('firestore.googleapis.com')) {
+          return new Response('', { status: 404 });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+
+      const health = await checkGoogleConnectionsHealth(fullMockEnv);
+      assert.equal(health.ga4Status, 'connected');
+      assert.equal(health.gscStatus, 'connected');
+      assert.equal(health.gscPermissionLevel, 'siteFullUser');
+      assert.equal(health.serviceAccountValid, true);
+      assert.equal(health.ga4PropertyIdValid, true);
+      assert.equal(health.gtmHasGa4, true);
+      assert.deepEqual(health.envDiagnostics, {
+        GOOGLE_SERVICE_ACCOUNT_JSON: true,
+        GA4_PROPERTY_ID: true,
+        GA4_MEASUREMENT_ID: true,
+        GSC_SITE_URL: true,
+        CRON_SECRET: true,
+        APP_URL: true,
+      });
+
+      const rt = await fetchGa4RealtimeSnapshot(fullMockEnv);
+      assert.equal(rt.status, 'ok');
+      assert.equal(rt.activeUsers, 9);
+      assert.equal(rt.topPages[0].title, 'Breaking Story');
+      assert.equal(rt.topCountries[0].country, 'Pakistan');
+
+      const tr = await fetchGa4TrafficSnapshot(fullMockEnv);
+      assert.equal(tr.status, 'ok');
+      assert.equal(tr.periods.last28d.views, 500);
+      assert.equal(tr.periods.last28d.users, 320);
+      assert.equal(tr.periods.last28d.sessions, 380);
+      assert.equal(tr.topArticles[0].avgEngagementSeconds, 60);
+
+      const gsc = await fetchGscSearchAnalyticsSnapshot(fullMockEnv);
+      assert.equal(gsc.status, 'ok');
+      assert.equal(gsc.totals.clicks, 50);
+      assert.equal(gsc.totals.impressions, 1000);
+      assert.equal(gsc.totals.ctr, 5); // 5.00%, NOT 0.05 or 500!
+      assert.equal(gsc.totals.position, 9.6); // (8*600 + 12*400) / 1000 = 9.6 (zero-imp day ignored!)
+
+      const sitemaps = await fetchGscSitemapsStatus(fullMockEnv);
+      assert.equal(sitemaps.status, 'ok');
+      assert.equal(sitemaps.items[0].submittedCount, 28);
+      assert.equal(sitemaps.items[0].indexedCount, 12);
+
+      // Verify loadCachedSeoReport returns not_synced & syncedAtMs: 0 instead of fake ok/now
+      const cached = await loadCachedSeoReport({ env: fullMockEnv });
+      assert.equal(cached.syncedAtMs, 0);
+      assert.equal(cached.traffic.status, 'not_synced');
+      assert.equal(cached.search.status, 'not_synced');
+      assert.equal(cached.indexing.status, 'not_synced');
+      assert.equal(cached.sitemaps.status, 'not_synced');
+    });
+
+    // 10. Partial breakdown failure surfaces warning in GA4 & GSC messages
+    await runTest('Partial breakdown failures are surfaced in status messages', async () => {
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return makeJsonResponse({ access_token: sentinelAccessToken, expires_in: 3600 });
+        }
+        if (url.includes('searchAnalytics/query')) {
+          const bodyStr = String(init?.body || '');
+          if (bodyStr.includes('"date"')) {
+            return makeJsonResponse({ rows: [{ keys: ['2026-12-21'], clicks: 5, impressions: 100, ctr: 0.05, position: 7 }] });
+          }
+          return makeJsonResponse({ error: { message: 'backendError' } }, 500);
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+      const gsc = await fetchGscSearchAnalyticsSnapshot(fullMockEnv);
+      assert.equal(gsc.status, 'ok');
+      assert.match(gsc.message, /unavailable breakdowns/i);
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+    clearGoogleTokenCacheForTesting();
+  }
+
+  console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
+  if (failed > 0) {
+    process.exit(1);
+  }
+}
+
+void main();

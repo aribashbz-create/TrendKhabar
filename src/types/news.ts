@@ -260,16 +260,38 @@ export interface ArticleComment {
 export type ConnectionStatusKind =
   | 'connected'
   | 'unconfigured'
+  | 'invalid_credentials'
   | 'permission_denied'
+  | 'api_unavailable'
   | 'error';
 
-export type ReportSectionStatus = 'ok' | 'unconfigured' | 'permission_denied' | 'error';
+export type ReportSectionStatus =
+  | 'ok'
+  | 'unconfigured'
+  | 'invalid_credentials'
+  | 'permission_denied'
+  | 'api_unavailable'
+  | 'not_synced'
+  | 'error';
+
+export type GoogleEnvVarName =
+  | 'GOOGLE_SERVICE_ACCOUNT_JSON'
+  | 'GA4_PROPERTY_ID'
+  | 'GA4_MEASUREMENT_ID'
+  | 'GSC_SITE_URL'
+  | 'CRON_SECRET'
+  | 'APP_URL';
+
+export type EnvPresenceDiagnostics = Record<GoogleEnvVarName, boolean>;
 
 export interface GoogleIntegrationHealth {
   serviceAccountConfigured: boolean;
+  serviceAccountValid?: boolean;
   serviceAccountEmail: string | null;
+  serviceAccountProjectId?: string | null;
   serviceAccountError: string | null;
   ga4PropertyId: string;
+  ga4PropertyIdValid?: boolean;
   ga4MeasurementId: string;
   gtmContainerId: string;
   gtmHasGa4: boolean;
@@ -277,8 +299,13 @@ export interface GoogleIntegrationHealth {
   ga4Status: ConnectionStatusKind;
   ga4Message: string;
   gscSiteUrl: string;
+  gscSiteUrlSource?: 'env' | 'settings' | 'default';
+  gscPermissionLevel?: string | null;
   gscStatus: ConnectionStatusKind;
   gscMessage: string;
+  cronSecretConfigured?: boolean;
+  appUrlConfigured?: boolean;
+  envDiagnostics?: EnvPresenceDiagnostics;
   checkedAtMs: number;
 }
 
