@@ -1551,6 +1551,7 @@ function toPublicArticle(
   catMap: Map<string, Category>,
   nowMs: number,
   settings: FirestoreSiteSettings,
+  includeBodyHtml = true,
 ): Article {
   const expiresMs = post.trendingExpiresAtMs || 0;
   const startedMs = post.trendingStartedAtMs || 0;
@@ -1575,11 +1576,11 @@ function toPublicArticle(
   const createdMs = Date.parse(post.createdAtIso) || nowMs;
   const effectivePublishedMs = post.publishedAtMs > 0 ? post.publishedAtMs : createdMs;
   const cleanedCaption = cleanImageCaption(post.featuredImageAlt);
-  const sanitizedContent = cleanArticleBodyHtml(
-    post.content,
-    post.title,
-    post.featuredImageAlt,
-  );
+  // Listing cards and shared bootstrap data only need excerpts and metadata.
+  // Avoid sanitizing and serializing full article bodies into every repeated SSR list.
+  const sanitizedContent = includeBodyHtml
+    ? cleanArticleBodyHtml(post.content, post.title, post.featuredImageAlt)
+    : '';
   const resolvedAuthor = resolvePostAuthor(post, settings);
 
   return {
@@ -1759,7 +1760,9 @@ export function buildSsrPayloadForRequest(
   const { pathname, search, params } = parseReqUrl(reqPath);
   const catList = snap.categories.map(toPublicCategory);
   const catMap = new Map(catList.map((c) => [c.slug, c]));
-  const published = snap.posts.map((p) => toPublicArticle(p, catMap, nowMs, snap.settings));
+  // Most SSR routes render article previews. Keep those payloads lightweight;
+  // only the requested article detail below receives the full sanitized body.
+  const published = snap.posts.map((p) => toPublicArticle(p, catMap, nowMs, snap.settings, false));
   const bootstrap = buildBootstrapFromSnapshot(snap, published);
 
   let route: SsrRouteData = { kind: 'not-found' };
@@ -1848,10 +1851,13 @@ export function buildSsrPayloadForRequest(
     const slug = safeDecodeSegment(
       pathname.replace(/^\/(post|news|article|blog)\//, '').split('/')[0] || '',
     ).toLowerCase();
-    const target = published.find((a) => a.slug === slug) || null;
-    if (!target) {
+    const targetPost = snap.posts.find((p) => p.slug === slug) || null;
+    if (!targetPost) {
       route = { kind: 'article', slug, data: null };
     } else {
+      // The active article page needs its body for SSR and React hydration.
+      // Related, trending, previous/next, and ticker entries remain body-free previews.
+      const target = toPublicArticle(targetPost, catMap, nowMs, snap.settings, true);
       const enrichedTarget: Article = {
         ...target,
         content: appendContextualLinksToBodyHtml(target.content, target, published, catList),
