@@ -121,6 +121,14 @@ export function StaticPage({
           heading: 'Single-Publisher Accountability',
           body: 'Every report published on this platform passes through our central editorial office. We do not host unvetted user submissions or sponsored native advertisements disguised as reporting.',
         },
+        {
+          heading: 'Our Coverage and Reporting Process',
+          body: 'Our newsroom covers developments that have a clear public-interest angle, including government decisions, economic changes, technology, science, education, health, sports and culture. Coverage is selected for relevance to readers rather than simply for the volume of updates. Reports should identify the central development, explain the context readers need, distinguish confirmed facts from claims, and link or attribute information to the institutions and sources on which the report relies.',
+        },
+        {
+          heading: 'Ownership, Funding and Accountability',
+          body: `Trend Khabar is operated as an independent digital publication. Editorial decisions are intended to remain separate from commercial relationships. Where a story involves a material conflict of interest, relevant context should be disclosed to readers. Readers can use the newsroom contact channel to raise factual concerns, request clarification, or report a potential conflict. The publication does not claim that every report is original on-the-ground reporting; readers should consult each article's attribution and source references to understand the basis of its claims.`,
+        },
       ],
     },
     contact: {
@@ -130,6 +138,14 @@ export function StaticPage({
         {
           heading: 'Editorial Tips & Corrections',
           body: 'We welcome verifiable news tips, official press documentation, and factual correction requests. Our senior editorial desk reviews every submission promptly.',
+        },
+        {
+          heading: 'What to Include in a News Tip',
+          body: 'For a useful tip, include the date and location of the event, the people or institutions involved, a concise explanation of what happened, and links to original documents or official statements where available. Clearly distinguish what you personally witnessed from information you received from someone else. Do not email passwords, private account credentials, highly sensitive personal records, or material you are not authorized to share.',
+        },
+        {
+          heading: 'Corrections and Follow-up',
+          body: 'When requesting a correction, include the article URL, the exact statement you believe is inaccurate, and a reliable source that supports the correction. General feedback, interview requests, press releases and syndication inquiries should identify the relevant organization and a reply contact. Submissions are reviewed by the newsroom; sending a message does not guarantee publication or an individual response.',
         },
       ],
     },
@@ -200,6 +216,18 @@ export function StaticPage({
           heading: 'Permitted Use',
           body: 'Automated scraping, republication of full articles without written licensing, or misrepresentation of our reporting is prohibited.',
         },
+        {
+          heading: 'Accuracy and Editorial Responsibility',
+          body: `Readers may quote short extracts for commentary, criticism or reporting when the quotation is proportionate, accurately reproduced, attributed to Trend Khabar, and linked to the original article. Republishing a complete article, removing attribution, altering a report in a misleading way, or presenting our material as another publisher's work is not permitted without written authorization where required by law.`,
+        },
+        {
+          heading: 'Reader Conduct and Submissions',
+          body: 'Do not use the website to submit unlawful, threatening, defamatory, harassing, deceptive, or privacy-invasive material. Do not attempt to disrupt the website, bypass access controls, probe private systems, or upload malicious code. You are responsible for ensuring that material you send to the newsroom is accurate to the best of your knowledge and that you have the right to share it.',
+        },
+        {
+          heading: 'External Links and Availability',
+          body: 'Articles may link to government agencies, research institutions, public records, and other third-party websites for context. Trend Khabar does not control those websites and cannot guarantee their availability or content. Website features may be updated, suspended, or changed for maintenance, security, or editorial reasons.',
+        },
       ],
     },
     disclaimer: {
@@ -214,6 +242,18 @@ export function StaticPage({
         {
           heading: 'External References',
           body: 'Articles may reference external institutional reports or public registries. We are not responsible for the ongoing availability or content of third-party websites.',
+        },
+        {
+          heading: 'Sources, Estimates and Changing Information',
+          body: 'News reports can describe developing events, preliminary estimates, proposals, forecasts, or statements that may later be revised. We aim to identify the source and status of material claims and to update reports when reliable new information becomes available. Readers should check the publication time, update note, and linked primary material before relying on time-sensitive information.',
+        },
+        {
+          heading: 'No Professional Advice',
+          body: 'Content about markets, taxes, public benefits, health, law, technology, or public policy is general reporting and explanation, not a substitute for advice from a qualified professional who understands an individual situation. Do not make medical, legal, financial, or safety decisions solely on the basis of a news article. Verify important details with the responsible public authority or a qualified adviser.',
+        },
+        {
+          heading: 'Corrections and Third-Party Material',
+          body: `If you identify a factual error, contact the newsroom with the article link and supporting evidence. Quotations, documents, data, and links from outside organizations remain subject to their original context and may change after publication. The inclusion of a third-party source does not mean that Trend Khabar endorses every statement or service on that source's website.`,
         },
       ],
     },
