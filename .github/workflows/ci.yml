@@ -35,6 +35,9 @@ jobs:
       - name: Firestore rules static security checks
         run: bun run test:rules
 
+      - name: Google Analytics and Search Console integration tests
+        run: bun run test:google-integrations
+
       - name: TypeScript check
         run: bun run typecheck
 
