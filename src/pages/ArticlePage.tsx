@@ -395,8 +395,7 @@ export function ArticlePage({
 
             {/* Meta & Social Action Bar */}
             <div className="py-4 border-y border-black/8 mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-start gap-3.5 text-sm font-medium text-[#777489]">
-                <div className="space-y-1 min-w-0">
+              <div className="space-y-1 min-w-0 text-sm font-medium text-[#777489]">
                   <div className="text-[#17152B] font-bold text-base">
                     By{' '}
                     <Link
@@ -434,7 +433,6 @@ export function ArticlePage({
                       {article.viewsCount.toLocaleString('en-US')} reads
                     </span>
                   </div>
-                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
