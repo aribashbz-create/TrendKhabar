@@ -1058,9 +1058,9 @@ export async function getOrCreateAdminProfile(user: {
   const adminUser = await assertFirebaseAdminWrite();
   if (adminUser.uid !== user.uid) {
     throw new FirebaseAdminAuthError(
-    'The requested Admin profile does not match the active authenticated account.',
-    'unauthorized-account',
-    user.email || null,
+      'The requested Admin profile does not match the active authenticated account.',
+      'unauthorized-account',
+      user.email || null,
     );
   }
 
@@ -1096,13 +1096,13 @@ export async function getOrCreateAdminProfile(user: {
       title: data.title,
       bio: data.bio || DEFAULT_PUBLIC_AUTHOR.bio,
     };
-    }
+  }
 
-    const initialName =
+  const initialName =
     adminUser.displayName && !isGenericAdminAuthor(adminUser.displayName)
       ? adminUser.displayName
       : DEFAULT_PUBLIC_AUTHOR.name;
-    const initial = {
+  const initial = {
     uid: adminUser.uid,
     email: PUBLIC_EDITORIAL_EMAIL,
     fullName: initialName.slice(0, BLUEPRINT_LIMITS.displayNameMaxLength),
@@ -1111,13 +1111,15 @@ export async function getOrCreateAdminProfile(user: {
     photoURL: (adminUser.photoURL || DEFAULT_PUBLIC_AUTHOR.photo).slice(0, 1000),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-    };
-    try {
+  };
+
+  try {
     await setDoc(ref, initial);
-    } catch (error) {
+  } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
-    }
-    return {
+  }
+
+  return {
     id: adminUser.uid,
     uid: adminUser.uid,
     email: initial.email,
@@ -1126,7 +1128,7 @@ export async function getOrCreateAdminProfile(user: {
     role: 'admin',
     title: initial.title,
     bio: initial.bio,
-    };
+  };
 }
 export async function updateAdminProfileRecord(
   user: { uid: string; photoURL?: string | null },
