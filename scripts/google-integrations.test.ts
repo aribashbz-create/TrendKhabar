@@ -14,12 +14,15 @@ import {
   fetchGscSearchAnalyticsSnapshot,
   fetchGscSitemapsStatus,
   getEnvPresenceDiagnostics,
+  inspectRecentArticlesInGsc,
   isValidGa4PropertyId,
   loadCachedSeoReport,
   parseServiceAccountJson,
   resolveGoogleEnvConfig,
+  submitSitemapsToGsc,
   validateAndImportServiceAccountKey,
 } from '../server/googleAnalyticsGsc.ts';
+import { classifyGscSubmissionFailure } from '../src/lib/indexingClient.ts';
 
 function arrayBufferToPem(buf: ArrayBuffer, label: string): string {
   const bytes = new Uint8Array(buf);
@@ -528,6 +531,202 @@ async function main() {
       const gsc = await fetchGscSearchAnalyticsSnapshot(fullMockEnv);
       assert.equal(gsc.status, 'ok');
       assert.match(gsc.message, /unavailable breakdowns/i);
+    });
+
+    // 11. submitSitemapsToGsc + classifyGscSubmissionFailure error classifications
+    await runTest('submitSitemapsToGsc and classifyGscSubmissionFailure distinguish 401, 403, 404, 429, 5xx, network, and OAuth outages', async () => {
+      const origin = 'https://www.trendkhabar.com';
+
+      const unconfigured = await submitSitemapsToGsc(origin, 'test-unconfigured', {});
+      assert.equal(unconfigured.sitemaps.every((s) => !s.ok && s.statusCode === 0 && s.retryable === false), true);
+      assert.equal(classifyGscSubmissionFailure(unconfigured).gscStatus, 'unconfigured');
+
+      const invalidSa = await submitSitemapsToGsc(origin, 'test-bad-sa', {
+        ...fullMockEnv,
+        GOOGLE_SERVICE_ACCOUNT_JSON: '{invalid-json',
+      });
+      assert.equal(invalidSa.sitemaps.every((s) => !s.ok && s.statusCode === 0 && s.retryable === false), true);
+      assert.equal(classifyGscSubmissionFailure(invalidSa).gscStatus, 'auth_error');
+
+      const statusCases: Array<{
+        label: string;
+        httpStatus?: number;
+        throwNetwork?: boolean;
+        oauthStatus?: number;
+        expectedStatusCode: number;
+        expectedRetryable: boolean;
+        expectedOutcome: ReturnType<typeof classifyGscSubmissionFailure>['gscStatus'];
+      }> = [
+        { label: '401', httpStatus: 401, expectedStatusCode: 401, expectedRetryable: false, expectedOutcome: 'auth_error' },
+        { label: '403', httpStatus: 403, expectedStatusCode: 403, expectedRetryable: false, expectedOutcome: 'auth_error' },
+        { label: '404', httpStatus: 404, expectedStatusCode: 404, expectedRetryable: false, expectedOutcome: 'error' },
+        { label: '429', httpStatus: 429, expectedStatusCode: 429, expectedRetryable: true, expectedOutcome: 'rate_limited' },
+        { label: '503', httpStatus: 503, expectedStatusCode: 503, expectedRetryable: true, expectedOutcome: 'api_unavailable' },
+        { label: 'network', throwNetwork: true, expectedStatusCode: 0, expectedRetryable: true, expectedOutcome: 'api_unavailable' },
+        { label: 'oauth-503', oauthStatus: 503, expectedStatusCode: 503, expectedRetryable: true, expectedOutcome: 'api_unavailable' },
+        { label: 'oauth-400', oauthStatus: 400, expectedStatusCode: 400, expectedRetryable: false, expectedOutcome: 'auth_error' },
+      ];
+
+      for (const tc of statusCases) {
+        clearGoogleTokenCacheForTesting();
+        globalThis.fetch = async (input) => {
+          const url = String(input);
+          if (url.includes('oauth2.googleapis.com/token')) {
+            if (tc.oauthStatus) {
+              return makeJsonResponse({ error: 'oauth_failure', error_description: `OAuth ${tc.oauthStatus}` }, tc.oauthStatus);
+            }
+            return makeJsonResponse({ access_token: sentinelAccessToken, expires_in: 3600 });
+          }
+          if (url.includes('/sitemaps/')) {
+            if (tc.throwNetwork) {
+              throw new TypeError('fetch failed');
+            }
+            return makeJsonResponse({ error: { message: `Mock HTTP ${tc.httpStatus}` } }, tc.httpStatus || 500);
+          }
+          throw new Error(`Unexpected fetch (${tc.label}): ${url}`);
+        };
+
+        const entry = await submitSitemapsToGsc(origin, `test-${tc.label}`, fullMockEnv);
+        assert.equal(entry.sitemaps.length, 2, `${tc.label}: expected 2 sitemaps`);
+        for (const item of entry.sitemaps) {
+          assert.equal(item.ok, false, `${tc.label}: expected ok=false`);
+          assert.equal(item.statusCode, tc.expectedStatusCode, `${tc.label}: unexpected statusCode`);
+          assert.equal(item.retryable, tc.expectedRetryable, `${tc.label}: unexpected retryable`);
+        }
+        const classified = classifyGscSubmissionFailure(entry);
+        assert.equal(classified.gscStatus, tc.expectedOutcome, `${tc.label}: unexpected gscStatus`);
+      }
+    });
+
+    // 12. fetchGscSitemapsStatus error classifications
+    await runTest('fetchGscSitemapsStatus accurately classifies 401, 403, 404, 429, 5xx, network, and invalid JSON', async () => {
+      const badSa = await fetchGscSitemapsStatus({
+        ...fullMockEnv,
+        GOOGLE_SERVICE_ACCOUNT_JSON: '{bad-json',
+      });
+      assert.equal(badSa.status, 'invalid_credentials');
+
+      const cases: Array<{
+        label: string;
+        httpStatus?: number;
+        throwNetwork?: boolean;
+        oauthStatus?: number;
+        expectedStatus: string;
+      }> = [
+        { label: '401', httpStatus: 401, expectedStatus: 'invalid_credentials' },
+        { label: '403', httpStatus: 403, expectedStatus: 'permission_denied' },
+        { label: '404', httpStatus: 404, expectedStatus: 'error' },
+        { label: '429', httpStatus: 429, expectedStatus: 'api_unavailable' },
+        { label: '503', httpStatus: 503, expectedStatus: 'api_unavailable' },
+        { label: 'network', throwNetwork: true, expectedStatus: 'api_unavailable' },
+        { label: 'oauth-401', oauthStatus: 401, expectedStatus: 'invalid_credentials' },
+        { label: 'oauth-503', oauthStatus: 503, expectedStatus: 'api_unavailable' },
+      ];
+
+      for (const tc of cases) {
+        clearGoogleTokenCacheForTesting();
+        globalThis.fetch = async (input) => {
+          const url = String(input);
+          if (url.includes('oauth2.googleapis.com/token')) {
+            if (tc.oauthStatus) {
+              return makeJsonResponse({ error: 'oauth_failure', error_description: `OAuth ${tc.oauthStatus}` }, tc.oauthStatus);
+            }
+            return makeJsonResponse({ access_token: sentinelAccessToken, expires_in: 3600 });
+          }
+          if (url.endsWith('/sitemaps')) {
+            if (tc.throwNetwork) {
+              throw new TypeError('fetch failed');
+            }
+            return makeJsonResponse({ error: { message: `Mock HTTP ${tc.httpStatus}` } }, tc.httpStatus || 500);
+          }
+          throw new Error(`Unexpected fetch (${tc.label}): ${url}`);
+        };
+
+        const result = await fetchGscSitemapsStatus(fullMockEnv);
+        assert.equal(result.status, tc.expectedStatus, `${tc.label}: unexpected status`);
+      }
+    });
+
+    // 13. inspectRecentArticlesInGsc error classifications
+    await runTest('inspectRecentArticlesInGsc accurately classifies 401, 403, 404, 429, 5xx, network, and invalid JSON', async () => {
+      const recentArticles = [
+        { slug: 'recent-story-one', title: 'Recent Story One', publishedAtMs: Date.now() - 3_600_000 },
+      ];
+      const origin = 'https://www.trendkhabar.com';
+
+      const badSa = await inspectRecentArticlesInGsc(recentArticles, origin, {
+        ...fullMockEnv,
+        GOOGLE_SERVICE_ACCOUNT_JSON: '{bad-json',
+      });
+      assert.equal(badSa.status, 'invalid_credentials');
+
+      const cases: Array<{
+        label: string;
+        httpStatus?: number;
+        throwNetwork?: boolean;
+        oauthStatus?: number;
+        expectedStatus: string;
+        expectItems: boolean;
+      }> = [
+        { label: '401', httpStatus: 401, expectedStatus: 'invalid_credentials', expectItems: false },
+        { label: '403', httpStatus: 403, expectedStatus: 'permission_denied', expectItems: false },
+        { label: '404', httpStatus: 404, expectedStatus: 'error', expectItems: true },
+        { label: '429', httpStatus: 429, expectedStatus: 'api_unavailable', expectItems: true },
+        { label: '503', httpStatus: 503, expectedStatus: 'api_unavailable', expectItems: true },
+        { label: 'network', throwNetwork: true, expectedStatus: 'api_unavailable', expectItems: true },
+        { label: 'oauth-401', oauthStatus: 401, expectedStatus: 'invalid_credentials', expectItems: false },
+        { label: 'oauth-503', oauthStatus: 503, expectedStatus: 'api_unavailable', expectItems: false },
+      ];
+
+      for (const tc of cases) {
+        clearGoogleTokenCacheForTesting();
+        globalThis.fetch = async (input) => {
+          const url = String(input);
+          if (url.includes('oauth2.googleapis.com/token')) {
+            if (tc.oauthStatus) {
+              return makeJsonResponse({ error: 'oauth_failure', error_description: `OAuth ${tc.oauthStatus}` }, tc.oauthStatus);
+            }
+            return makeJsonResponse({ access_token: sentinelAccessToken, expires_in: 3600 });
+          }
+          if (url.includes('urlInspection/index:inspect')) {
+            if (tc.throwNetwork) {
+              throw new TypeError('fetch failed');
+            }
+            return makeJsonResponse({ error: { message: `Mock HTTP ${tc.httpStatus}` } }, tc.httpStatus || 500);
+          }
+          throw new Error(`Unexpected fetch (${tc.label}): ${url}`);
+        };
+
+        const result = await inspectRecentArticlesInGsc(recentArticles, origin, fullMockEnv);
+        assert.equal(result.status, tc.expectedStatus, `${tc.label}: unexpected status`);
+        assert.equal(result.items.length > 0, tc.expectItems, `${tc.label}: unexpected items length`);
+      }
+
+      // Also verify a successful inspection response still classifies properly
+      clearGoogleTokenCacheForTesting();
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return makeJsonResponse({ access_token: sentinelAccessToken, expires_in: 3600 });
+        }
+        if (url.includes('urlInspection/index:inspect')) {
+          return makeJsonResponse({
+            inspectionResult: {
+              indexStatusResult: {
+                verdict: 'PASS',
+                coverageState: 'Submitted and indexed',
+                pageFetchState: 'SUCCESSFUL',
+                robotsTxtState: 'ALLOWED',
+              },
+            },
+          });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+      const okResult = await inspectRecentArticlesInGsc(recentArticles, origin, fullMockEnv);
+      assert.equal(okResult.status, 'ok');
+      assert.equal(okResult.items.length, 1);
+      assert.equal(okResult.items[0].status, 'indexed');
     });
   } finally {
     globalThis.fetch = origFetch;

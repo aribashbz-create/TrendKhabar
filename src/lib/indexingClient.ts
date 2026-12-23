@@ -81,12 +81,12 @@ export interface SitemapSyncOutcome {
   ok: boolean;
   cacheInvalidated: boolean;
   sitemapSynced: boolean;
-  gscStatus: 'ok' | 'unconfigured' | 'auth_error' | 'rate_limited' | 'error';
+  gscStatus: 'ok' | 'unconfigured' | 'auth_error' | 'rate_limited' | 'api_unavailable' | 'error';
   message: string;
   gsc?: SitemapSubmissionLogEntry | null;
 }
 
-function classifyGscSubmissionFailure(entry: SitemapSubmissionLogEntry | null | undefined): {
+export function classifyGscSubmissionFailure(entry: SitemapSubmissionLogEntry | null | undefined): {
   gscStatus: SitemapSyncOutcome['gscStatus'];
   message: string;
 } {
@@ -111,8 +111,41 @@ function classifyGscSubmissionFailure(entry: SitemapSubmissionLogEntry | null | 
     };
   }
   if (
-    failed.some((item) => item.statusCode === 401 || item.statusCode === 403) ||
-    /oauth|authentication|permission/i.test(firstError)
+    failed.some((item) => item.statusCode === 401 || item.statusCode === 403)
+  ) {
+    return {
+      gscStatus: 'auth_error',
+      message: `GSC authentication/permission error: ${firstError}`,
+    };
+  }
+  if (
+    failed.some((item) => item.statusCode === 0) &&
+    /secret not configured|gsc_site_url not configured/i.test(firstError)
+  ) {
+    return {
+      gscStatus: 'unconfigured',
+      message: `GSC submission skipped (missing configuration): ${firstError}`,
+    };
+  }
+  if (
+    failed.some((item) => item.statusCode >= 500 || (item.statusCode === 0 && item.retryable === true)) ||
+    failed.some(
+      (item) =>
+        item.statusCode === 0 &&
+        /temporarily unavailable|unreachable|network error|timeout|aborted|fetch failed|econn/i.test(
+          item.error || '',
+        ),
+    )
+  ) {
+    return {
+      gscStatus: 'api_unavailable',
+      message: `GSC temporarily unavailable (retryable): ${firstError}`,
+    };
+  }
+  if (
+    /oauth authentication failed|authentication error|permission denied|invalid_grant|not valid json|missing a valid|private_key/i.test(
+      firstError,
+    )
   ) {
     return {
       gscStatus: 'auth_error',
@@ -160,6 +193,15 @@ export async function triggerSitemapSyncAndSubmit(
           message: `SEO sync rate-limited or quota exceeded (HTTP 429)${detail}`,
         };
       }
+      if (res.status >= 500) {
+        return {
+          ok: false,
+          cacheInvalidated: false,
+          sitemapSynced: false,
+          gscStatus: 'api_unavailable',
+          message: `SEO cache/sitemap sync temporarily unavailable (HTTP ${res.status})${detail}`,
+        };
+      }
       return {
         ok: false,
         cacheInvalidated: false,
@@ -179,13 +221,25 @@ export async function triggerSitemapSyncAndSubmit(
 
     if (data.gscError) {
       const isRate = /429|quota|rate limit/i.test(data.gscError);
+      const isUnavailable =
+        /temporarily unavailable|unreachable|network|timeout|aborted|fetch failed|\b5\d\d\b/i.test(
+          data.gscError,
+        );
       const isAuth = /401|403|oauth|auth|permission/i.test(data.gscError);
       const isMissing = /not configured|missing/i.test(data.gscError);
       return {
         ok: false,
         cacheInvalidated,
         sitemapSynced: false,
-        gscStatus: isRate ? 'rate_limited' : isAuth ? 'auth_error' : isMissing ? 'unconfigured' : 'error',
+        gscStatus: isRate
+          ? 'rate_limited'
+          : isUnavailable
+            ? 'api_unavailable'
+            : isAuth
+              ? 'auth_error'
+              : isMissing
+                ? 'unconfigured'
+                : 'error',
         message: data.gscError,
         gsc: data.gsc ?? null,
       };
@@ -205,7 +259,7 @@ export async function triggerSitemapSyncAndSubmit(
       ok: false,
       cacheInvalidated: false,
       sitemapSynced: false,
-      gscStatus: 'error',
+      gscStatus: 'api_unavailable',
       message: err instanceof Error ? err.message : 'Unable to reach SEO sync endpoint.',
     };
   }

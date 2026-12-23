@@ -229,11 +229,18 @@ async function handleApi(context: PagesContext): Promise<Response> {
   if (pathname === '/api/seo/invalidate-cache' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
     if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const parsedBody = await readBoundedJsonBody(request);
+    if (parsedBody.error === 'too-large') {
+      return json({ error: 'Request body is too large.' }, 413);
+    }
+    if (parsedBody.error === 'invalid') {
+      return json({ error: 'Invalid JSON request body.' }, 400);
+    }
+    const body = parsedBody.data as { submitGsc?: unknown; trigger?: unknown };
     invalidateSeoSnapshotCache();
 
     let gscResult: unknown = null;
     let gscError: string | undefined;
-    const body = (await request.json().catch(() => ({}))) as { submitGsc?: boolean; trigger?: string };
     const shouldSubmitGsc = url.searchParams.get('submitGsc') === '1' || Boolean(body.submitGsc);
     if (shouldSubmitGsc) {
       try {
@@ -325,11 +332,18 @@ async function handleApi(context: PagesContext): Promise<Response> {
   if (pathname === '/api/admin/gsc/submit-sitemaps' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
     if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const parsedBody = await readBoundedJsonBody(request);
+    if (parsedBody.error === 'too-large') {
+      return json({ error: 'Request body is too large.' }, 413);
+    }
+    if (parsedBody.error === 'invalid') {
+      return json({ error: 'Invalid JSON request body.' }, 400);
+    }
     try {
       invalidateSeoSnapshotCache();
       const snap = await getPublicSeoSnapshot().catch(() => null);
-      const body = (await request.json().catch(() => ({}))) as { trigger?: string };
-      const trigger = typeof body?.trigger === 'string' ? body.trigger : 'manual';
+      const body = parsedBody.data as { trigger?: unknown };
+      const trigger = typeof body.trigger === 'string' ? body.trigger : 'manual';
       const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
       await appendSitemapSubmissionLog(entry, {
         adminBearerHeader: request.headers.get('Authorization') || undefined,
@@ -542,6 +556,10 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     !pathname.startsWith('/assets/') &&
     !/\.(?:xml|txt)$/i.test(pathname);
 
+  const isAdminCaseMismatch =
+    /^\/admin(?:\/|$)/i.test(pathname) && pathname !== pathname.toLowerCase();
+  const canonicalPathname = isAdminCaseMismatch ? pathname.toLowerCase() : pathname;
+
   let needsRedirect = false;
   if (url.hostname.toLowerCase() === 'trendkhabar.com') {
     url.protocol = 'https:';
@@ -553,16 +571,19 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     needsRedirect = true;
   }
   if (isTrailingSlashRedirectable) {
-    url.pathname = pathname;
+    url.pathname = canonicalPathname;
     needsRedirect = true;
   }
   if (needsRedirect) {
+    if (isAdminCaseMismatch) {
+      url.pathname = canonicalPathname;
+    }
     return Response.redirect(url.toString(), 301);
   }
 
   // Admin routes are case-insensitive, but always use the canonical lowercase URL.
-  if (/^\/admin(?:\/|$)/i.test(pathname) && pathname !== pathname.toLowerCase()) {
-    url.pathname = url.pathname.toLowerCase();
+  if (isAdminCaseMismatch) {
+    url.pathname = canonicalPathname;
     return Response.redirect(url.toString(), 308);
   }
 

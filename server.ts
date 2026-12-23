@@ -62,13 +62,20 @@ app.use((req, res, next) => {
     !rawPath.startsWith('/assets/') &&
     !/\.(?:xml|txt)\/$/i.test(rawPath);
   const normalizedPath = hasTrailingSlash ? rawPath.replace(/\/+$/, '') || '/' : rawPath;
+  const isAdminCaseMismatch =
+    /^\/admin(?:\/|$)/i.test(normalizedPath) && normalizedPath !== normalizedPath.toLowerCase();
+  const canonicalPath = isAdminCaseMismatch ? normalizedPath.toLowerCase() : normalizedPath;
 
   if (hostname === 'trendkhabar.com' || (hostname === 'www.trendkhabar.com' && proto === 'http')) {
-    res.redirect(301, `${CANONICAL_ORIGIN}${normalizedPath}${search}`);
+    res.redirect(301, `${CANONICAL_ORIGIN}${canonicalPath}${search}`);
     return;
   }
   if (hasTrailingSlash) {
-    res.redirect(301, `${normalizedPath}${search}`);
+    res.redirect(301, `${canonicalPath}${search}`);
+    return;
+  }
+  if (isAdminCaseMismatch) {
+    res.redirect(308, `${canonicalPath}${search}`);
     return;
   }
   next();
@@ -503,7 +510,12 @@ app.get('/robots.txt', (req, res) => {
     .status(200)
     .set({
       'Content-Type': 'text/plain; charset=utf-8',
-      'Cache-Control': 'public, max-age=300',
+      // Keep robots.txt changes immediately visible after deployment, matching functions/[[path]].ts.
+      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+      'CDN-Cache-Control': 'no-store',
+      'Cloudflare-CDN-Cache-Control': 'no-store',
+      Pragma: 'no-cache',
+      Expires: '0',
     })
     .send(buildRobotsTxt(getBaseUrl(req)));
 });

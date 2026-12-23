@@ -1148,7 +1148,7 @@ export async function submitSitemapsToGsc(
     return {
       timestampMs,
       trigger,
-      sitemaps: feedUrls.map((url) => ({ url, ok: false, statusCode: 0, error: reason })),
+      sitemaps: feedUrls.map((url) => ({ url, ok: false, statusCode: 0, error: reason, retryable: false })),
     };
   }
 
@@ -1161,7 +1161,7 @@ export async function submitSitemapsToGsc(
     return {
       timestampMs,
       trigger,
-      sitemaps: feedUrls.map((url) => ({ url, ok: false, statusCode: 0, error: reason })),
+      sitemaps: feedUrls.map((url) => ({ url, ok: false, statusCode: 0, error: reason, retryable: false })),
     };
   }
 
@@ -1170,16 +1170,22 @@ export async function submitSitemapsToGsc(
     token = await getGoogleAccessToken(sa, GSC_SCOPE);
   } catch (err) {
     const statusCode = err instanceof GoogleOAuthError ? err.statusCode : 0;
+    const isUnavailable = !(err instanceof GoogleOAuthError) || err.kind === 'api_unavailable';
     const rawMsg = err instanceof Error ? err.message : 'Google OAuth token exchange failed.';
-    const reason =
-      err instanceof GoogleOAuthError && err.kind === 'api_unavailable'
-        ? `Google OAuth temporarily unavailable: ${rawMsg}`
-        : `Google OAuth authentication failed: ${rawMsg}`;
+    const reason = isUnavailable
+      ? `Google OAuth temporarily unavailable: ${rawMsg}`
+      : `Google OAuth authentication failed: ${rawMsg}`;
     console.error(`[TrendKhabar GSC Sitemap Submit] OAuth failed (${trigger}): ${reason}`);
     return {
       timestampMs,
       trigger,
-      sitemaps: feedUrls.map((url) => ({ url, ok: false, statusCode, error: reason })),
+      sitemaps: feedUrls.map((url) => ({
+        url,
+        ok: false,
+        statusCode,
+        error: reason,
+        retryable: isUnavailable,
+      })),
     };
   }
 
@@ -1199,20 +1205,26 @@ export async function submitSitemapsToGsc(
         }
         const body = await res.text().catch(() => '');
         const parsedMsg = parseGoogleApiError(res.status, body);
+        const retryable = res.status === 429 || res.status >= 500;
         const msg =
           res.status === 401
             ? `Authentication error (HTTP 401): ${parsedMsg}`
             : res.status === 403
               ? `Permission denied (HTTP 403): ${parsedMsg}`
-              : res.status === 429
-                ? `Quota or rate limit exceeded (HTTP 429): ${parsedMsg}`
-                : parsedMsg;
+              : res.status === 404
+                ? `Search Console property or sitemap not found (HTTP 404): ${parsedMsg}`
+                : res.status === 429
+                  ? `Quota or rate limit exceeded (HTTP 429): ${parsedMsg}`
+                  : res.status >= 500
+                    ? `Temporary Search Console API error (HTTP ${res.status}): ${parsedMsg}`
+                    : parsedMsg;
         console.error(`[TrendKhabar GSC Sitemap Submit] Error ${res.status} (${trigger}) for ${feedUrl}: ${msg}`);
-        return { url: feedUrl, ok: false, statusCode: res.status, error: msg };
+        return { url: feedUrl, ok: false, statusCode: res.status, error: msg, retryable };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Network error submitting sitemap.';
+        const rawMsg = err instanceof Error ? err.message : 'Network error submitting sitemap.';
+        const msg = `Network error submitting sitemap: ${rawMsg}`;
         console.error(`[TrendKhabar GSC Sitemap Submit] Exception (${trigger}) for ${feedUrl}: ${msg}`);
-        return { url: feedUrl, ok: false, statusCode: 0, error: msg };
+        return { url: feedUrl, ok: false, statusCode: 0, error: msg, retryable: true };
       }
     }),
   );
@@ -1438,8 +1450,19 @@ export async function fetchGscSitemapsStatus(
     };
   }
 
+  let sa: ParsedServiceAccount;
   try {
-    const sa = parseServiceAccountJson(cfg.serviceAccountRaw);
+    sa = parseServiceAccountJson(cfg.serviceAccountRaw);
+  } catch (err) {
+    return {
+      status: 'invalid_credentials',
+      message: err instanceof Error ? err.message : 'Invalid service account JSON.',
+      items: [],
+      syncedAtMs: nowMs,
+    };
+  }
+
+  try {
     const token = await getGoogleAccessToken(sa, GSC_SCOPE);
     const siteEncoded = encodeURIComponent(cfg.gscSiteUrl);
     const res = await fetchWithRetry(
@@ -1450,10 +1473,11 @@ export async function fetchGscSitemapsStatus(
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       const parsed = parseGoogleApiError(res.status, body);
-      const isPerm = res.status === 401 || res.status === 403 || res.status === 404;
+      const classified = classifyGoogleHttpFailure(res.status, parsed, 'gsc', sa, cfg.gscSiteUrl);
+      console.error('[TrendKhabar GSC Sitemaps]', res.status, parsed);
       return {
-        status: isPerm ? 'permission_denied' : 'error',
-        message: parsed,
+        status: classified.status,
+        message: classified.message,
         items: [],
         syncedAtMs: nowMs,
       };
@@ -1496,9 +1520,9 @@ export async function fetchGscSitemapsStatus(
       syncedAtMs: nowMs,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to fetch sitemaps status.';
-    console.error('[TrendKhabar GSC Sitemaps]', msg);
-    return { status: 'error', message: msg, items: [], syncedAtMs: nowMs };
+    const classified = classifyThrownGoogleError(err, 'Unable to fetch sitemaps status.');
+    console.error('[TrendKhabar GSC Sitemaps]', classified.message);
+    return { status: classified.status, message: classified.message, items: [], syncedAtMs: nowMs };
   }
 }
 
@@ -1557,7 +1581,7 @@ export async function inspectRecentArticlesInGsc(
     sa = parseServiceAccountJson(cfg.serviceAccountRaw);
   } catch (err) {
     return {
-      status: 'error',
+      status: 'invalid_credentials',
       message: err instanceof Error ? err.message : 'Invalid service account JSON.',
       items: [],
       syncedAtMs: nowMs,
@@ -1587,7 +1611,13 @@ export async function inspectRecentArticlesInGsc(
   try {
     const token = await getGoogleAccessToken(sa, GSC_SCOPE);
     const results: ArticleInspectionItem[] = [];
-    let permissionDeniedError: string | null = null;
+    const fatalAuthErrors: Array<{ status: 'invalid_credentials' | 'permission_denied'; message: string }> = [];
+    let apiUnavailableCount = 0;
+    let lastApiUnavailableMessage = '';
+    let notFoundCount = 0;
+    let lastNotFoundMessage = '';
+    let otherErrorCount = 0;
+    let lastOtherErrorMessage = '';
 
     const batchSize = 3;
     for (let i = 0; i < recentArticles.length; i += batchSize) {
@@ -1616,8 +1646,18 @@ export async function inspectRecentArticlesInGsc(
             if (!res.ok) {
               const errBody = await res.text().catch(() => '');
               const parsedErr = parseGoogleApiError(res.status, errBody);
-              if (res.status === 401 || res.status === 403) {
-                permissionDeniedError = `Add ${sa.clientEmail} as a Full user in Search Console (${cfg.gscSiteUrl}).`;
+              const classified = classifyGoogleHttpFailure(res.status, parsedErr, 'gsc', sa, cfg.gscSiteUrl);
+              if (classified.status === 'invalid_credentials' || classified.status === 'permission_denied') {
+                fatalAuthErrors.push({ status: classified.status, message: classified.message });
+              } else if (res.status === 404) {
+                notFoundCount += 1;
+                lastNotFoundMessage = classified.message;
+              } else if (classified.status === 'api_unavailable') {
+                apiUnavailableCount += 1;
+                lastApiUnavailableMessage = classified.message;
+              } else {
+                otherErrorCount += 1;
+                lastOtherErrorMessage = classified.message;
               }
               console.error(`[TrendKhabar URL Inspection] ${res.status} for ${inspectionUrl}: ${parsedErr}`);
               return {
@@ -1633,7 +1673,7 @@ export async function inspectRecentArticlesInGsc(
                 pageFetchState: '',
                 indexingState: '',
                 googleCanonical: '',
-                issueSummary: parsedErr,
+                issueSummary: classified.message,
                 inspectedAtMs: Date.now(),
               };
             }
@@ -1681,6 +1721,8 @@ export async function inspectRecentArticlesInGsc(
             };
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Inspection request failed.';
+            apiUnavailableCount += 1;
+            lastApiUnavailableMessage = msg;
             console.error(`[TrendKhabar URL Inspection] Exception for ${inspectionUrl}: ${msg}`);
             return {
               slug: art.slug,
@@ -1702,33 +1744,54 @@ export async function inspectRecentArticlesInGsc(
         }),
       );
       results.push(...batchOut);
-      if (permissionDeniedError) break;
+      if (fatalAuthErrors.length > 0) break;
       if (i + batchSize < recentArticles.length) {
         await sleep(120);
       }
     }
 
-    if (permissionDeniedError) {
+    if (fatalAuthErrors.length > 0) {
+      const firstFatalAuth = fatalAuthErrors[0];
       return {
-        status: 'permission_denied',
-        message: permissionDeniedError,
+        status: firstFatalAuth.status,
+        message: firstFatalAuth.message,
         items: [],
+        syncedAtMs: Date.now(),
+      };
+    }
+
+    const failedCount = notFoundCount + apiUnavailableCount + otherErrorCount;
+    const succeededCount = results.length - failedCount;
+    if (results.length > 0 && succeededCount === 0) {
+      const isApiUnavailable = apiUnavailableCount > 0 && notFoundCount === 0;
+      return {
+        status: isApiUnavailable ? 'api_unavailable' : 'error',
+        message:
+          (isApiUnavailable ? lastApiUnavailableMessage : lastNotFoundMessage) ||
+          lastApiUnavailableMessage ||
+          lastNotFoundMessage ||
+          lastOtherErrorMessage ||
+          'URL Inspection failed for all recent articles.',
+        items: results,
         syncedAtMs: Date.now(),
       };
     }
 
     return {
       status: 'ok',
-      message: `Inspected ${results.length} recent article(s) (last 30 days).`,
+      message:
+        failedCount > 0
+          ? `Inspected ${succeededCount} of ${results.length} recent article(s) (last 30 days; ${failedCount} unavailable or failed).`
+          : `Inspected ${results.length} recent article(s) (last 30 days).`,
       items: results,
       syncedAtMs: Date.now(),
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'URL Inspection batch failed.';
-    console.error('[TrendKhabar URL Inspection Batch]', msg);
+    const classified = classifyThrownGoogleError(err, 'URL Inspection batch failed.');
+    console.error('[TrendKhabar URL Inspection Batch]', classified.message);
     return {
-      status: 'error',
-      message: msg,
+      status: classified.status,
+      message: classified.message,
       items: [],
       syncedAtMs: Date.now(),
     };

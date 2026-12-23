@@ -384,25 +384,34 @@ function AdminDashboardContent({
   };
 
   const handleDeleteArticle = async (id: string) => {
+    const targetArticle = articles.find((item) => item.id === id);
+    const requiresSitemapSync = !targetArticle || targetArticle.status === 'published';
     setBusyDeleteId(id);
     setAdminError('');
     setAdminNotice('');
     try {
       await deleteAdminPost(id);
-      const syncOutcome = await triggerSitemapSyncAndSubmit('delete');
-      if (syncOutcome.ok) {
-        setSitemapSyncWarning('');
+      let notice = 'Draft deleted.';
+      if (requiresSitemapSync) {
+        const syncOutcome = await triggerSitemapSyncAndSubmit('delete');
+        if (syncOutcome.ok) {
+          setSitemapSyncWarning('');
+        } else {
+          setSitemapSyncWarning(syncOutcome.message);
+        }
+        notice = syncOutcome.sitemapSynced
+          ? 'Article deleted. SEO cache refreshed and sitemaps submitted to Google Search Console.'
+          : 'Article deleted. Sitemap synchronization needs retry.';
       } else {
-        setSitemapSyncWarning(syncOutcome.message);
+        notice =
+          targetArticle.status === 'scheduled'
+            ? 'Scheduled article deleted.'
+            : 'Draft deleted.';
       }
       setConfirmDeleteArticleId(null);
       await loadAllAdminData();
       await onRefreshBootstrap();
-      setAdminNotice(
-        syncOutcome.sitemapSynced
-          ? 'Article deleted. SEO cache refreshed and sitemaps submitted to Google Search Console.'
-          : 'Article deleted. Sitemap synchronization needs retry.',
-      );
+      setAdminNotice(notice);
     } catch (err) {
       setAdminError(
         err instanceof Error ? err.message : 'Unable to delete article.',
@@ -1429,6 +1438,8 @@ function AdminDashboardContent({
                   setEditorOpen(false);
                   if (syncOutcome) {
                     setSitemapSyncWarning(syncOutcome.ok ? '' : syncOutcome.message);
+                  } else {
+                    setSitemapSyncWarning('');
                   }
                   setAdminNotice(notice || 'Article saved.');
                 }}

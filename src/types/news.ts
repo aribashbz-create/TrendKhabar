@@ -448,6 +448,7 @@ export interface SitemapSubmissionLogEntry {
     ok: boolean;
     statusCode: number;
     error?: string;
+    retryable?: boolean;
   }>;
 }
 
