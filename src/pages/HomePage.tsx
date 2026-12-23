@@ -19,6 +19,7 @@ import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard } from '../components/ArticleCard.tsx';
 import { EditorialImage } from '../components/EditorialImage.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { SidebarNewsletterBox } from '../components/SidebarNewsletterBox.tsx';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { Link } from '../lib/router.tsx';
 import { buildHomeSeo } from '../lib/seo.ts';
@@ -597,6 +598,8 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
                 ))
               )}
             </div>
+
+            <SidebarNewsletterBox source="homepage" settings={settings} />
 
             <AdSlot variant="sidebar-rect" />
           </aside>

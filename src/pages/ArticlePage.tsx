@@ -5,6 +5,7 @@ import { ArticleCard, formatEditorialDate } from '../components/ArticleCard.tsx'
 import { ArticleComments } from '../components/ArticleComments.tsx';
 import { EditorialImage } from '../components/EditorialImage.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { SidebarNewsletterBox } from '../components/SidebarNewsletterBox.tsx';
 import { selectContextualCategoryDesks } from '../lib/internalLinking.ts';
 import { usePublicRuntime, type PublicAuthUser } from '../lib/publicRuntime.tsx';
 import { Link } from '../lib/router.tsx';
@@ -656,6 +657,8 @@ export function ArticlePage({
                 )}
               </div>
             </div>
+
+            <SidebarNewsletterBox source="article" settings={bootstrap?.settings} />
 
             <AdSlot variant="sidebar-tall" />
           </aside>

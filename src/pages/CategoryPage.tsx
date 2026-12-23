@@ -3,6 +3,7 @@ import { AdSlot } from '../components/AdSlot.tsx';
 import { ArticleCard } from '../components/ArticleCard.tsx';
 import { PaginationNav } from '../components/PaginationNav.tsx';
 import { SeoHead } from '../components/SeoHead.tsx';
+import { SidebarNewsletterBox } from '../components/SidebarNewsletterBox.tsx';
 import { selectContextualCategoryDesks } from '../lib/internalLinking.ts';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { Link, useRouter } from '../lib/router.tsx';
@@ -206,6 +207,8 @@ export function CategoryPage({
                   )}
                 </div>
               </div>
+
+              <SidebarNewsletterBox source="homepage" settings={bootstrap?.settings} />
 
               <AdSlot variant="sidebar-tall" />
             </aside>
