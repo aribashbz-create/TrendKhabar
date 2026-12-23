@@ -906,8 +906,6 @@ export function buildAuthorSeo(
     },
   );
 
-  const authorPhotoUrl = author.photo ? resolveSeoImageUrl(author.photo, origin) : '';
-
   const schemaData = [
     {
       '@context': 'https://schema.org',
@@ -918,7 +916,6 @@ export function buildAuthorSeo(
         name: authorName,
         url: `${origin}/author/${author.slug}`,
         description: normalizeSingleSpaces(author.bio) || description,
-        ...(authorPhotoUrl ? { image: authorPhotoUrl } : {}),
         worksFor: { '@type': 'NewsMediaOrganization', name: siteName, url: origin },
       },
     },
@@ -937,7 +934,7 @@ export function buildAuthorSeo(
     description,
     canonicalPath,
     ogType: 'website',
-    image: author.photo || options?.leadArticle?.featuredImage,
+    image: options?.leadArticle?.featuredImage,
     siteName,
     origin,
     twitterSite: options?.settings?.twitterHandle,

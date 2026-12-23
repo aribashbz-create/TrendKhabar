@@ -1095,7 +1095,7 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
         tagNames: readStrArray(f, 'tagNames'),
         authorName: normalizeSingleSpaces(readStr(f, 'authorName', '')),
         authorBio: normalizeSingleSpaces(readStr(f, 'authorBio', '')),
-        authorPhoto: normalizeAssetUrl(readStr(f, 'authorPhoto', '')),
+        authorPhoto: '',
         seoTitle: normalizeSingleSpaces(readStr(f, 'seoTitle', '')),
         seoDescription: normalizeSingleSpaces(readStr(f, 'seoDescription', '')),
         publishedAtMs,

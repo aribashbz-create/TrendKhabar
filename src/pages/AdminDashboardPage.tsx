@@ -278,7 +278,6 @@ function AdminDashboardContent({
 
   const activeSessionUid = activeSession?.uid || '';
   const activeSessionDisplayName = activeSession?.displayName || '';
-  const activeSessionPhotoURL = activeSession?.photoURL || null;
 
   useEffect(() => {
     let active = true;
@@ -313,7 +312,6 @@ function AdminDashboardContent({
     hasGoogleAdmin,
     activeSessionUid,
     activeSessionDisplayName,
-    activeSessionPhotoURL,
     loadAllAdminData,
   ]);
 
@@ -456,7 +454,7 @@ function AdminDashboardContent({
           tagNames: article.tags.map((t) => t.name),
           authorName: article.authorName,
           authorBio: article.authorBio,
-          authorPhoto: article.authorPhoto,
+          authorPhoto: '',
           status: 'published',
           isTrending: article.isTrendingActive,
           trendingStartedAt: article.trendingStartedAt,

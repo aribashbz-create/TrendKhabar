@@ -28,8 +28,9 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
   const { getActiveSponsorBanners } = usePublicRuntime();
   const ssrSponsors = ssrData?.bootstrap?.activeSponsors;
   const ssrMatch =
-    ssrSponsors?.find((item) => item.placement === variant && isSponsorBannerLiveClient(item)) ||
-    null;
+    ssrSponsors?.find(
+      (item) => item.placement === variant && isSponsorBannerLiveClient(item, ssrData?.nowMs),
+    ) || null;
   const [banner, setBanner] = useState<SponsorBanner | null>(ssrMatch);
 
   useEffect(() => {
@@ -63,7 +64,7 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
     };
   }, [variant, getActiveSponsorBanners, ssrMatch]);
 
-  if (!banner || !isSponsorBannerLiveClient(banner)) {
+  if (!banner) {
     return null;
   }
 

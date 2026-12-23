@@ -279,7 +279,7 @@ export function ArticlePage({
   const resolvedAuthor = resolvePublicAuthor({
     authorName: article.authorName,
     authorBio: article.authorBio,
-    authorPhoto: article.authorPhoto,
+    authorPhoto: '',
     categoryName: article.category?.name,
     settings: bootstrap?.settings,
   });
@@ -299,7 +299,7 @@ export function ArticlePage({
       categoryName: article.category?.name || article.categoryName,
       authorName: article.authorName,
       authorBio: article.authorBio,
-      authorPhoto: article.authorPhoto,
+      authorPhoto: '',
       seoTitle: article.seoTitle,
       seoDescription: article.seoDescription,
       publishedAt: article.publishedAt,

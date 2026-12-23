@@ -398,7 +398,7 @@ function hydrateArticle(
   const resolvedAuthor = resolvePublicAuthor({
     authorName: raw.authorName,
     authorBio: raw.authorBio,
-    authorPhoto: raw.authorPhoto,
+    authorPhoto: '',
     categoryName: raw.categoryName || categoryObj?.name,
     settings,
   });
@@ -732,7 +732,7 @@ export async function getAuthorArticles(opts: {
   const resolvedAuthor = resolvePublicAuthor({
     authorName: matching[0].authorName,
     authorBio: matching[0].authorBio,
-    authorPhoto: matching[0].authorPhoto,
+    authorPhoto: '',
     categoryName: matching[0].category?.name,
     settings,
   });
