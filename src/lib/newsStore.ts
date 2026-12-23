@@ -489,29 +489,29 @@ async function fetchSiteSettingsSafe(fromServer = false): Promise<SiteSettings> 
     const settingsRef = doc(db, 'settings', 'site');
     const snap = fromServer ? await getDocFromServer(settingsRef) : await getDoc(settingsRef);
     if (snap.exists()) {
-    const raw = snap.data() as Partial<Omit<SiteSettings, 'id'>>;
-    return {
-      ...DEFAULT_SITE_SETTINGS,
-      ...raw,
-      id: snap.id,
-      siteName: normalizeSingleSpaces(raw.siteName) || DEFAULT_SITE_SETTINGS.siteName,
-      logoText: normalizeSingleSpaces(raw.logoText) || DEFAULT_SITE_SETTINGS.logoText,
-      tagline: normalizeSingleSpaces(raw.tagline) || DEFAULT_SITE_SETTINGS.tagline,
-      defaultSeoTitle: normalizeSingleSpaces(raw.defaultSeoTitle) || DEFAULT_SITE_SETTINGS.defaultSeoTitle,
-      defaultSeoDescription:
-        normalizeSingleSpaces(raw.defaultSeoDescription) ||
-        DEFAULT_SITE_SETTINGS.defaultSeoDescription,
-      contactEmail: sanitizePublicEmail(raw.contactEmail),
-      ga4MeasurementId: raw.ga4MeasurementId || '',
-      gscVerificationTag: raw.gscVerificationTag || '',
-      gscSiteUrl: raw.gscSiteUrl || DEFAULT_SITE_SETTINGS.gscSiteUrl,
-      defaultAuthorName:
-        normalizeSingleSpaces(raw.defaultAuthorName) || DEFAULT_SITE_SETTINGS.defaultAuthorName,
-      defaultAuthorBio:
-        normalizeSingleSpaces(raw.defaultAuthorBio) || DEFAULT_SITE_SETTINGS.defaultAuthorBio,
-      defaultAuthorPhoto:
-        normalizeAssetUrl(raw.defaultAuthorPhoto) || DEFAULT_SITE_SETTINGS.defaultAuthorPhoto,
-    };
+      const raw = snap.data() as Partial<Omit<SiteSettings, 'id'>>;
+      return {
+        ...DEFAULT_SITE_SETTINGS,
+        ...raw,
+        id: snap.id,
+        siteName: normalizeSingleSpaces(raw.siteName) || DEFAULT_SITE_SETTINGS.siteName,
+        logoText: normalizeSingleSpaces(raw.logoText) || DEFAULT_SITE_SETTINGS.logoText,
+        tagline: normalizeSingleSpaces(raw.tagline) || DEFAULT_SITE_SETTINGS.tagline,
+        defaultSeoTitle: normalizeSingleSpaces(raw.defaultSeoTitle) || DEFAULT_SITE_SETTINGS.defaultSeoTitle,
+        defaultSeoDescription:
+          normalizeSingleSpaces(raw.defaultSeoDescription) ||
+          DEFAULT_SITE_SETTINGS.defaultSeoDescription,
+        contactEmail: sanitizePublicEmail(raw.contactEmail),
+        ga4MeasurementId: raw.ga4MeasurementId || '',
+        gscVerificationTag: raw.gscVerificationTag || '',
+        gscSiteUrl: raw.gscSiteUrl || DEFAULT_SITE_SETTINGS.gscSiteUrl,
+        defaultAuthorName:
+          normalizeSingleSpaces(raw.defaultAuthorName) || DEFAULT_SITE_SETTINGS.defaultAuthorName,
+        defaultAuthorBio:
+          normalizeSingleSpaces(raw.defaultAuthorBio) || DEFAULT_SITE_SETTINGS.defaultAuthorBio,
+        defaultAuthorPhoto:
+          normalizeAssetUrl(raw.defaultAuthorPhoto) || DEFAULT_SITE_SETTINGS.defaultAuthorPhoto,
+      };
     }
   } catch {
     // Fallback to public defaults
@@ -530,8 +530,8 @@ async function fetchPublishedPosts(
   try {
     const docs = await fetchAllDocs('posts', [where('status', '==', 'published')]);
     return docs
-    .map((d) => hydrateArticle(d.id, d.data() as RawPostDoc, resolvedMap, resolvedSettings))
-    .sort(sortByPublishedDesc);
+      .map((d) => hydrateArticle(d.id, d.data() as RawPostDoc, resolvedMap, resolvedSettings))
+      .sort(sortByPublishedDesc);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'posts');
   }
@@ -554,20 +554,20 @@ export async function getPublicBootstrap(options?: {
     categoriesResult.status === 'fulfilled' ? categoriesResult.value.list : [];
   const catMap =
     categoriesResult.status === 'fulfilled'
-    ? categoriesResult.value.map
-    : new Map(
-        DEFAULT_CATEGORIES_SEED.map((c) => [c.slug, { ...c, id: c.slug } as Category]),
-      );
+      ? categoriesResult.value.map
+      : new Map(
+          DEFAULT_CATEGORIES_SEED.map((c) => [c.slug, { ...c, id: c.slug } as Category]),
+        );
 
   let navList: NavItem[] = [];
   if (navResult.status === 'fulfilled') {
     navList = navResult.value
-    .map((d) => {
-      const data = d.data() as Omit<NavItem, 'id'>;
-      return { id: d.id, ...data };
-    })
-    .filter((n) => !/^\/admin(?:\/|$)/i.test((n.href || '').trim()))
-    .sort((a, b) => a.location.localeCompare(b.location) || a.displayOrder - b.displayOrder);
+      .map((d) => {
+        const data = d.data() as Omit<NavItem, 'id'>;
+        return { id: d.id, ...data };
+      })
+      .filter((n) => !/^\/admin(?:\/|$)/i.test((n.href || '').trim()))
+      .sort((a, b) => a.location.localeCompare(b.location) || a.displayOrder - b.displayOrder);
   }
 
   let breaking: Article[] = [];
@@ -584,13 +584,13 @@ export async function getPublicBootstrap(options?: {
   return {
     settings,
     categories:
-    categoriesList.length > 0
-      ? categoriesList
-      : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug })),
+      categoriesList.length > 0
+        ? categoriesList
+        : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug })),
     navigation:
-    navList.length > 0
-      ? navList
-      : DEFAULT_NAVIGATION_SEED.map((n) => ({ ...n, isActive: true })),
+      navList.length > 0
+        ? navList
+        : DEFAULT_NAVIGATION_SEED.map((n) => ({ ...n, isActive: true })),
     breaking,
     activeSponsors,
   };
@@ -600,15 +600,15 @@ export async function getHomeData(): Promise<HomeData> {
   const published = await fetchPublishedPosts();
   if (published.length === 0) {
     return {
-    heroArticle: null,
-    secondaryFeatured: [],
-    trending: [],
-    latest: [],
-    popular: [],
-    techBusiness: [],
-    worldNews: [],
-    pakistanNews: [],
-    entertainmentSports: [],
+      heroArticle: null,
+      secondaryFeatured: [],
+      trending: [],
+      latest: [],
+      popular: [],
+      techBusiness: [],
+      worldNews: [],
+      pakistanNews: [],
+      entertainmentSports: [],
     };
   }
 
@@ -655,7 +655,7 @@ export async function getTrendingArticles(opts: {
     activeTrending = picks.length > 0 ? picks : activeTrending;
   } else {
     activeTrending = [...activeTrending].sort(
-    (a, b) => b.trendingStartedAtMs - a.trendingStartedAtMs || sortByPublishedDesc(a, b),
+      (a, b) => b.trendingStartedAtMs - a.trendingStartedAtMs || sortByPublishedDesc(a, b),
     );
   }
 
@@ -694,7 +694,7 @@ export async function getCategoryArticles(opts: {
   if (!category) {
     const fallback = DEFAULT_CATEGORIES_SEED.find((c) => c.slug === cleanSlug);
     if (fallback) {
-    category = { id: fallback.slug, ...fallback };
+      category = { id: fallback.slug, ...fallback };
     }
   }
 
@@ -725,8 +725,8 @@ export async function getAuthorArticles(opts: {
   const published = await fetchPublishedPosts(undefined, settings);
   const targetAuthorSlug =
     cleanSlug === 'admin'
-    ? authorToSlug(settings.defaultAuthorName || DEFAULT_PUBLIC_AUTHOR.name)
-    : cleanSlug;
+      ? authorToSlug(settings.defaultAuthorName || DEFAULT_PUBLIC_AUTHOR.name)
+      : cleanSlug;
   const matching = published.filter((a) => authorToSlug(a.authorName) === targetAuthorSlug);
   if (matching.length === 0) return null;
 
@@ -776,10 +776,10 @@ export async function getArticleBySlug(slug: string): Promise<{
   try {
     const snap = await getDoc(doc(db, 'posts', cleanSlug));
     if (snap.exists()) {
-    const hydrated = hydrateArticle(snap.id, snap.data() as RawPostDoc, catMap, settings);
-    if (hydrated.status === 'published') {
-      targetDoc = hydrated;
-    }
+      const hydrated = hydrateArticle(snap.id, snap.data() as RawPostDoc, catMap, settings);
+      if (hydrated.status === 'published') {
+        targetDoc = hydrated;
+      }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `posts/${cleanSlug}`);
@@ -797,10 +797,10 @@ export async function getArticleBySlug(slug: string): Promise<{
   const enrichedTarget: Article = {
     ...targetDoc,
     content: appendContextualLinksToBodyHtml(
-    targetDoc.content,
-    targetDoc,
-    published,
-    effectiveCategories,
+      targetDoc.content,
+      targetDoc,
+      published,
+      effectiveCategories,
     ),
   };
 
@@ -843,37 +843,37 @@ export async function incrementArticleView(
     if (inFlightOrViewedPostIds.has(cleanId)) return true;
     if (options?.hasViewed) return options.hasViewed(sessionKey);
     try {
-    return typeof window !== 'undefined' && Boolean(window.sessionStorage?.getItem(sessionKey));
+      return typeof window !== 'undefined' && Boolean(window.sessionStorage?.getItem(sessionKey));
     } catch {
-    return false;
+      return false;
     }
   };
   const markSessionViewed = () => {
     inFlightOrViewedPostIds.add(cleanId);
     if (options?.markViewed) {
-    options.markViewed(sessionKey);
-    return;
+      options.markViewed(sessionKey);
+      return;
     }
     try {
-    if (typeof window !== 'undefined') {
-      window.sessionStorage?.setItem(sessionKey, '1');
-    }
+      if (typeof window !== 'undefined') {
+        window.sessionStorage?.setItem(sessionKey, '1');
+      }
     } catch {
-    // Storage disabled; in-memory Set still protects current session
+      // Storage disabled; in-memory Set still protects current session
     }
   };
   const rollbackSessionViewed = () => {
     inFlightOrViewedPostIds.delete(cleanId);
     if (options?.unmarkViewed) {
-    options.unmarkViewed(sessionKey);
-    return;
+      options.unmarkViewed(sessionKey);
+      return;
     }
     try {
-    if (typeof window !== 'undefined') {
-      window.sessionStorage?.removeItem(sessionKey);
-    }
+      if (typeof window !== 'undefined') {
+        window.sessionStorage?.removeItem(sessionKey);
+      }
     } catch {
-    // Ignore storage rollback failures
+      // Ignore storage rollback failures
     }
   };
 
@@ -885,11 +885,11 @@ export async function incrementArticleView(
   markSessionViewed();
   try {
     if (options?.incrementRemote) {
-    await options.incrementRemote(cleanId);
+      await options.incrementRemote(cleanId);
     } else {
-    await updateDoc(doc(db, 'posts', cleanId), {
-      viewsCount: increment(1),
-    });
+      await updateDoc(doc(db, 'posts', cleanId), {
+        viewsCount: increment(1),
+      });
     }
     return true;
   } catch {
@@ -914,10 +914,10 @@ export async function searchPublicArticles(opts: {
     if (catFilter && a.categorySlug !== catFilter) return false;
     if (tagFilter && !a.tags.some((t) => t.slug === tagFilter)) return false;
     if (qLower) {
-    const hay = `${a.title} ${a.excerpt} ${a.authorName} ${a.categoryName} ${a.tags
-      .map((t) => t.name)
-      .join(' ')}`.toLowerCase();
-    if (!hay.includes(qLower)) return false;
+      const hay = `${a.title} ${a.excerpt} ${a.authorName} ${a.categoryName} ${a.tags
+        .map((t) => t.name)
+        .join(' ')}`.toLowerCase();
+      if (!hay.includes(qLower)) return false;
     }
     return true;
   });
@@ -935,11 +935,11 @@ export async function getPublicTags(): Promise<Tag[]> {
   try {
     const docs = await fetchAllDocs('tags');
     return docs
-    .map((d) => {
-      const data = d.data() as { name: string; slug: string };
-      return { id: d.id, name: data.name, slug: data.slug };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
+      .map((d) => {
+        const data = d.data() as { name: string; slug: string };
+        return { id: d.id, name: data.name, slug: data.slug };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'tags');
   }
@@ -955,9 +955,9 @@ export async function subscribeNewsletter(user: User, emailInput: string): Promi
     const existing = await getDoc(doc(db, 'subscribers', user.uid));
     if (existing.exists()) return;
     await setDoc(doc(db, 'subscribers', user.uid), {
-    ownerId: user.uid,
-    email: cleanEmail,
-    createdAt: serverTimestamp(),
+      ownerId: user.uid,
+      email: cleanEmail,
+      createdAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -978,13 +978,13 @@ export async function saveContactInquiryRecord(
   const path = `contactInquiries/${inquiryId}`;
   try {
     await setDoc(doc(db, 'contactInquiries', inquiryId), {
-    ownerId: user.uid,
-    senderName: input.senderName.trim().slice(0, BLUEPRINT_LIMITS.displayNameMaxLength) || 'Reader',
-    senderEmail: input.senderEmail.trim().slice(0, BLUEPRINT_LIMITS.emailMaxLength),
-    subject: input.subject.trim().slice(0, BLUEPRINT_LIMITS.inquirySubjectMaxLength),
-    message: input.message.trim().slice(0, BLUEPRINT_LIMITS.inquiryMessageMaxLength),
-    sentViaGmail: Boolean(input.sentViaGmail),
-    createdAt: serverTimestamp(),
+      ownerId: user.uid,
+      senderName: input.senderName.trim().slice(0, BLUEPRINT_LIMITS.displayNameMaxLength) || 'Reader',
+      senderEmail: input.senderEmail.trim().slice(0, BLUEPRINT_LIMITS.emailMaxLength),
+      subject: input.subject.trim().slice(0, BLUEPRINT_LIMITS.inquirySubjectMaxLength),
+      message: input.message.trim().slice(0, BLUEPRINT_LIMITS.inquiryMessageMaxLength),
+      sentViaGmail: Boolean(input.sentViaGmail),
+      createdAt: serverTimestamp(),
     });
     return inquiryId;
   } catch (error) {
@@ -1014,10 +1014,10 @@ async function assertFirebaseAdminWrite(): Promise<User> {
   if (!current) {
     const detail = describeAdminAuthRequirement(null);
     throw new FirebaseAdminAuthError(
-    detail?.message ||
-      'Cloud Firestore writes require signing in with an authorized admin account.',
-    'auth-required',
-    null,
+      detail?.message ||
+        'Cloud Firestore writes require signing in with an authorized admin account.',
+      'auth-required',
+      null,
     );
   }
 
@@ -1029,9 +1029,9 @@ async function assertFirebaseAdminWrite(): Promise<User> {
     await current.getIdToken(true);
   } catch {
     throw new FirebaseAdminAuthError(
-    'Unable to refresh the Admin authentication token. Please sign out and sign in again, then retry.',
-    'auth-required',
-    current.email || null,
+      'Unable to refresh the Admin authentication token. Please sign out and sign in again, then retry.',
+      'auth-required',
+      current.email || null,
     );
   }
 
@@ -1041,7 +1041,7 @@ async function assertFirebaseAdminWrite(): Promise<User> {
   const detail = describeAdminAuthRequirement(current);
   throw new FirebaseAdminAuthError(
     detail?.message ||
-    'Cloud Firestore writes require signing in with an authorized admin account.',
+      'Cloud Firestore writes require signing in with an authorized admin account.',
     detail?.code || 'unauthorized-account',
     detail?.signedInEmail || current.email || null,
   );
