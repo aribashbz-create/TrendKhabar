@@ -7,32 +7,66 @@ import type {
   SitemapSubmissionLogEntry,
 } from '../types/news.ts';
 
-async function getAdminAuthHeaders(): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {
+/**
+ * Build a verified Firebase ID-token header for privileged admin APIs.
+ * Do not silently fall back to an unauthenticated request when Firebase is
+ * still restoring the session or token refresh fails.
+ */
+async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
+  const user = await waitForFirebaseAuthReady();
+  if (!user) {
+    throw new Error('Your publisher session is not available. Refresh the Admin page and sign in again.');
+  }
+
+  const token = await user.getIdToken(forceRefresh);
+  if (!token) {
+    throw new Error('Firebase did not provide an admin ID token. Please sign in again.');
+  }
+
+  return {
     'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
+    Authorization: `Bearer ${token}`,
   };
-  try {
-    const user = await waitForFirebaseAuthReady();
-    if (user) {
-      const token = await user.getIdToken();
-      if (token) headers.Authorization = `Bearer ${token}`;
+}
+
+/**
+ * Retry exactly once with a freshly refreshed Firebase ID token if the server
+ * rejects the cached token. The server-side UID, email, signature and
+ * email-verification checks remain authoritative and unchanged.
+ */
+async function fetchWithAdminAuth(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+): Promise<Response> {
+  const send = async (forceRefresh: boolean): Promise<Response> => {
+    const headers = new Headers(init.headers);
+    const authHeaders = await getAdminAuthHeaders(forceRefresh);
+    for (const [name, value] of Object.entries(authHeaders)) {
+      headers.set(name, value);
     }
-  } catch {
-    // Non-blocking if Firebase auth state is still resolving
+
+    return fetch(input, {
+      ...init,
+      credentials: init.credentials ?? 'include',
+      headers,
+    });
+  };
+
+  const firstResponse = await send(false);
+  if (firstResponse.status !== 401) {
+    return firstResponse;
   }
-  return headers;
+
+  return send(true);
 }
 
 export async function invalidateSeoCache(options?: { submitGsc?: boolean; trigger?: string }): Promise<void> {
   try {
-    const headers = await getAdminAuthHeaders();
     const submitGsc = options?.submitGsc ?? false;
     const url = submitGsc ? '/api/seo/invalidate-cache?submitGsc=1' : '/api/seo/invalidate-cache';
-    await fetch(url, {
+    await fetchWithAdminAuth(url, {
       method: 'POST',
-      credentials: 'include',
-      headers,
       body: JSON.stringify({
         submitGsc,
         trigger: options?.trigger || 'invalidate',
@@ -47,11 +81,8 @@ export async function triggerSitemapSyncAndSubmit(
   trigger: 'publish' | 'update' | 'delete' | 'manual' = 'manual'
 ): Promise<{ ok: boolean; gsc?: SitemapSubmissionLogEntry | null }> {
   try {
-    const headers = await getAdminAuthHeaders();
-    const res = await fetch('/api/seo/invalidate-cache?submitGsc=1', {
+    const res = await fetchWithAdminAuth('/api/seo/invalidate-cache?submitGsc=1', {
       method: 'POST',
-      credentials: 'include',
-      headers,
       body: JSON.stringify({ submitGsc: true, trigger }),
     });
     if (!res.ok) {
@@ -65,11 +96,8 @@ export async function triggerSitemapSyncAndSubmit(
 }
 
 export async function fetchAdminSeoReports(): Promise<SeoDashboardReport> {
-  const headers = await getAdminAuthHeaders();
-  const res = await fetch('/api/admin/seo-reports', {
+  const res = await fetchWithAdminAuth('/api/admin/seo-reports', {
     method: 'GET',
-    credentials: 'include',
-    headers,
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -79,11 +107,8 @@ export async function fetchAdminSeoReports(): Promise<SeoDashboardReport> {
 }
 
 export async function syncAdminSeoReports(): Promise<SeoDashboardReport> {
-  const headers = await getAdminAuthHeaders();
-  const res = await fetch('/api/admin/seo-reports/sync', {
+  const res = await fetchWithAdminAuth('/api/admin/seo-reports/sync', {
     method: 'POST',
-    credentials: 'include',
-    headers,
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -93,11 +118,8 @@ export async function syncAdminSeoReports(): Promise<SeoDashboardReport> {
 }
 
 export async function fetchGa4RealtimeReport(): Promise<Ga4RealtimeSnapshot> {
-  const headers = await getAdminAuthHeaders();
-  const res = await fetch('/api/admin/ga4/realtime', {
+  const res = await fetchWithAdminAuth('/api/admin/ga4/realtime', {
     method: 'GET',
-    credentials: 'include',
-    headers,
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -107,11 +129,8 @@ export async function fetchGa4RealtimeReport(): Promise<Ga4RealtimeSnapshot> {
 }
 
 export async function fetchGa4TrafficReport(): Promise<Ga4TrafficSnapshot> {
-  const headers = await getAdminAuthHeaders();
-  const res = await fetch('/api/admin/ga4/traffic', {
+  const res = await fetchWithAdminAuth('/api/admin/ga4/traffic', {
     method: 'GET',
-    credentials: 'include',
-    headers,
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -121,11 +140,8 @@ export async function fetchGa4TrafficReport(): Promise<Ga4TrafficSnapshot> {
 }
 
 export async function fetchGoogleIntegrationHealth(): Promise<GoogleIntegrationHealth> {
-  const headers = await getAdminAuthHeaders();
-  const res = await fetch('/api/admin/seo/health', {
+  const res = await fetchWithAdminAuth('/api/admin/seo/health', {
     method: 'GET',
-    credentials: 'include',
-    headers,
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -137,11 +153,8 @@ export async function fetchGoogleIntegrationHealth(): Promise<GoogleIntegrationH
 export async function submitSitemapsManually(
   trigger = 'manual'
 ): Promise<{ ok: boolean; entry?: SitemapSubmissionLogEntry }> {
-  const headers = await getAdminAuthHeaders();
-  const res = await fetch('/api/admin/gsc/submit-sitemaps', {
+  const res = await fetchWithAdminAuth('/api/admin/gsc/submit-sitemaps', {
     method: 'POST',
-    credentials: 'include',
-    headers,
     body: JSON.stringify({ trigger }),
   });
   if (!res.ok) {
