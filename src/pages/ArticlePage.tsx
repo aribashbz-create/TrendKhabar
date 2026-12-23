@@ -286,7 +286,6 @@ export function ArticlePage({
   const cleanAuthorName = resolvedAuthor.name;
   const authorSlug = resolvedAuthor.slug;
   const authorBio = resolvedAuthor.bio;
-  const authorPhoto = resolvedAuthor.photo;
   const resolvedImageAlt = cleanImageAltText(article.featuredImageAlt, article.title);
   const resolvedImageCaption = cleanImageCaption(article.featuredImageAlt);
   const articleSeo = buildArticleSeo(
@@ -397,17 +396,6 @@ export function ArticlePage({
             {/* Meta & Social Action Bar */}
             <div className="py-4 border-y border-black/8 mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3.5 text-sm font-medium text-[#777489]">
-                <Link to={`/author/${authorSlug}`} className="shrink-0 mt-0.5">
-                  <img
-                    src={authorPhoto}
-                    alt={cleanAuthorName}
-                    width={44}
-                    height={44}
-                    loading="eager"
-                    decoding="async"
-                    className="w-11 h-11 rounded-full object-cover border border-black/10 shadow-xs"
-                  />
-                </Link>
                 <div className="space-y-1 min-w-0">
                   <div className="text-[#17152B] font-bold text-base">
                     By{' '}
@@ -552,19 +540,8 @@ export function ArticlePage({
 
               <section
                 aria-label="About the author"
-                className="tk-card-enter tk-card-sheen aurora-card p-5 sm:p-6 mt-10 flex flex-col sm:flex-row items-start gap-4"
+                className="tk-card-enter tk-card-sheen aurora-card p-5 sm:p-6 mt-10"
               >
-                <Link to={`/author/${authorSlug}`} className="shrink-0">
-                  <img
-                    src={authorPhoto}
-                    alt={cleanAuthorName}
-                    width={64}
-                    height={64}
-                    loading="lazy"
-                    decoding="async"
-                    className="w-16 h-16 rounded-full object-cover border border-black/10"
-                  />
-                </Link>
                 <div className="min-w-0 space-y-1.5">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-[#F62970]">
                     About the Author

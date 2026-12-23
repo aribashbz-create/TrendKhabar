@@ -509,8 +509,7 @@ async function fetchSiteSettingsSafe(fromServer = false): Promise<SiteSettings> 
           normalizeSingleSpaces(raw.defaultAuthorName) || DEFAULT_SITE_SETTINGS.defaultAuthorName,
         defaultAuthorBio:
           normalizeSingleSpaces(raw.defaultAuthorBio) || DEFAULT_SITE_SETTINGS.defaultAuthorBio,
-        defaultAuthorPhoto:
-          normalizeAssetUrl(raw.defaultAuthorPhoto) || DEFAULT_SITE_SETTINGS.defaultAuthorPhoto,
+        defaultAuthorPhoto: '',
       };
     }
   } catch {
@@ -1091,7 +1090,7 @@ export async function getOrCreateAdminProfile(user: {
       uid: data.uid,
       email: data.email,
       fullName: resolvedName,
-      photoURL: data.photoURL || adminUser.photoURL || DEFAULT_PUBLIC_AUTHOR.photo,
+      photoURL: '',
       role: 'admin',
       title: data.title,
       bio: data.bio || DEFAULT_PUBLIC_AUTHOR.bio,
@@ -1108,7 +1107,7 @@ export async function getOrCreateAdminProfile(user: {
     fullName: initialName.slice(0, BLUEPRINT_LIMITS.displayNameMaxLength),
     title: 'Senior Editor & Publisher',
     bio: DEFAULT_PUBLIC_AUTHOR.bio,
-    photoURL: (adminUser.photoURL || DEFAULT_PUBLIC_AUTHOR.photo).slice(0, 1000),
+    photoURL: '',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -1140,9 +1139,7 @@ export async function updateAdminProfileRecord(
   const cleanName = isGenericAdminAuthor(rawName) ? DEFAULT_PUBLIC_AUTHOR.name : rawName;
   const cleanTitle = input.title.trim().slice(0, 120);
   const cleanBio = input.bio.trim().slice(0, 1000) || DEFAULT_PUBLIC_AUTHOR.bio;
-  const cleanPhotoUrl = (input.photoURL ?? user.photoURL ?? DEFAULT_PUBLIC_AUTHOR.photo)
-    .trim()
-    .slice(0, 1000);
+  const cleanPhotoUrl = '';
   try {
     await updateDoc(doc(db, 'admins', user.uid), {
       fullName: cleanName,
@@ -1156,7 +1153,7 @@ export async function updateAdminProfileRecord(
       uid: user.uid,
       email: PUBLIC_EDITORIAL_EMAIL,
       fullName: cleanName,
-      photoURL: cleanPhotoUrl || null,
+      photoURL: null,
       role: 'admin',
       title: cleanTitle,
       bio: cleanBio,
@@ -1431,9 +1428,7 @@ export async function saveAdminPost(
   const cleanAuthorBio = (payload.authorBio || '')
     .trim()
     .slice(0, BLUEPRINT_LIMITS.authorBioMaxLength);
-  const cleanAuthorPhoto = (payload.authorPhoto || '')
-    .trim()
-    .slice(0, BLUEPRINT_LIMITS.urlMaxLength);
+  const cleanAuthorPhoto = '';
   const cleanAlt = (
     cleanImageCaption(payload.featuredImageAlt) ||
     payload.featuredImageAlt.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()
@@ -1796,9 +1791,7 @@ export async function saveAdminSettings(settings: SiteSettings): Promise<void> {
       defaultAuthorBio: (settings.defaultAuthorBio || '')
         .trim()
         .slice(0, BLUEPRINT_LIMITS.authorBioMaxLength),
-      defaultAuthorPhoto: (settings.defaultAuthorPhoto || '')
-        .trim()
-        .slice(0, BLUEPRINT_LIMITS.urlMaxLength),
+      defaultAuthorPhoto: '',
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

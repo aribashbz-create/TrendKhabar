@@ -116,9 +116,8 @@ export function ArticleEditor({
   const [authorBio, setAuthorBio] = useState(
     initialArticle?.authorBio || defaultAuthorBio || DEFAULT_PUBLIC_AUTHOR.bio,
   );
-  const [authorPhoto, setAuthorPhoto] = useState(
-    initialArticle?.authorPhoto || defaultAuthorPhoto || DEFAULT_PUBLIC_AUTHOR.photo,
-  );
+  const authorPhoto = '';
+  void defaultAuthorPhoto;
   const [status, setStatus] = useState<'draft' | 'published' | 'scheduled'>(
     initialArticle?.status || 'draft',
   );
@@ -294,7 +293,6 @@ export function ArticleEditor({
     setCategorySlug(initialArticle?.categorySlug || categories[0]?.slug || '');
     setAuthorName(initialResolvedAuthor);
     setAuthorBio(initialArticle?.authorBio || defaultAuthorBio || DEFAULT_PUBLIC_AUTHOR.bio);
-    setAuthorPhoto(initialArticle?.authorPhoto || defaultAuthorPhoto || DEFAULT_PUBLIC_AUTHOR.photo);
     setStatus(initialArticle?.status || 'draft');
     setScheduledFor(toDateTimeLocal(initialArticle?.scheduledFor));
     setSeoTitle(initialArticle?.seoTitle || '');
@@ -444,7 +442,7 @@ export function ArticleEditor({
               ? authorName.trim()
               : DEFAULT_PUBLIC_AUTHOR.name,
           authorBio: authorBio.trim(),
-          authorPhoto: authorPhoto.trim(),
+          authorPhoto: '',
           status: targetStatus,
           scheduledFor:
             targetStatus === 'scheduled' && scheduledFor
@@ -641,45 +639,18 @@ export function ArticleEditor({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
-                  Author Short Bio
-                </label>
-                <input
-                  type="text"
-                  maxLength={400}
-                  value={authorBio}
-                  onChange={(e) => setAuthorBio(e.target.value)}
-                  placeholder="Correspondent beat and background..."
-                  className={inputClass}
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
-                  Author Photo URL
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={authorPhoto}
-                    onChange={(e) => setAuthorPhoto(e.target.value)}
-                    placeholder="/author-portrait.jpg"
-                    className={inputClass}
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setMediaModalCallback(() => (url: string) => {
-                        setAuthorPhoto(url);
-                      })
-                    }
-                    className="min-h-[42px] px-3 rounded-xl text-xs font-medium border border-[#D2D2D7] bg-white hover:bg-[#F5F5F7] text-[#1D1D1F] shrink-0 cursor-pointer"
-                  >
-                    Photo
-                  </button>
-                </div>
-              </div>
+            <div>
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Author Short Bio
+              </label>
+              <input
+                type="text"
+                maxLength={400}
+                value={authorBio}
+                onChange={(e) => setAuthorBio(e.target.value)}
+                placeholder="Correspondent beat and background..."
+                className={inputClass}
+              />
             </div>
 
             <div>

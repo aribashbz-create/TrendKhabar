@@ -998,9 +998,7 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
         defaultAuthorBio:
           normalizeSingleSpaces(readStr(f, 'defaultAuthorBio', DEFAULT_SETTINGS.defaultAuthorBio)) ||
           DEFAULT_SETTINGS.defaultAuthorBio,
-        defaultAuthorPhoto:
-          normalizeAssetUrl(readStr(f, 'defaultAuthorPhoto', DEFAULT_SETTINGS.defaultAuthorPhoto)) ||
-          DEFAULT_SETTINGS.defaultAuthorPhoto,
+        defaultAuthorPhoto: '',
       };
     }
   }

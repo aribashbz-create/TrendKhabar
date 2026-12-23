@@ -827,7 +827,7 @@ function AdminDashboardContent({
     uid: activeSession?.uid || 'admin',
     email: activeSession?.email || PUBLIC_EDITORIAL_EMAIL,
     fullName: sessionAuthorName,
-    photoURL: activeSession?.photoURL || DEFAULT_PUBLIC_AUTHOR.photo,
+    photoURL: '',
     role: 'admin',
     title: 'Senior Editor & Publisher',
     bio: DEFAULT_PUBLIC_AUTHOR.bio,
@@ -947,18 +947,9 @@ function AdminDashboardContent({
         <div className="p-4 border-t border-[#E5E5EA] space-y-3">
           {activeSession && (
             <div className="flex items-center gap-3 pb-3 border-b border-[#E5E5EA]">
-              {activeSession.photoURL ? (
-                <img
-                  src={activeSession.photoURL}
-                  alt={activeSession.displayName}
-                  referrerPolicy="no-referrer"
-                  className="w-9 h-9 rounded-full object-cover border border-[#E5E5EA] shrink-0"
-                />
-              ) : (
-                <div className="w-9 h-9 rounded-full bg-[#EFF6FF] border border-[#DBEAFE] flex items-center justify-center text-[#0071E3] shrink-0">
-                  <UserIcon className="w-4 h-4" />
-                </div>
-              )}
+              <div className="w-9 h-9 rounded-full bg-[#EFF6FF] border border-[#DBEAFE] flex items-center justify-center text-[#0071E3] shrink-0">
+                <UserIcon className="w-4 h-4" />
+              </div>
               <div className="min-w-0">
                 <div className="text-sm font-semibold text-[#1D1D1F] truncate">
                   {activeSession.displayName}
@@ -1431,7 +1422,7 @@ function AdminDashboardContent({
                 tags={tags}
                 defaultAuthorName={resolvedProfile.fullName}
                 defaultAuthorBio={resolvedProfile.bio}
-                defaultAuthorPhoto={resolvedProfile.photoURL || DEFAULT_PUBLIC_AUTHOR.photo}
+                defaultAuthorPhoto=""
                 seoReport={seoReport}
                 onSaved={async (notice, syncOutcome?: SitemapSyncOutcome | null) => {
                   await loadAllAdminData();
@@ -1941,18 +1932,9 @@ function AdminDashboardContent({
               <div className="bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-center gap-3.5">
-                    {activeSession?.photoURL ? (
-                      <img
-                        src={activeSession.photoURL}
-                        alt={activeSession.displayName}
-                        referrerPolicy="no-referrer"
-                        className="w-12 h-12 rounded-full object-cover border border-[#E5E5EA]"
-                      />
-                    ) : (
-                      <div className="w-12 h-12 rounded-full bg-[#EFF6FF] border border-[#DBEAFE] flex items-center justify-center text-[#0071E3]">
-                        <UserIcon className="w-5 h-5" />
-                      </div>
-                    )}
+                    <div className="w-12 h-12 rounded-full bg-[#EFF6FF] border border-[#DBEAFE] flex items-center justify-center text-[#0071E3]">
+                      <UserIcon className="w-5 h-5" />
+                    </div>
                     <div>
                       <h3 className="text-xl font-semibold text-[#1D1D1F]">
                         {resolvedProfile.fullName}

@@ -38,7 +38,6 @@ export function AuthorPage({
 
   const [authorName, setAuthorName] = useState(ssrAuthor?.authorName ?? '');
   const [authorBio, setAuthorBio] = useState(ssrAuthor?.authorBio ?? '');
-  const [authorPhoto, setAuthorPhoto] = useState(ssrAuthor?.authorPhoto ?? '');
   const [items, setItems] = useState<Article[]>(ssrAuthor?.items ?? []);
   const [totalPages, setTotalPages] = useState(ssrAuthor?.totalPages ?? 1);
   const [total, setTotal] = useState(ssrAuthor?.total ?? 0);
@@ -68,7 +67,6 @@ export function AuthorPage({
         }
         setAuthorName(res.authorName);
         setAuthorBio(res.authorBio || '');
-        setAuthorPhoto(res.authorPhoto || '');
         setItems(res.items);
         setTotalPages(res.totalPages);
         setTotal(res.total);
@@ -87,13 +85,12 @@ export function AuthorPage({
   const resolvedAuthor = resolvePublicAuthor({
     authorName: authorName || items[0]?.authorName || slug.replace(/-/g, ' '),
     authorBio: authorBio || items[0]?.authorBio,
-    authorPhoto: authorPhoto || items[0]?.authorPhoto,
+    authorPhoto: '',
     categoryName: items[0]?.category?.name,
     settings: bootstrap?.settings,
   });
   const displayAuthor = resolvedAuthor.name;
   const displayBio = resolvedAuthor.bio;
-  const displayPhoto = resolvedAuthor.photo;
 
   if (notFound) {
     const notFoundSeo = buildNotFoundSeo('author', slug, bootstrap?.settings, ssrData?.origin);
@@ -121,7 +118,7 @@ export function AuthorPage({
       name: displayAuthor,
       slug,
       bio: displayBio,
-      photo: displayPhoto,
+      photo: '',
     },
     {
       page,
@@ -139,15 +136,6 @@ export function AuthorPage({
       <section className="aurora-hero-backdrop text-white pt-12 pb-14 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
         <div className="max-w-[1400px] mx-auto relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-6">
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5">
-            <img
-              src={displayPhoto}
-              alt={displayAuthor}
-              width={84}
-              height={84}
-              loading="eager"
-              decoding="async"
-              className="w-20 h-20 sm:w-[84px] sm:h-[84px] rounded-full object-cover border-2 border-white/25 shadow-lg shrink-0"
-            />
             <div>
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-white text-xs font-bold uppercase tracking-wider mb-3 backdrop-blur-md border border-white/15">
                 <UserCheck className="w-3.5 h-3.5 text-[#FF9138]" />

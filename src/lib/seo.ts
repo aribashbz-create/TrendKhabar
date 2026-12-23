@@ -705,7 +705,7 @@ export function buildArticleSeo(
       name: resolvedAuthor.name,
       url: `${origin}/author/${resolvedAuthor.slug}`,
       description: resolvedAuthor.bio,
-      image: resolveSeoImageUrl(resolvedAuthor.photo, origin),
+      ...(resolvedAuthor.photo ? { image: resolveSeoImageUrl(resolvedAuthor.photo, origin) } : {}),
     },
     publisher: {
       '@type': 'Organization',
@@ -906,7 +906,7 @@ export function buildAuthorSeo(
     },
   );
 
-  const authorPhotoUrl = resolveSeoImageUrl(author.photo, origin);
+  const authorPhotoUrl = author.photo ? resolveSeoImageUrl(author.photo, origin) : '';
 
   const schemaData = [
     {
@@ -918,7 +918,7 @@ export function buildAuthorSeo(
         name: authorName,
         url: `${origin}/author/${author.slug}`,
         description: normalizeSingleSpaces(author.bio) || description,
-        image: authorPhotoUrl,
+        ...(authorPhotoUrl ? { image: authorPhotoUrl } : {}),
         worksFor: { '@type': 'NewsMediaOrganization', name: siteName, url: origin },
       },
     },

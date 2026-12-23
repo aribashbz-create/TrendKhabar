@@ -938,35 +938,19 @@ export function SettingsPanel({
                   Shown on article bylines and author archive pages when no custom journalist profile is set.
                 </p>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
-                    Default Author Name
-                  </label>
-                  <input
-                    type="text"
-                    value={settings.defaultAuthorName || ''}
-                    onChange={(e) =>
-                      setSettings({ ...settings, defaultAuthorName: e.target.value })
-                    }
-                    placeholder="Tariq Mahmood"
-                    className={inputClass}
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
-                    Default Author Photo URL
-                  </label>
-                  <input
-                    type="text"
-                    value={settings.defaultAuthorPhoto || ''}
-                    onChange={(e) =>
-                      setSettings({ ...settings, defaultAuthorPhoto: e.target.value })
-                    }
-                    placeholder="/author-portrait.jpg"
-                    className={inputClass}
-                  />
-                </div>
+              <div>
+                <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                  Default Author Name
+                </label>
+                <input
+                  type="text"
+                  value={settings.defaultAuthorName || ''}
+                  onChange={(e) =>
+                    setSettings({ ...settings, defaultAuthorName: e.target.value })
+                  }
+                  placeholder="Tariq Mahmood"
+                  className={inputClass}
+                />
               </div>
               <div>
                 <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
@@ -1017,7 +1001,6 @@ export function AdminProfileView({
   const [fullName, setFullName] = useState(profile.fullName);
   const [title, setTitle] = useState(profile.title);
   const [bio, setBio] = useState(profile.bio);
-  const [photoURL, setPhotoURL] = useState(profile.photoURL || '');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
@@ -1028,7 +1011,6 @@ export function AdminProfileView({
     setFullName(profile.fullName);
     setTitle(profile.title);
     setBio(profile.bio);
-    setPhotoURL(profile.photoURL || '');
   }, [profile]);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -1042,7 +1024,7 @@ export function AdminProfileView({
     setSaved(false);
     setError('');
     try {
-      const updated = await updateAdminProfileRecord(user, { fullName, title, bio, photoURL });
+      const updated = await updateAdminProfileRecord(user, { fullName, title, bio, photoURL: '' });
       onProfileUpdated(updated);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
@@ -1084,16 +1066,6 @@ export function AdminProfileView({
           type="text"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          className={inputClass}
-        />
-      </div>
-      <div>
-        <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">Profile Photo URL</label>
-        <input
-          type="text"
-          value={photoURL}
-          onChange={(e) => setPhotoURL(e.target.value)}
-          placeholder="/author-portrait.jpg"
           className={inputClass}
         />
       </div>

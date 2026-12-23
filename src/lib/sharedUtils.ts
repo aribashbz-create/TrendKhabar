@@ -6,7 +6,7 @@ export const PUBLIC_EDITORIAL_EMAIL = 'Admin@trendkhabar.com';
 export const DEFAULT_PUBLIC_AUTHOR = {
   name: 'Tariq Mahmood',
   bio: 'Senior Newsroom Editor at Trend Khabar covering U.S. policy, global affairs, and international economic developments with primary-source verification.',
-  photo: '/author-portrait.jpg',
+  photo: '',
 } as const;
 
 export function normalizeSingleSpaces(value?: string | null): string {
@@ -190,8 +190,6 @@ export function resolvePublicAuthor(input: {
       : DEFAULT_PUBLIC_AUTHOR.name;
   const configuredDefaultBio =
     normalizeSingleSpaces(input.settings?.defaultAuthorBio) || DEFAULT_PUBLIC_AUTHOR.bio;
-  const configuredDefaultPhoto =
-    normalizeAssetUrl(input.settings?.defaultAuthorPhoto) || DEFAULT_PUBLIC_AUTHOR.photo;
 
   const rawName = normalizeSingleSpaces(input.authorName);
   const useDefault = isGenericAdminAuthor(rawName);
@@ -205,15 +203,11 @@ export function resolvePublicAuthor(input: {
       ? configuredDefaultBio
       : `Journalist at Trend Khabar covering ${normalizeSingleSpaces(input.categoryName).toLowerCase() || 'global'} news, policy developments, and primary-source reporting.`);
 
-  const rawPhoto = normalizeAssetUrl(input.authorPhoto);
-  const photo =
-    rawPhoto || (matchesDefaultAuthor ? configuredDefaultPhoto : DEFAULT_PUBLIC_AUTHOR.photo);
-
   return {
     name,
     slug: authorToSlug(name),
     bio,
-    photo,
+    photo: '',
   };
 }
 
