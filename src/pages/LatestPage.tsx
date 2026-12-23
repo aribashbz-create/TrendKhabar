@@ -37,7 +37,11 @@ export function LatestPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     let active = true;
     const hasMatchingSsr =
       ssrData?.route.kind === 'latest' && ssrData.route.page === page;
-    if (hasMatchingSsr) {
+    if (hasMatchingSsr && ssrLatest) {
+      setItems(ssrLatest.items);
+      setTotal(ssrLatest.total);
+      setTotalPages(ssrLatest.totalPages);
+      setLoading(false);
       return () => {
         active = false;
       };

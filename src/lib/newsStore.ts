@@ -478,6 +478,10 @@ const MAX_CACHED_ARTICLE_DETAILS = 24;
 const cachedArticleDetails = new Map<string, TimedCache<ArticleDetailData>>();
 const inFlightArticleBySlug = new Map<string, Promise<ArticleDetailData | null>>();
 
+const MAX_CACHED_ARTICLE_COMMENTS = 40;
+const cachedArticleComments = new Map<string, TimedCache<ArticleComment[]>>();
+const inFlightArticleComments = new Map<string, Promise<ArticleComment[]>>();
+
 function isClientQuotaError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const code = String((error as { code?: unknown }).code || '').toLowerCase();
@@ -519,6 +523,19 @@ function invalidatePublishedPostsCache(): void {
   inFlightArticleBySlug.clear();
 }
 
+export function invalidateArticleCommentsCache(postSlug?: string): void {
+  if (postSlug) {
+    const clean = postSlug.trim().toLowerCase();
+    if (clean) {
+      cachedArticleComments.delete(clean);
+      inFlightArticleComments.delete(clean);
+      return;
+    }
+  }
+  cachedArticleComments.clear();
+  inFlightArticleComments.clear();
+}
+
 export function clearPublicStoreCachesForTesting(): void {
   invalidateCategoriesCache();
   invalidateSiteSettingsCache();
@@ -526,6 +543,7 @@ export function clearPublicStoreCachesForTesting(): void {
   invalidateTagsCache();
   invalidatePublishedPostsCache();
   invalidateActiveSponsorsCache();
+  invalidateArticleCommentsCache();
 }
 
 export function seedPublicStoreFromSsr(ssrData: SsrPayload | null | undefined): void {
@@ -2481,21 +2499,54 @@ function mapCommentDoc(id: string, data: DocumentData): ArticleComment {
 export async function getApprovedArticleComments(postSlug: string): Promise<ArticleComment[]> {
   const cleanSlug = postSlug.trim().toLowerCase();
   if (!cleanSlug) return [];
-  try {
-    const snap = await getDocs(
-      query(
-        collection(db, 'comments'),
-        where('status', '==', 'approved'),
-        where('postSlug', '==', cleanSlug),
-        limit(100),
-      ),
-    );
-    return snap.docs
-      .map((d) => mapCommentDoc(d.id, d.data()))
-      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-  } catch {
-    return [];
+
+  const now = Date.now();
+  const cached = cachedArticleComments.get(cleanSlug);
+  if (cached && now - cached.fetchedAtMs < PUBLIC_READ_CACHE_TTL_MS) {
+    return cached.value;
   }
+
+  const pending = inFlightArticleComments.get(cleanSlug);
+  if (pending) {
+    return pending;
+  }
+
+  const promise = (async () => {
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'comments'),
+          where('status', '==', 'approved'),
+          where('postSlug', '==', cleanSlug),
+          limit(100),
+        ),
+      );
+      const items = snap.docs
+        .map((d) => mapCommentDoc(d.id, d.data()))
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+      if (cachedArticleComments.has(cleanSlug)) {
+        cachedArticleComments.delete(cleanSlug);
+      } else if (cachedArticleComments.size >= MAX_CACHED_ARTICLE_COMMENTS) {
+        const oldestKey = cachedArticleComments.keys().next().value;
+        if (oldestKey) cachedArticleComments.delete(oldestKey);
+      }
+      cachedArticleComments.set(cleanSlug, { value: items, fetchedAtMs: Date.now() });
+      return items;
+    } catch (error) {
+      if (isClientQuotaError(error) && cached) {
+        return cached.value;
+      }
+      return [];
+    }
+  })().finally(() => {
+    if (inFlightArticleComments.get(cleanSlug) === promise) {
+      inFlightArticleComments.delete(cleanSlug);
+    }
+  });
+
+  inFlightArticleComments.set(cleanSlug, promise);
+  return promise;
 }
 
 export async function getAdminComments(): Promise<ArticleComment[]> {
@@ -2526,6 +2577,7 @@ export async function moderateArticleComment(
       status: nextStatus,
       updatedAt: serverTimestamp(),
     });
+    invalidateArticleCommentsCache(comment.postSlug);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2536,6 +2588,7 @@ export async function deleteArticleCommentRecord(commentId: string): Promise<voi
   const path = `comments/${commentId}`;
   try {
     await deleteDoc(doc(db, 'comments', commentId));
+    invalidateArticleCommentsCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

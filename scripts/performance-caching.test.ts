@@ -14,8 +14,10 @@ import { onRequest } from '../functions/[[path]].ts';
 import {
   FirestoreQuotaError,
   clearUploadedImageCacheForTesting,
+  fetchUploadedImageDoc,
   getCachedSsrHtml,
   getPublicSeoSnapshot,
+  getPublicSiteSettingsCached,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
   resetSeoSnapshotStateForTesting,
@@ -28,6 +30,7 @@ import workerDefault, {
 import { EditorialImage } from '../src/components/EditorialImage.tsx';
 import { AdSlot } from '../src/components/AdSlot.tsx';
 import { PublicNewsApp } from '../src/components/PublicNewsApp.tsx';
+import { SearchPage } from '../src/pages/SearchPage.tsx';
 import { PublicRuntimeProvider, type PublicRuntimeActions } from '../src/lib/publicRuntime.tsx';
 import { RouterProvider } from '../src/lib/router.tsx';
 import { sanitizeIsomorphicHtml } from '../src/lib/sharedUtils.ts';
@@ -184,6 +187,9 @@ function installFirestoreMock(
       }
       if (url.includes('/documents/uploaded_images/')) {
         counters.mediaCalls += 1;
+        if (url.includes('img-bench-missing')) {
+          return new Response('', { status: 404 });
+        }
         return new Response(
           JSON.stringify({
             fields: {
@@ -970,6 +976,455 @@ async function main() {
           { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '60' } },
         );
       await assert.rejects(() => getPublicSeoSnapshot(), (err: unknown) => err instanceof FirestoreQuotaError);
+    });
+
+    // 11. Degraded cachedSnapshot must not lock getPublicSiteSettingsCached onto stale settings
+    await runTest('getPublicSiteSettingsCached skips degraded cachedSnapshot and reads live settings/site', async () => {
+      const counters = createCounters();
+      (globalThis as { caches?: unknown }).caches = undefined;
+
+      // Step 1: initial good snapshot populates lastKnownGoodSnapshot
+      installFirestoreMock(counters, () => [makeFirestorePostDoc({ slug: 'live-story', title: 'Live Story' })]);
+      await getPublicSeoSnapshot();
+
+      // Step 2: invalidate & fail auxiliary queries so cachedSnapshot has degraded: true
+      invalidateSeoSnapshotCache();
+      installFirestoreMock(counters, () => [makeFirestorePostDoc({ slug: 'live-story', title: 'Live Story' })], {
+        auxiliaryStatus: 503,
+      });
+      const degradedSnap = await getPublicSeoSnapshot();
+      assert.equal(degradedSnap.degraded, true);
+
+      // Step 3: auxiliary recovers; getPublicSiteSettingsCached must NOT trust the degraded snapshot
+      const settingsCallsBefore = counters.settingsCalls;
+      installFirestoreMock(counters, () => [makeFirestorePostDoc({ slug: 'live-story', title: 'Live Story' })]);
+      const freshSettings = await getPublicSiteSettingsCached();
+      assert.equal(freshSettings?.siteName, 'Trend Khabar');
+      assert.equal(counters.settingsCalls, settingsCallsBefore + 1, 'Degraded snapshot must not short-circuit live settings lookup');
+    });
+
+    // 12. Utility paths (/.well-known/* and /auth/*) skip Firestore snapshot entirely
+    await runTest('Utility HTML routes (/.well-known/* and /auth/*) trigger zero Firestore snapshot reads', async () => {
+      const edgeCache = makeInMemoryCache();
+      (globalThis as { caches?: unknown }).caches = { default: edgeCache };
+      const counters = createCounters();
+      installFirestoreMock(counters, () => [makeFirestorePostDoc({ slug: 'story-1', title: 'Story 1' })]);
+
+      const wellKnownRes = await onRequest(makePagesCtx('https://www.trendkhabar.com/.well-known/security.txt'));
+      assert.equal(wellKnownRes.status, 200);
+      assert.equal(counters.firestoreCalls, 0);
+
+      const authRes = await onRequest(makePagesCtx('https://www.trendkhabar.com/auth/callback'));
+      assert.equal(authRes.status, 200);
+      assert.equal(authRes.headers.get('Cache-Control'), 'no-store');
+      assert.equal(counters.firestoreCalls, 0);
+
+      // Normal /author/admin still resolves settings/default author redirect cleanly
+      const authorAdminRedirect = await onRequest(makePagesCtx('https://www.trendkhabar.com/author/admin'));
+      assert.equal(authorAdminRedirect.status, 301);
+      assert.equal(authorAdminRedirect.headers.get('Location'), 'https://www.trendkhabar.com/author/tariq-mahmood');
+    });
+
+    // 13. SearchPage SSR with empty tags and synchronous SSR seeding in App
+    await runTest('SearchPage uses empty SSR tags without refetching and App seeds public store synchronously during render', async () => {
+      const bootstrap: BootstrapData = {
+        settings: {
+          id: 'site',
+          siteName: 'Trend Khabar',
+          tagline: 'Tagline',
+          logoText: 'Trend Khabar',
+          contactEmail: 'editorial@trendkhabar.com',
+          defaultSeoTitle: 'Trend Khabar',
+          defaultSeoDescription: 'Desc',
+          twitterHandle: '@trendkhabar',
+          commentsEnabled: true,
+          newsletterHeading: 'Dispatch',
+          newsletterSubheading: 'Sub',
+          tickerText: '',
+          footerAbout: 'About',
+          socialLinksJson: '{}',
+          ga4MeasurementId: '',
+          gscVerificationTag: '',
+          gscSiteUrl: 'https://www.trendkhabar.com/',
+          defaultAuthorName: 'Tariq Mahmood',
+          defaultAuthorBio: 'Editor',
+          defaultAuthorPhoto: '',
+        },
+        categories: [{ id: 'world', name: 'World', slug: 'world', description: 'World', displayOrder: 1 }],
+        navigation: [],
+        breaking: [],
+        activeSponsors: [],
+      };
+      const searchPayload: SsrPayload = {
+        pathname: '/search',
+        search: '?q=summit',
+        nowMs: Date.now(),
+        origin: 'https://www.trendkhabar.com',
+        bootstrap,
+        route: {
+          kind: 'search',
+          q: 'summit',
+          categorySlug: '',
+          tagSlug: '',
+          page: 1,
+          data: { items: [], total: 0, page: 1, totalPages: 1 },
+          tags: [],
+        },
+      };
+
+      let tagFetches = 0;
+      let searchFetches = 0;
+      const runtime: PublicRuntimeActions = {
+        getPublicTags: async () => {
+          tagFetches += 1;
+          return [];
+        },
+        searchPublicArticles: async () => {
+          searchFetches += 1;
+          return { items: [], total: 0, page: 1, totalPages: 1 };
+        },
+      };
+
+      const markup = renderToString(
+        createElement(SsrDataProvider, {
+          value: searchPayload,
+          children: createElement(PublicRuntimeProvider, {
+            value: runtime,
+            children: createElement(RouterProvider, {
+              initialPathname: '/search',
+              initialSearch: '?q=summit',
+              children: createElement(SearchPage, { bootstrap }),
+            }),
+          }),
+        }),
+      );
+      assert.ok(markup.includes('No Articles Found'));
+      assert.equal(tagFetches, 0);
+      assert.equal(searchFetches, 0);
+
+      // Verify App synchronously triggers render-phase seeding before any useEffect runs
+      const vite = await createViteServer({
+        server: { middlewareMode: true, ws: false, hmr: false },
+        appType: 'custom',
+        logLevel: 'silent',
+      });
+      (globalThis as { window?: unknown }).window = {
+        location: {
+          pathname: '/search',
+          search: '?q=summit',
+          href: 'https://www.trendkhabar.com/search?q=summit',
+        },
+      };
+      try {
+        const appMod = (await vite.ssrLoadModule('/src/App.tsx')) as {
+          default: (props: { initialSsrData?: SsrPayload | null }) => ReturnType<typeof createElement>;
+        };
+        const newsStoreMod = (await vite.ssrLoadModule('/src/lib/newsStore.ts')) as {
+          clearPublicStoreCachesForTesting: () => void;
+          getPublicTags: () => Promise<unknown[]>;
+          getActiveSponsorBanners: () => Promise<unknown[]>;
+        };
+        newsStoreMod.clearPublicStoreCachesForTesting();
+        const appHtml = renderToString(createElement(appMod.default, { initialSsrData: searchPayload }));
+        assert.ok(appHtml.includes('Search'));
+        // Confirm public tags & sponsors resolve immediately from cache seeded synchronously during render
+        const [seededTags, seededSponsors] = await Promise.all([
+          newsStoreMod.getPublicTags(),
+          newsStoreMod.getActiveSponsorBanners(),
+        ]);
+        assert.equal(seededTags.length, 0);
+        assert.equal(seededSponsors.length, 0);
+      } finally {
+        delete (globalThis as { window?: unknown }).window;
+        await vite.close();
+      }
+    });
+
+    // 14. Client comment caching/dedup/invalidation and user profile ensure caching
+    await runTest('Client getApprovedArticleComments & ensureUserWorkspaceProfile cache, deduplicate, skip errors, and invalidate cleanly', async () => {
+      let commentGetDocsCalls = 0;
+      let userGetDocCalls = 0;
+      let shouldFailComments = false;
+      let shouldFailUser = false;
+
+      const vite = await createViteServer({
+        server: { middlewareMode: true, ws: false, hmr: false },
+        appType: 'custom',
+        logLevel: 'silent',
+        ssr: {
+          noExternal: ['firebase'],
+        },
+        plugins: [
+          {
+            name: 'mock-firebase-sdks',
+            enforce: 'pre',
+            resolveId(id) {
+              if (
+                id === 'firebase/app' ||
+                id === 'firebase/auth' ||
+                id === 'firebase/firestore' ||
+                id === 'firebase/storage'
+              ) {
+                return `\0mock-${id}`;
+              }
+              return null;
+            },
+            load(id) {
+              if (id === '\0mock-firebase/app') {
+                return `
+                  export const getApps = () => [{ name: '[DEFAULT]' }];
+                  export const getApp = () => ({ name: '[DEFAULT]' });
+                  export const initializeApp = () => ({ name: '[DEFAULT]' });
+                `;
+              }
+              if (id === '\0mock-firebase/storage') {
+                return `export const getStorage = () => ({});`;
+              }
+              if (id === '\0mock-firebase/auth') {
+                return `
+                  export const browserLocalPersistence = {};
+                  export const getAuth = () => ({ currentUser: null });
+                  export const getRedirectResult = async () => null;
+                  export class GoogleAuthProvider { addScope() {} setCustomParameters() {} }
+                  export const onAuthStateChanged = () => () => {};
+                  export const sendEmailVerification = async () => {};
+                  export const sendPasswordResetEmail = async () => {};
+                  export const setPersistence = async () => {};
+                  export const signInWithEmailAndPassword = async () => ({ user: null });
+                  export const signInWithPopup = async () => ({ user: null });
+                  export const signInWithRedirect = async () => {};
+                  export const signOut = async () => { globalThis.__mockSignOutCalls = (globalThis.__mockSignOutCalls || 0) + 1; };
+                `;
+              }
+              if (id === '\0mock-firebase/firestore') {
+                return `
+                  export class Timestamp { constructor(ms) { this.ms = ms; } toMillis() { return this.ms; } }
+                  export const initializeFirestore = () => ({});
+                  export const getFirestore = () => ({});
+                  export const collection = (_db, name) => ({ path: name });
+                  export const doc = (_db, ...parts) => ({ path: parts.join('/') });
+                  export const where = () => ({});
+                  export const orderBy = () => ({});
+                  export const limit = () => ({});
+                  export const startAfter = () => ({});
+                  export const documentId = () => '__name__';
+                  export const query = (col) => ({ col });
+                  export const serverTimestamp = () => new Date();
+                  export const increment = (n) => n;
+                  export const getCountFromServer = async () => ({ data: () => ({ count: 0 }) });
+                  export const onSnapshot = () => () => {};
+                  export const writeBatch = () => ({ set() {}, update() {}, delete() {}, commit: async () => {} });
+                  export const setDoc = async () => {};
+                  export const updateDoc = async () => {};
+                  export const deleteDoc = async () => {};
+                  export const getDocFromServer = async (ref) => globalThis.__mockFirestore.getDoc(ref);
+                  export const getDoc = async (ref) => globalThis.__mockFirestore.getDoc(ref);
+                  export const getDocs = async (q) => globalThis.__mockFirestore.getDocs(q);
+                `;
+              }
+              return null;
+            },
+          },
+        ],
+      });
+
+      (globalThis as { __mockFirestore?: unknown }).__mockFirestore = {
+        getDocs: async () => {
+          commentGetDocsCalls += 1;
+          await new Promise((r) => setTimeout(r, 10));
+          if (shouldFailComments) {
+            throw new Error('Transient Firestore error');
+          }
+          return {
+            docs: [
+              {
+                id: 'c-1',
+                data: () => ({
+                  postId: 'p-1',
+                  postSlug: 'cached-story',
+                  postTitle: 'Cached Story',
+                  authorName: 'Reader One',
+                  body: 'Verified comment',
+                  status: 'approved',
+                  createdAt: new Date(1_700_000_000_000),
+                  updatedAt: new Date(1_700_000_000_000),
+                }),
+              },
+            ],
+          };
+        },
+        getDoc: async () => {
+          userGetDocCalls += 1;
+          await new Promise((r) => setTimeout(r, 10));
+          if (shouldFailUser) {
+            const err = new Error('Simulated getDoc failure');
+            throw err;
+          }
+          return {
+            exists: () => true,
+            data: () => ({ email: 'reader@example.com', displayName: 'Reader One' }),
+          };
+        },
+      };
+
+      try {
+        const firebaseMod = (await vite.ssrLoadModule('/src/lib/firebase.ts')) as {
+          ensureUserWorkspaceProfile: (u: { uid: string; email: string; displayName: string }) => Promise<void>;
+          workspaceLogOut: () => Promise<void>;
+          clearUserProfileCacheForTesting: () => void;
+        };
+        const newsStoreMod = (await vite.ssrLoadModule('/src/lib/newsStore.ts')) as {
+          getApprovedArticleComments: (slug: string) => Promise<Array<{ id: string; body: string }>>;
+          invalidateArticleCommentsCache: (slug?: string) => void;
+          clearPublicStoreCachesForTesting: () => void;
+        };
+
+        newsStoreMod.clearPublicStoreCachesForTesting();
+        firebaseMod.clearUserProfileCacheForTesting();
+
+        // Comments: error is NOT cached
+        shouldFailComments = true;
+        const failedComments = await newsStoreMod.getApprovedArticleComments('cached-story');
+        assert.equal(failedComments.length, 0);
+        assert.equal(commentGetDocsCalls, 1);
+
+        // Next recovery + 5 concurrent calls dedup to 1 getDocs call
+        shouldFailComments = false;
+        const concurrentComments = await Promise.all(
+          Array.from({ length: 5 }, () => newsStoreMod.getApprovedArticleComments('cached-story')),
+        );
+        assert.equal(commentGetDocsCalls, 2);
+        assert.equal(concurrentComments[0]?.[0]?.body, 'Verified comment');
+
+        // Repeat call hits cache -> 0 additional reads
+        await newsStoreMod.getApprovedArticleComments('cached-story');
+        assert.equal(commentGetDocsCalls, 2);
+
+        // Invalidation clears cache -> triggers fresh read
+        newsStoreMod.invalidateArticleCommentsCache('cached-story');
+        await newsStoreMod.getApprovedArticleComments('cached-story');
+        assert.equal(commentGetDocsCalls, 3);
+
+        // User profile ensure: error not cached, concurrent dedup + repeat cached, logout clears cache
+        const readerUser = { uid: 'readerUid123456', email: 'reader@example.com', displayName: 'Reader One' };
+        shouldFailUser = true;
+        await assert.rejects(() => firebaseMod.ensureUserWorkspaceProfile(readerUser));
+        assert.equal(userGetDocCalls, 1);
+
+        shouldFailUser = false;
+        await Promise.all([
+          firebaseMod.ensureUserWorkspaceProfile(readerUser),
+          firebaseMod.ensureUserWorkspaceProfile(readerUser),
+          firebaseMod.ensureUserWorkspaceProfile(readerUser),
+        ]);
+        assert.equal(userGetDocCalls, 2, 'Concurrent ensureUserWorkspaceProfile must share 1 getDoc');
+
+        await firebaseMod.ensureUserWorkspaceProfile(readerUser);
+        assert.equal(userGetDocCalls, 2, 'Subsequent navigation with unchanged profile must make 0 getDoc reads');
+
+        await firebaseMod.workspaceLogOut();
+        await firebaseMod.ensureUserWorkspaceProfile(readerUser);
+        assert.equal(userGetDocCalls, 3, 'Sign-out must clear profile cache for next sign-in');
+      } finally {
+        delete (globalThis as { __mockFirestore?: unknown }).__mockFirestore;
+        await vite.close();
+      }
+    });
+
+    // 15. Comparable Firestore reads BEFORE vs AFTER measurement scenario
+    await runTest('Comparable BEFORE vs AFTER Firestore read measurement across SSR, feeds, media, and stampede', async () => {
+      const articles = [
+        makeFirestorePostDoc({ slug: 'story-alpha', title: 'Story Alpha', isTrending: true }),
+        makeFirestorePostDoc({ slug: 'story-beta', title: 'Story Beta', isTrending: true }),
+      ];
+      const routes = [
+        '/',
+        '/',
+        '/post/story-alpha',
+        '/post/story-beta',
+        '/post/story-alpha',
+        '/category/world',
+        '/category/world',
+        '/latest',
+        '/latest',
+        '/trending',
+        '/author/tariq-mahmood',
+        '/author/tariq-mahmood',
+        '/sitemap.xml',
+        '/rss.xml',
+      ];
+      const mediaIds = ['img-bench-1', 'img-bench-1', 'img-bench-missing', 'img-bench-missing'];
+
+      // ---- BEFORE (Uncached baseline: no edge cache, fresh isolate per request, no media 404 negative cache, no stampede dedup) ----
+      const beforeCounters = createCounters();
+      (globalThis as { caches?: unknown }).caches = undefined;
+      installFirestoreMock(beforeCounters, () => articles);
+
+      // 14 public page/feed visits without HTML or shared snapshot caching
+      for (const _route of routes) {
+        resetSeoSnapshotStateForTesting();
+        await getPublicSeoSnapshot();
+      }
+      // 4 media lookups (2 existing + 2 missing) without cache or negative 404 cache
+      for (const id of mediaIds) {
+        clearUploadedImageCacheForTesting();
+        await fetchUploadedImageDoc(id).catch(() => null);
+      }
+      // 10 cold concurrent snapshot callers with no single-flight dedup (each triggers a cold fetch)
+      for (let i = 0; i < 10; i += 1) {
+        resetSeoSnapshotStateForTesting();
+        await getPublicSeoSnapshot();
+      }
+      // 1 cache invalidation + 2 post-publish route reloads
+      resetSeoSnapshotStateForTesting();
+      await getPublicSeoSnapshot();
+      resetSeoSnapshotStateForTesting();
+      await getPublicSeoSnapshot();
+
+      // ---- AFTER (With edge HTML cache, shared catalog snapshot, single-flight dedup, media LRU + negative cache, invalidation) ----
+      resetSeoSnapshotStateForTesting();
+      clearUploadedImageCacheForTesting();
+      const edgeCache = makeInMemoryCache();
+      (globalThis as { caches?: unknown }).caches = { default: edgeCache };
+      const afterCounters = createCounters();
+      installFirestoreMock(afterCounters, () => articles);
+
+      // 14 public page/feed visits across different routes/isolates
+      for (const route of routes) {
+        const res = await onRequest(makePagesCtx(`https://www.trendkhabar.com${route}`));
+        assert.equal(res.status, 200);
+      }
+      // 4 media lookups (first hits/misses once, repeat hits edge/memory + negative 404 cache)
+      for (const id of mediaIds) {
+        await onRequest(makePagesCtx(`https://www.trendkhabar.com/api/media/${id}`));
+      }
+      // 10 concurrent snapshot callers on a fresh uncached isolate (single-flight dedup)
+      resetSeoSnapshotStateForTesting();
+      edgeCache.clear();
+      await Promise.all(Array.from({ length: 10 }, () => getPublicSeoSnapshot()));
+
+      // 1 invalidation + 2 post-publish route reloads (first builds snapshot, second reuses snapshot)
+      invalidateSeoSnapshotCache();
+      await edgeCache.put(
+        'https://www.trendkhabar.com/__tk_internal_cache/edge-gen-v1',
+        new Response('g-bench-2', { status: 200 }),
+      );
+      await onRequest(makePagesCtx('https://www.trendkhabar.com/'));
+      await onRequest(makePagesCtx('https://www.trendkhabar.com/post/story-alpha'));
+
+      console.log(
+        `  [Benchmark] Comparable Firestore HTTP reads — BEFORE (uncached): ${beforeCounters.firestoreCalls} ` +
+          `(postsQueries=${beforeCounters.postsQueryCalls}, settings=${beforeCounters.settingsCalls}, media=${beforeCounters.mediaCalls}) | ` +
+          `AFTER (cached/deduped): ${afterCounters.firestoreCalls} ` +
+          `(postsQueries=${afterCounters.postsQueryCalls}, settings=${afterCounters.settingsCalls}, media=${afterCounters.mediaCalls})`,
+      );
+
+      assert.ok(
+        afterCounters.firestoreCalls < beforeCounters.firestoreCalls,
+        `Expected cached Firestore reads (${afterCounters.firestoreCalls}) to be strictly lower than uncached baseline (${beforeCounters.firestoreCalls})`,
+      );
+      assert.equal(afterCounters.postsQueryCalls, 3, 'Expected 1 initial snapshot + 1 cold stampede dedup + 1 post-invalidation refresh');
+      assert.equal(afterCounters.mediaCalls, 2, 'Expected 1 read for img-bench-1 and 1 read for img-bench-missing (negative cached on repeat)');
     });
   } finally {
     globalThis.fetch = origFetch;

@@ -49,7 +49,11 @@ export function TrendingPage({ bootstrap }: { bootstrap: BootstrapData | null })
       ssrData.route.sort === sort &&
       ssrData.route.page === page;
 
-    if (hasMatchingSsr) {
+    if (hasMatchingSsr && ssrTrending) {
+      setItems(ssrTrending.items);
+      setTotal(ssrTrending.total);
+      setTotalPages(ssrTrending.totalPages);
+      setLoading(false);
       return () => {
         active = false;
       };

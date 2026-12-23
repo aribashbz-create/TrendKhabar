@@ -165,6 +165,20 @@ function isPublicHtmlCacheablePath(pathname: string): boolean {
   return !/\.(?:ico|png|jpe?g|webp|avif|gif|svg|js|mjs|css|map|json|woff2?|ttf|otf|txt|xml)$/i.test(lower);
 }
 
+function shouldSkipSeoSnapshot(pathname: string): boolean {
+  const lower = pathname.toLowerCase();
+  if (
+    lower === '/admin' ||
+    lower.startsWith('/admin/') ||
+    lower === '/auth' ||
+    lower.startsWith('/auth/') ||
+    lower.startsWith('/.well-known/')
+  ) {
+    return true;
+  }
+  return /\.(?:ico|png|jpe?g|webp|avif|gif|svg|js|mjs|css|map|json|woff2?|ttf|otf|txt|xml)$/i.test(lower);
+}
+
 function computeWeakEtag(edgeGen: string, keyText: string): string {
   let hash = 2166136261;
   for (let i = 0; i < keyText.length; i += 1) {
@@ -443,7 +457,15 @@ async function handleApi(context: PagesContext): Promise<Response> {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
     if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
-      const snap = await getPublicSeoSnapshot();
+      const edgeCache = getDefaultEdgeCache();
+      const edgeGen = await getEdgeCacheGeneration(edgeCache, url.origin);
+      const sharedSnapshotAdapter = createSharedSnapshotCacheAdapter(
+        edgeCache,
+        url.origin,
+        edgeGen,
+        context.waitUntil?.bind(context),
+      );
+      const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter);
       const report = await runFullSeoSync({
         baseUrl,
         articles: snap.posts,
@@ -1012,7 +1034,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   if (!contentType.includes('text/html')) return applySecurityHeaders(assetResponse, pathname);
 
   const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
-  const snapshot = isAdminPath ? null : await getPublicSeoSnapshot(sharedSnapshotAdapter).catch(() => null);
+  const snapshot = shouldSkipSeoSnapshot(pathname)
+    ? null
+    : await getPublicSeoSnapshot(sharedSnapshotAdapter).catch(() => null);
   if (pathname.toLowerCase() === '/author/admin') {
     const targetAuthorSlug = authorToSlug(snapshot?.settings.defaultAuthorName || '');
     return Response.redirect(`${baseUrl}/author/${targetAuthorSlug}${url.search}`, 301);

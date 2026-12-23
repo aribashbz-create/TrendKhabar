@@ -603,6 +603,7 @@ export async function googleFirebaseSignIn(options?: {
 
 export async function workspaceLogOut(): Promise<void> {
   clearAdminAuthCache();
+  clearUserProfileCacheForTesting();
   await signOut(auth);
 }
 
@@ -658,6 +659,14 @@ export function toTimestampMs(val: unknown): number {
   return Date.now();
 }
 
+const ensuredUserProfileKeys = new Map<string, string>();
+const inFlightUserProfiles = new Map<string, Promise<void>>();
+
+export function clearUserProfileCacheForTesting(): void {
+  ensuredUserProfileKeys.clear();
+  inFlightUserProfiles.clear();
+}
+
 export async function ensureUserWorkspaceProfile(user: User): Promise<void> {
   const uid = user.uid;
   if (!BLUEPRINT_LIMITS.idPattern.test(uid) || uid.length > BLUEPRINT_LIMITS.idMaxLength) {
@@ -672,43 +681,64 @@ export async function ensureUserWorkspaceProfile(user: User): Promise<void> {
       .trim()
       .slice(0, BLUEPRINT_LIMITS.displayNameMaxLength) || 'Reader';
 
-  const profilePath = `users/${uid}`;
-  const ref = doc(db, 'users', uid);
-
-  let snap;
-  try {
-    snap = await getDoc(ref);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, profilePath);
-  }
-
-  if (!snap.exists()) {
-    try {
-      await setDoc(ref, {
-        uid,
-        email,
-        displayName,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, profilePath);
-    }
+  const profileKey = `${email}|${displayName}`;
+  if (ensuredUserProfileKeys.get(uid) === profileKey) {
     return;
   }
 
-  const existing = snap.data() as { email?: string; displayName?: string };
-  if (existing.email !== email || existing.displayName !== displayName) {
-    try {
-      await updateDoc(ref, {
-        email,
-        displayName,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, profilePath);
-    }
+  const pending = inFlightUserProfiles.get(uid);
+  if (pending) {
+    return pending;
   }
+
+  const promise = (async () => {
+    const profilePath = `users/${uid}`;
+    const ref = doc(db, 'users', uid);
+
+    let snap;
+    try {
+      snap = await getDoc(ref);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, profilePath);
+    }
+
+    if (!snap.exists()) {
+      try {
+        await setDoc(ref, {
+          uid,
+          email,
+          displayName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, profilePath);
+      }
+      ensuredUserProfileKeys.set(uid, profileKey);
+      return;
+    }
+
+    const existing = snap.data() as { email?: string; displayName?: string };
+    if (existing.email !== email || existing.displayName !== displayName) {
+      try {
+        await updateDoc(ref, {
+          email,
+          displayName,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, profilePath);
+      }
+    }
+    ensuredUserProfileKeys.set(uid, profileKey);
+  })().finally(() => {
+    if (inFlightUserProfiles.get(uid) === promise) {
+      inFlightUserProfiles.delete(uid);
+    }
+  });
+
+  inFlightUserProfiles.set(uid, promise);
+  return promise;
 }
 
 export async function fetchSavedBookmarks(uid: string): Promise<SavedBookmarkRecord[]> {

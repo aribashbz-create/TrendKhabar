@@ -1065,7 +1065,7 @@ function parseSiteSettingsFields(f: Record<string, FirestoreFieldVal>): Firestor
  */
 export async function getPublicSiteSettingsCached(): Promise<FirestoreSiteSettings | null> {
   const now = Date.now();
-  if (cachedSnapshot && now - cachedSnapshot.fetchedAtMs < SNAPSHOT_TTL_MS) {
+  if (cachedSnapshot && !cachedSnapshot.degraded && now - cachedSnapshot.fetchedAtMs < SNAPSHOT_TTL_MS) {
     return cachedSnapshot.settings;
   }
   if (cachedSiteSettingsOnly && now - cachedSiteSettingsOnly.fetchedAtMs < SNAPSHOT_TTL_MS) {

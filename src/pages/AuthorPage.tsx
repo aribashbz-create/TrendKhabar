@@ -53,7 +53,23 @@ export function AuthorPage({
       ssrData.route.page === page &&
       ssrData.route.data !== undefined;
 
-    if (hasMatchingSsr) {
+    if (hasMatchingSsr && ssrAuthor !== undefined) {
+      if (ssrAuthor === null) {
+        setAuthorName('');
+        setAuthorBio('');
+        setItems([]);
+        setTotalPages(1);
+        setTotal(0);
+        setNotFound(true);
+      } else {
+        setAuthorName(ssrAuthor.authorName);
+        setAuthorBio(ssrAuthor.authorBio || '');
+        setItems(ssrAuthor.items);
+        setTotalPages(ssrAuthor.totalPages);
+        setTotal(ssrAuthor.total);
+        setNotFound(false);
+      }
+      setLoading(false);
       return () => {
         active = false;
       };

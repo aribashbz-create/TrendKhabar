@@ -53,7 +53,23 @@ export function CategoryPage({
       ssrData.route.page === page &&
       ssrData.route.data !== undefined;
 
-    if (hasMatchingSsr) {
+    if (hasMatchingSsr && ssrCategory !== undefined) {
+      if (ssrCategory === null) {
+        setCategory(null);
+        setItems([]);
+        setPopular([]);
+        setTotalPages(1);
+        setTotal(0);
+        setNotFound(true);
+      } else {
+        setCategory(ssrCategory.category);
+        setItems(ssrCategory.items);
+        setPopular(ssrCategory.popular);
+        setTotalPages(ssrCategory.totalPages);
+        setTotal(ssrCategory.total);
+        setNotFound(false);
+      }
+      setLoading(false);
       return () => {
         active = false;
       };

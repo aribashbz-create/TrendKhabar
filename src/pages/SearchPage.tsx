@@ -46,7 +46,10 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
 
   useEffect(() => {
     if (!getPublicTags) return;
-    if (ssrSearch && ssrSearch.tags.length > 0) return;
+    if (ssrSearch) {
+      setTags(ssrSearch.tags);
+      return;
+    }
     void getPublicTags()
       .then((res) => setTags(res))
       .catch(() => {});
@@ -55,14 +58,13 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   useEffect(() => {
     if (!searchPublicArticles) return;
     let active = true;
-    const hasMatchingSsr =
-      ssrData?.route.kind === 'search' &&
-      ssrData.route.q === initialQ &&
-      ssrData.route.categorySlug === initialCat &&
-      ssrData.route.tagSlug === initialTag &&
-      ssrData.route.page === page;
+    const hasMatchingSsr = Boolean(ssrSearch);
 
-    if (hasMatchingSsr) {
+    if (ssrSearch) {
+      setItems(ssrSearch.data.items);
+      setTotal(ssrSearch.data.total);
+      setTotalPages(ssrSearch.data.totalPages);
+      setLoading(false);
       return () => {
         active = false;
       };

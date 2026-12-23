@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ComponentType } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { GoogleIntegrationsHead } from './components/GoogleIntegrationsHead.tsx';
 import { isArticleRoute, PublicNewsApp } from './components/PublicNewsApp.tsx';
@@ -186,9 +186,11 @@ export default function App({ initialSsrData = null }: { initialSsrData?: SsrPay
     [],
   );
 
-  useEffect(() => {
+  const lastSeededSsrRef = useRef<SsrPayload | null | undefined>(undefined);
+  if (lastSeededSsrRef.current !== initialSsrData) {
+    lastSeededSsrRef.current = initialSsrData;
     seedPublicStoreFromSsr(initialSsrData);
-  }, [initialSsrData]);
+  }
 
   return (
     <ErrorBoundary>
