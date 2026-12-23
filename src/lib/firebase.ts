@@ -237,7 +237,7 @@ export function handleFirestoreError(
 ): never {
   const technicalMessage =
     error instanceof Error ? error.message : String(error || 'Unknown Firestore error');
-  const isQuotaExceeded = /quota exceeded|resource[_ -]?exhausted/i.test(technicalMessage);
+  const isQuotaExceeded = /quota(?:\s+limit)?\s+exceeded|resource[_ -]?exhausted/i.test(technicalMessage);
   const publicMessage = isQuotaExceeded
     ? 'Firestore daily quota has been reached. Wait for the daily reset, or upgrade this Google AI Studio database to pay-as-you-go in Firebase Console.'
     : technicalMessage || 'Firestore operation failed. Please try again.';
