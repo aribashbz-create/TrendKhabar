@@ -1066,61 +1066,69 @@ export async function getOrCreateAdminProfile(user: {
 
   const path = `admins/${adminUser.uid}`;
   const ref = doc(db, 'admins', adminUser.uid);
+  let snap;
   try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const data = snap.data() as {
-        uid: string;
-        email: string;
-        fullName: string;
-        title: string;
-        bio: string;
-        photoURL?: string;
-      };
-      const resolvedName =
-        data.fullName && !isGenericAdminAuthor(data.fullName)
-          ? data.fullName
-          : DEFAULT_PUBLIC_AUTHOR.name;
-      return {
-        id: snap.id,
-        uid: data.uid,
-        email: data.email,
-        fullName: resolvedName,
-        photoURL: data.photoURL || adminUser.photoURL || DEFAULT_PUBLIC_AUTHOR.photo,
-        role: 'admin',
-        title: data.title,
-        bio: data.bio || DEFAULT_PUBLIC_AUTHOR.bio,
-      };
-    }
-
-    const initialName =
-      adminUser.displayName && !isGenericAdminAuthor(adminUser.displayName)
-        ? adminUser.displayName
-        : DEFAULT_PUBLIC_AUTHOR.name;
-    const initial = {
-      uid: adminUser.uid,
-      email: PUBLIC_EDITORIAL_EMAIL,
-      fullName: initialName.slice(0, BLUEPRINT_LIMITS.displayNameMaxLength),
-      title: 'Senior Editor & Publisher',
-      bio: DEFAULT_PUBLIC_AUTHOR.bio,
-      photoURL: (adminUser.photoURL || DEFAULT_PUBLIC_AUTHOR.photo).slice(0, 1000),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    await setDoc(ref, initial);
-    return {
-      id: adminUser.uid,
-      uid: adminUser.uid,
-      email: initial.email,
-      fullName: initial.fullName,
-      photoURL: initial.photoURL,
-      role: 'admin',
-      title: initial.title,
-      bio: initial.bio,
-    };
+    snap = await getDoc(ref);
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, OperationType.GET, path);
   }
+
+  if (snap.exists()) {
+    const data = snap.data() as {
+      uid: string;
+      email: string;
+      fullName: string;
+      title: string;
+      bio: string;
+      photoURL?: string;
+    };
+    const resolvedName =
+      data.fullName && !isGenericAdminAuthor(data.fullName)
+        ? data.fullName
+        : DEFAULT_PUBLIC_AUTHOR.name;
+    return {
+      id: snap.id,
+      uid: data.uid,
+      email: data.email,
+      fullName: resolvedName,
+      photoURL: data.photoURL || adminUser.photoURL || DEFAULT_PUBLIC_AUTHOR.photo,
+      role: 'admin',
+      title: data.title,
+      bio: data.bio || DEFAULT_PUBLIC_AUTHOR.bio,
+    };
+  }
+
+  const initialName =
+    adminUser.displayName && !isGenericAdminAuthor(adminUser.displayName)
+      ? adminUser.displayName
+      : DEFAULT_PUBLIC_AUTHOR.name;
+  const initial = {
+    uid: adminUser.uid,
+    email: PUBLIC_EDITORIAL_EMAIL,
+    fullName: initialName.slice(0, BLUEPRINT_LIMITS.displayNameMaxLength),
+    title: 'Senior Editor & Publisher',
+    bio: DEFAULT_PUBLIC_AUTHOR.bio,
+    photoURL: (adminUser.photoURL || DEFAULT_PUBLIC_AUTHOR.photo).slice(0, 1000),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(ref, initial);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    id: adminUser.uid,
+    uid: adminUser.uid,
+    email: initial.email,
+    fullName: initial.fullName,
+    photoURL: initial.photoURL,
+    role: 'admin',
+    title: initial.title,
+    bio: initial.bio,
+  };
 }
 export async function updateAdminProfileRecord(
   user: { uid: string; photoURL?: string | null },
