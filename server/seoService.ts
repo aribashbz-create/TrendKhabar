@@ -136,8 +136,8 @@ export interface FirestorePost {
 
 const AUTHORIZED_ADMIN_UID = '7FQlZKTEnKUhwy4xnqveyflAJx32';
 const AUTHORIZED_ADMIN_EMAIL = 'aribashbz@gmail.com';
-const FIREBASE_SECURETOKEN_X509_URL =
-  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+const FIREBASE_SECURETOKEN_JWK_URL =
+  'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 
 const PUBLIC_SITE_REFERER = 'https://www.trendkhabar.com/';
 
@@ -347,24 +347,51 @@ export async function createPendingCommentDoc(input: {
 }
 
 // ============================================================================
-// FIREBASE ID TOKEN VERIFICATION (ZERO-IAM X.509 CERT VERIFICATION)
+// FIREBASE ID TOKEN VERIFICATION (ZERO-IAM WEBCRYPTO JWK VERIFICATION)
 // ============================================================================
-let cachedCerts: { certs: Record<string, string>; expiresAtMs: number } | null = null;
+type FirebaseJwk = JsonWebKey & { kid?: string; alg?: string; use?: string };
+let cachedJwks: { keysByKid: Map<string, FirebaseJwk>; expiresAtMs: number } | null = null;
 
-async function fetchFirebasePublicCerts(): Promise<Record<string, string>> {
-  if (cachedCerts && Date.now() < cachedCerts.expiresAtMs) {
-    return cachedCerts.certs;
+function decodeBase64UrlBytes(input: string): Uint8Array {
+  const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (input.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
   }
-  const res = await fetch(FIREBASE_SECURETOKEN_X509_URL);
+  return bytes;
+}
+
+function decodeBase64UrlJson<T>(input: string): T {
+  const bytes = decodeBase64UrlBytes(input);
+  return JSON.parse(new TextDecoder().decode(bytes)) as T;
+}
+
+async function fetchFirebasePublicJwks(forceRefresh = false): Promise<Map<string, FirebaseJwk>> {
+  if (!forceRefresh && cachedJwks && Date.now() < cachedJwks.expiresAtMs) {
+    return cachedJwks.keysByKid;
+  }
+  const res = await fetchWithTimeout(FIREBASE_SECURETOKEN_JWK_URL);
   if (!res.ok) {
-    throw new Error('Failed to fetch Firebase public signing certificates.');
+    throw new Error(`Failed to fetch Firebase public JWK keys (${res.status}).`);
   }
   const cacheControl = res.headers.get('cache-control') || '';
   const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const ttlMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600_000;
-  const certs = (await res.json()) as Record<string, string>;
-  cachedCerts = { certs, expiresAtMs: Date.now() + ttlMs };
-  return certs;
+  const ttlMs = maxAgeMatch ? Math.max(60_000, Number(maxAgeMatch[1]) * 1000) : 3600_000;
+  const body = (await res.json()) as { keys?: FirebaseJwk[] };
+  const keysByKid = new Map<string, FirebaseJwk>();
+  if (Array.isArray(body.keys)) {
+    for (const key of body.keys) {
+      if (key && typeof key.kid === 'string' && key.kid) {
+        keysByKid.set(key.kid, key);
+      }
+    }
+  }
+  if (keysByKid.size === 0) {
+    throw new Error('Firebase public JWK response contained no signing keys.');
+  }
+  cachedJwks = { keysByKid, expiresAtMs: Date.now() + ttlMs };
+  return keysByKid;
 }
 
 export async function verifyAuthorizedFirebaseAdminBearer(
@@ -377,23 +404,42 @@ export async function verifyAuthorizedFirebaseAdminBearer(
 
   try {
     const [headerB64, payloadB64, sigB64] = parts;
-    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as {
-      alg?: string;
-      kid?: string;
-    };
+    const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
     if (header.alg !== 'RS256' || !header.kid) return null;
 
-    const certs = await fetchFirebasePublicCerts();
-    const pem = certs[header.kid];
-    if (!pem) return null;
+    let keysByKid = await fetchFirebasePublicJwks(false);
+    let jwk = keysByKid.get(header.kid);
+    if (!jwk) {
+      // Refresh once to handle Google signing key rotation cleanly.
+      keysByKid = await fetchFirebasePublicJwks(true);
+      jwk = keysByKid.get(header.kid);
+    }
+    if (!jwk) {
+      console.warn('[TrendKhabar Auth] Rejected Firebase ID token: signing key id not found.');
+      return null;
+    }
 
-    const verifier = crypto.createVerify('RSA-SHA256');
-    verifier.update(`${headerB64}.${payloadB64}`);
-    verifier.end();
-    const signatureOk = verifier.verify(pem, Buffer.from(sigB64, 'base64url'));
-    if (!signatureOk) return null;
+    const cryptoKey = await globalThis.crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify'],
+    );
+    const sigBytes = decodeBase64UrlBytes(sigB64);
+    const dataBytes = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+    const signatureOk = await globalThis.crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      cryptoKey,
+      sigBytes as BufferSource,
+      dataBytes as BufferSource,
+    );
+    if (!signatureOk) {
+      console.warn('[TrendKhabar Auth] Rejected Firebase ID token: invalid signature.');
+      return null;
+    }
 
-    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+    const payload = decodeBase64UrlJson<{
       aud?: string;
       iss?: string;
       exp?: number;
@@ -404,7 +450,7 @@ export async function verifyAuthorizedFirebaseAdminBearer(
       firebase?: {
         sign_in_provider?: string;
       };
-    };
+    }>(payloadB64);
 
     const { projectId } = getFirebaseConfig();
     const nowSec = Math.floor(Date.now() / 1000);
@@ -417,6 +463,7 @@ export async function verifyAuthorizedFirebaseAdminBearer(
       typeof payload.iat !== 'number' ||
       payload.iat > nowSec + 300
     ) {
+      console.warn('[TrendKhabar Auth] Rejected Firebase ID token: invalid issuer, audience, or expiry.');
       return null;
     }
 
@@ -428,11 +475,16 @@ export async function verifyAuthorizedFirebaseAdminBearer(
       !payload.email_verified ||
       email !== AUTHORIZED_ADMIN_EMAIL
     ) {
+      console.warn('[TrendKhabar Auth] Rejected Firebase ID token: unauthorized or unverified account.');
       return null;
     }
 
     return { uid: payload.sub, email };
-  } catch {
+  } catch (err) {
+    console.warn(
+      '[TrendKhabar Auth] Firebase ID token verification failed:',
+      err instanceof Error ? err.message : 'unknown error',
+    );
     return null;
   }
 }

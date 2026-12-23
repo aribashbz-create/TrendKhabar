@@ -185,7 +185,7 @@ export function AnalyticsView({
   }, [initialSeoReport]);
 
   useEffect(() => {
-    if (initialSeoReport) return;
+    if (!hasGoogleAdmin || initialSeoReport) return;
     let active = true;
     fetchAdminSeoReports()
       .then((data) => {
@@ -200,7 +200,7 @@ export function AnalyticsView({
     return () => {
       active = false;
     };
-  }, [initialSeoReport, onSeoReportUpdated]);
+  }, [hasGoogleAdmin, initialSeoReport, onSeoReportUpdated]);
 
   const refreshHealth = useCallback(async () => {
     setLoadingHealth(true);
@@ -216,8 +216,9 @@ export function AnalyticsView({
   }, []);
 
   useEffect(() => {
+    if (!hasGoogleAdmin) return;
     void refreshHealth();
-  }, [refreshHealth]);
+  }, [hasGoogleAdmin, refreshHealth]);
 
   useEffect(() => {
     if (!hasGoogleAdmin) return;
@@ -248,6 +249,7 @@ export function AnalyticsView({
   }, []);
 
   useEffect(() => {
+    if (!hasGoogleAdmin) return;
     void refreshRealtime();
     const interval = window.setInterval(() => {
       void refreshRealtime();
@@ -261,7 +263,7 @@ export function AnalyticsView({
       window.clearInterval(interval);
       window.clearInterval(countdownTimer);
     };
-  }, [refreshRealtime]);
+  }, [hasGoogleAdmin, refreshRealtime]);
 
   const handleRunFullSync = async () => {
     setSyncingFull(true);
