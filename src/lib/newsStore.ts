@@ -1066,9 +1066,14 @@ export async function getOrCreateAdminProfile(user: {
 
   const path = `admins/${adminUser.uid}`;
   const ref = doc(db, 'admins', adminUser.uid);
+  let snap;
   try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
+    snap = await getDoc(ref);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (snap.exists()) {
       const data = snap.data() as {
         uid: string;
         email: string;
@@ -1107,7 +1112,11 @@ export async function getOrCreateAdminProfile(user: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    await setDoc(ref, initial);
+    try {
+      await setDoc(ref, initial);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
     return {
       id: adminUser.uid,
       uid: adminUser.uid,
@@ -1118,9 +1127,6 @@ export async function getOrCreateAdminProfile(user: {
       title: initial.title,
       bio: initial.bio,
     };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
 }
 export async function updateAdminProfileRecord(
   user: { uid: string; photoURL?: string | null },
