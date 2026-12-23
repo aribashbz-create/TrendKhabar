@@ -451,98 +451,238 @@ function sortByPublishedDesc(a: Article, b: Article): number {
   return (b.publishedAtMs || 0) - (a.publishedAtMs || 0);
 }
 
-async function fetchCategoriesMap(): Promise<{
+const PUBLIC_READ_CACHE_TTL_MS = 5 * 60_000;
+
+interface TimedCache<T> {
+  value: T;
+  fetchedAtMs: number;
+}
+
+let cachedCategories: TimedCache<{ list: Category[]; map: Map<string, Category> }> | null = null;
+let inFlightCategories: Promise<{ list: Category[]; map: Map<string, Category> }> | null = null;
+
+let cachedSiteSettings: TimedCache<SiteSettings> | null = null;
+let inFlightSiteSettings: Promise<SiteSettings> | null = null;
+
+let cachedNavigationDocs: TimedCache<QueryDocumentSnapshot<DocumentData>[]> | null = null;
+let inFlightNavigationDocs: Promise<QueryDocumentSnapshot<DocumentData>[]> | null = null;
+
+let cachedPublishedPosts: TimedCache<Article[]> | null = null;
+let inFlightPublishedPosts: Promise<Article[]> | null = null;
+
+function isClientQuotaError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = String((error as { code?: unknown }).code || '').toLowerCase();
+  const message = String((error as { message?: unknown }).message || '').toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    message.includes('resource_exhausted') ||
+    message.includes('quota exceeded') ||
+    message.includes('(429)')
+  );
+}
+
+function invalidateCategoriesCache(): void {
+  cachedCategories = null;
+  inFlightCategories = null;
+}
+
+function invalidateSiteSettingsCache(): void {
+  cachedSiteSettings = null;
+  inFlightSiteSettings = null;
+}
+
+function invalidateNavigationCache(): void {
+  cachedNavigationDocs = null;
+  inFlightNavigationDocs = null;
+}
+
+function invalidatePublishedPostsCache(): void {
+  cachedPublishedPosts = null;
+  inFlightPublishedPosts = null;
+}
+
+async function fetchCategoriesMap(forceRefresh = false): Promise<{
   list: Category[];
   map: Map<string, Category>;
 }> {
-  try {
-    const docs = await fetchAllDocs('categories');
-    const list: Category[] = docs
-      .map((d) => {
-        const data = d.data() as {
-          name: string;
-          slug: string;
-          description: string;
-          displayOrder: number;
-          createdAt?: unknown;
-        };
-        return {
-          id: d.id,
-          name: data.name,
-          slug: data.slug,
-          description: data.description || '',
-          displayOrder: Number(data.displayOrder || 0),
-          createdAt: new Date(toTimestampMs(data.createdAt)).toISOString(),
-        };
-      })
-      .sort((a, b) => a.displayOrder - b.displayOrder || a.name.localeCompare(b.name));
-
-    const map = new Map(list.map((c) => [c.slug, c]));
-    return { list, map };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'categories');
+  const now = Date.now();
+  if (!forceRefresh && cachedCategories && now - cachedCategories.fetchedAtMs < PUBLIC_READ_CACHE_TTL_MS) {
+    return cachedCategories.value;
   }
+  if (!forceRefresh && inFlightCategories) {
+    return inFlightCategories;
+  }
+  const promise = (async () => {
+    try {
+      const docs = await fetchAllDocs('categories');
+      const list: Category[] = docs
+        .map((d) => {
+          const data = d.data() as {
+            name: string;
+            slug: string;
+            description: string;
+            displayOrder: number;
+            createdAt?: unknown;
+          };
+          return {
+            id: d.id,
+            name: data.name,
+            slug: data.slug,
+            description: data.description || '',
+            displayOrder: Number(data.displayOrder || 0),
+            createdAt: new Date(toTimestampMs(data.createdAt)).toISOString(),
+          };
+        })
+        .sort((a, b) => a.displayOrder - b.displayOrder || a.name.localeCompare(b.name));
+
+      const map = new Map(list.map((c) => [c.slug, c]));
+      const value = { list, map };
+      cachedCategories = { value, fetchedAtMs: Date.now() };
+      return value;
+    } catch (error) {
+      if (isClientQuotaError(error) && cachedCategories) {
+        return cachedCategories.value;
+      }
+      handleFirestoreError(error, OperationType.LIST, 'categories');
+    }
+  })().finally(() => {
+    if (inFlightCategories === promise) {
+      inFlightCategories = null;
+    }
+  });
+  inFlightCategories = promise;
+  return promise;
 }
 
 async function fetchSiteSettingsSafe(fromServer = false): Promise<SiteSettings> {
-  try {
-    const settingsRef = doc(db, 'settings', 'site');
-    const snap = fromServer ? await getDocFromServer(settingsRef) : await getDoc(settingsRef);
-    if (snap.exists()) {
-      const raw = snap.data() as Partial<Omit<SiteSettings, 'id'>>;
-      return {
-        ...DEFAULT_SITE_SETTINGS,
-        ...raw,
-        id: snap.id,
-        siteName: normalizeSingleSpaces(raw.siteName) || DEFAULT_SITE_SETTINGS.siteName,
-        logoText: normalizeSingleSpaces(raw.logoText) || DEFAULT_SITE_SETTINGS.logoText,
-        tagline: normalizeSingleSpaces(raw.tagline) || DEFAULT_SITE_SETTINGS.tagline,
-        defaultSeoTitle: normalizeSingleSpaces(raw.defaultSeoTitle) || DEFAULT_SITE_SETTINGS.defaultSeoTitle,
-        defaultSeoDescription:
-          normalizeSingleSpaces(raw.defaultSeoDescription) ||
-          DEFAULT_SITE_SETTINGS.defaultSeoDescription,
-        contactEmail: sanitizePublicEmail(raw.contactEmail),
-        ga4MeasurementId: raw.ga4MeasurementId || '',
-        gscVerificationTag: raw.gscVerificationTag || '',
-        gscSiteUrl: raw.gscSiteUrl || DEFAULT_SITE_SETTINGS.gscSiteUrl,
-        defaultAuthorName:
-          normalizeSingleSpaces(raw.defaultAuthorName) || DEFAULT_SITE_SETTINGS.defaultAuthorName,
-        defaultAuthorBio:
-          normalizeSingleSpaces(raw.defaultAuthorBio) || DEFAULT_SITE_SETTINGS.defaultAuthorBio,
-        defaultAuthorPhoto: '',
-      };
-    }
-  } catch {
-    // Fallback to public defaults
+  const now = Date.now();
+  if (!fromServer && cachedSiteSettings && now - cachedSiteSettings.fetchedAtMs < PUBLIC_READ_CACHE_TTL_MS) {
+    return cachedSiteSettings.value;
   }
-  return DEFAULT_SITE_SETTINGS;
+  if (!fromServer && inFlightSiteSettings) {
+    return inFlightSiteSettings;
+  }
+  const promise = (async () => {
+    try {
+      const settingsRef = doc(db, 'settings', 'site');
+      const snap = fromServer ? await getDocFromServer(settingsRef) : await getDoc(settingsRef);
+      if (snap.exists()) {
+        const raw = snap.data() as Partial<Omit<SiteSettings, 'id'>>;
+        const value: SiteSettings = {
+          ...DEFAULT_SITE_SETTINGS,
+          ...raw,
+          id: snap.id,
+          siteName: normalizeSingleSpaces(raw.siteName) || DEFAULT_SITE_SETTINGS.siteName,
+          logoText: normalizeSingleSpaces(raw.logoText) || DEFAULT_SITE_SETTINGS.logoText,
+          tagline: normalizeSingleSpaces(raw.tagline) || DEFAULT_SITE_SETTINGS.tagline,
+          defaultSeoTitle: normalizeSingleSpaces(raw.defaultSeoTitle) || DEFAULT_SITE_SETTINGS.defaultSeoTitle,
+          defaultSeoDescription:
+            normalizeSingleSpaces(raw.defaultSeoDescription) ||
+            DEFAULT_SITE_SETTINGS.defaultSeoDescription,
+          contactEmail: sanitizePublicEmail(raw.contactEmail),
+          ga4MeasurementId: raw.ga4MeasurementId || '',
+          gscVerificationTag: raw.gscVerificationTag || '',
+          gscSiteUrl: raw.gscSiteUrl || DEFAULT_SITE_SETTINGS.gscSiteUrl,
+          defaultAuthorName:
+            normalizeSingleSpaces(raw.defaultAuthorName) || DEFAULT_SITE_SETTINGS.defaultAuthorName,
+          defaultAuthorBio:
+            normalizeSingleSpaces(raw.defaultAuthorBio) || DEFAULT_SITE_SETTINGS.defaultAuthorBio,
+          defaultAuthorPhoto: '',
+        };
+        cachedSiteSettings = { value, fetchedAtMs: Date.now() };
+        return value;
+      }
+    } catch {
+      if (cachedSiteSettings) {
+        return cachedSiteSettings.value;
+      }
+    }
+    return DEFAULT_SITE_SETTINGS;
+  })().finally(() => {
+    if (inFlightSiteSettings === promise) {
+      inFlightSiteSettings = null;
+    }
+  });
+  inFlightSiteSettings = promise;
+  return promise;
+}
+
+async function fetchNavigationDocs(forceRefresh = false): Promise<QueryDocumentSnapshot<DocumentData>[]> {
+  const now = Date.now();
+  if (!forceRefresh && cachedNavigationDocs && now - cachedNavigationDocs.fetchedAtMs < PUBLIC_READ_CACHE_TTL_MS) {
+    return cachedNavigationDocs.value;
+  }
+  if (!forceRefresh && inFlightNavigationDocs) {
+    return inFlightNavigationDocs;
+  }
+  const promise = (async () => {
+    try {
+      const docs = await fetchAllDocs('navigation');
+      cachedNavigationDocs = { value: docs, fetchedAtMs: Date.now() };
+      return docs;
+    } catch (error) {
+      if (isClientQuotaError(error) && cachedNavigationDocs) {
+        return cachedNavigationDocs.value;
+      }
+      throw error;
+    }
+  })().finally(() => {
+    if (inFlightNavigationDocs === promise) {
+      inFlightNavigationDocs = null;
+    }
+  });
+  inFlightNavigationDocs = promise;
+  return promise;
 }
 
 async function fetchPublishedPosts(
   catMap?: Map<string, Category>,
   settings?: Partial<SiteSettings> | null,
+  forceRefresh = false,
 ): Promise<Article[]> {
-  const [resolvedMap, resolvedSettings] = await Promise.all([
-    catMap ? Promise.resolve(catMap) : fetchCategoriesMap().then((r) => r.map),
-    settings ? Promise.resolve(settings) : fetchSiteSettingsSafe(false),
-  ]);
-  try {
-    const docs = await fetchAllDocs('posts', [where('status', '==', 'published')]);
-    return docs
-      .map((d) => hydrateArticle(d.id, d.data() as RawPostDoc, resolvedMap, resolvedSettings))
-      .sort(sortByPublishedDesc);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'posts');
+  const now = Date.now();
+  if (!forceRefresh && cachedPublishedPosts && now - cachedPublishedPosts.fetchedAtMs < PUBLIC_READ_CACHE_TTL_MS) {
+    return cachedPublishedPosts.value;
   }
+  if (!forceRefresh && inFlightPublishedPosts) {
+    return inFlightPublishedPosts;
+  }
+  const promise = (async () => {
+    const [resolvedMap, resolvedSettings] = await Promise.all([
+      catMap ? Promise.resolve(catMap) : fetchCategoriesMap(forceRefresh).then((r) => r.map),
+      settings ? Promise.resolve(settings) : fetchSiteSettingsSafe(forceRefresh),
+    ]);
+    try {
+      const docs = await fetchAllDocs('posts', [where('status', '==', 'published')]);
+      const items = docs
+        .map((d) => hydrateArticle(d.id, d.data() as RawPostDoc, resolvedMap, resolvedSettings))
+        .sort(sortByPublishedDesc);
+      cachedPublishedPosts = { value: items, fetchedAtMs: Date.now() };
+      return items;
+    } catch (error) {
+      if (isClientQuotaError(error) && cachedPublishedPosts) {
+        return cachedPublishedPosts.value;
+      }
+      handleFirestoreError(error, OperationType.LIST, 'posts');
+    }
+  })().finally(() => {
+    if (inFlightPublishedPosts === promise) {
+      inFlightPublishedPosts = null;
+    }
+  });
+  inFlightPublishedPosts = promise;
+  return promise;
 }
 
 export async function getPublicBootstrap(options?: {
   fromServer?: boolean;
 }): Promise<BootstrapData> {
+  const forceRefresh = Boolean(options?.fromServer);
   const [settingsResult, categoriesResult, navResult, sponsorsResult] = await Promise.allSettled([
-    fetchSiteSettingsSafe(Boolean(options?.fromServer)),
-    fetchCategoriesMap(),
-    fetchAllDocs('navigation'),
+    fetchSiteSettingsSafe(forceRefresh),
+    fetchCategoriesMap(forceRefresh),
+    fetchNavigationDocs(forceRefresh),
     getActiveSponsorBanners(),
   ]);
 
@@ -571,7 +711,7 @@ export async function getPublicBootstrap(options?: {
 
   let breaking: Article[] = [];
   try {
-    const published = await fetchPublishedPosts(catMap, settings);
+    const published = await fetchPublishedPosts(catMap, settings, forceRefresh);
     breaking = published.filter((a) => a.isBreaking).slice(0, 5);
   } catch {
     breaking = [];
@@ -1481,6 +1621,7 @@ export async function saveAdminPost(
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+      invalidatePublishedPostsCache();
       return cleanSlug;
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1514,6 +1655,7 @@ export async function saveAdminPost(
         batch.delete(doc(db, 'posts', existingArticle.id));
       }
       await batch.commit();
+      invalidatePublishedPostsCache();
       return cleanSlug;
     } catch (error) {
       if (error instanceof Error && error.message.includes('already exists')) {
@@ -1529,6 +1671,7 @@ export async function deleteAdminPost(postId: string): Promise<void> {
   const path = `posts/${postId}`;
   try {
     await deleteDoc(doc(db, 'posts', postId));
+    invalidatePublishedPostsCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1564,6 +1707,7 @@ export async function updateTrendingControl(
       trendingExpiresAtMs: Math.max(0, Math.floor(trendingExpiresAtMs)),
       updatedAt: serverTimestamp(),
     });
+    invalidatePublishedPostsCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1613,6 +1757,8 @@ export async function saveCategory(
       }
       await batch.commit();
     }
+    invalidateCategoriesCache();
+    invalidatePublishedPostsCache();
   } catch (error) {
     if (error instanceof Error && error.message.includes('already exists')) {
       throw error;
@@ -1625,6 +1771,8 @@ export async function deleteCategoryRecord(categoryId: string): Promise<void> {
   await assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'categories', categoryId));
+    invalidateCategoriesCache();
+    invalidatePublishedPostsCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `categories/${categoryId}`);
   }
@@ -1698,6 +1846,7 @@ export async function createNavItemRecord(input: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    invalidateNavigationCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `navigation/${id}`);
   }
@@ -1710,6 +1859,7 @@ export async function toggleNavItemActive(item: NavItem): Promise<void> {
       isActive: !item.isActive,
       updatedAt: serverTimestamp(),
     });
+    invalidateNavigationCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `navigation/${item.id}`);
   }
@@ -1719,6 +1869,7 @@ export async function deleteNavItemRecord(navId: string): Promise<void> {
   await assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'navigation', navId));
+    invalidateNavigationCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `navigation/${navId}`);
   }
@@ -1794,6 +1945,8 @@ export async function saveAdminSettings(settings: SiteSettings): Promise<void> {
       defaultAuthorPhoto: '',
       updatedAt: serverTimestamp(),
     });
+    invalidateSiteSettingsCache();
+    invalidatePublishedPostsCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'settings/site');
   }

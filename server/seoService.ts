@@ -603,11 +603,13 @@ let lastKnownGoodSnapshot: PublicCatalogSnapshot | null = null;
 let inFlightSnapshot: Promise<PublicCatalogSnapshot> | null = null;
 let quotaCooldownUntilMs = 0;
 let lastQuotaWarningAtMs = 0;
-const SNAPSHOT_TTL_MS = 5 * 60_000;
-const STALE_FALLBACK_MAX_AGE_MS = 60 * 60_000;
+const SNAPSHOT_TTL_MS = 30 * 60_000;
+const STALE_FALLBACK_MAX_AGE_MS = 24 * 60 * 60_000;
 const QUOTA_COOLDOWN_DEFAULT_MS = 2 * 60_000;
 const QUOTA_COOLDOWN_MIN_MS = 30_000;
 const QUOTA_COOLDOWN_MAX_MS = 10 * 60_000;
+const DAILY_QUOTA_COOLDOWN_MIN_MS = 60 * 60_000;
+const DAILY_QUOTA_COOLDOWN_MAX_MS = 25 * 60 * 60_000;
 const TRANSIENT_RETRY_DELAY_MS = 300;
 const FIRESTORE_FETCH_TIMEOUT_MS = 4_500;
 
@@ -620,6 +622,46 @@ class FirestoreQuotaError extends Error {
     this.name = 'FirestoreQuotaError';
     this.retryAfterMs = retryAfterMs;
   }
+}
+
+function isDailyQuotaErrorMessage(detail: string): boolean {
+  return /free daily .* per project|free tier database|free tier\./i.test(detail);
+}
+
+function msUntilNextPacificMidnight(nowMs = Date.now()): number {
+  const fallbackMs = 6 * 60 * 60_000;
+  try {
+    const dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    const parts = dtf.formatToParts(new Date(nowMs));
+    const readPart = (type: Intl.DateTimeFormatPartTypes) =>
+      Number(parts.find((p) => p.type === type)?.value || '0');
+    const hour = readPart('hour');
+    const minute = readPart('minute');
+    const second = readPart('second');
+    const secondsSinceMidnight = hour * 3600 + minute * 60 + second;
+    const remainingMs = (24 * 3600 - secondsSinceMidnight + 60) * 1000;
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) return fallbackMs;
+    return Math.min(DAILY_QUOTA_COOLDOWN_MAX_MS, Math.max(DAILY_QUOTA_COOLDOWN_MIN_MS, remainingMs));
+  } catch {
+    return fallbackMs;
+  }
+}
+
+function getFirestoreUpgradeUrl(): string {
+  const { projectId, firestoreDatabaseId } = getFirebaseConfig();
+  if (!projectId || !firestoreDatabaseId || firestoreDatabaseId === '(default)') {
+    return 'https://firebase.google.com/pricing#cloud-firestore';
+  }
+  return `https://console.firebase.google.com/project/${projectId}/firestore/databases/${firestoreDatabaseId}/data?openUpgradeDialog=true`;
 }
 
 function parseRetryAfterMs(headerValue: string | null): number {
@@ -666,15 +708,31 @@ function isQuotaError(err: unknown): err is FirestoreQuotaError {
 
 function enterQuotaCooldown(retryAfterMs: number, detail: string) {
   const now = Date.now();
-  const clampedMs = Math.min(QUOTA_COOLDOWN_MAX_MS, Math.max(QUOTA_COOLDOWN_MIN_MS, retryAfterMs));
+  const isDailyQuota = isDailyQuotaErrorMessage(detail);
+  const clampedMs = isDailyQuota
+    ? msUntilNextPacificMidnight(now)
+    : Math.min(QUOTA_COOLDOWN_MAX_MS, Math.max(QUOTA_COOLDOWN_MIN_MS, retryAfterMs));
+  const wasInDailyCooldown = now < quotaCooldownUntilMs && quotaCooldownUntilMs - now >= DAILY_QUOTA_COOLDOWN_MIN_MS;
   quotaCooldownUntilMs = Math.max(quotaCooldownUntilMs, now + clampedMs);
-  if (now - lastQuotaWarningAtMs >= QUOTA_COOLDOWN_MIN_MS) {
+  const minLogGapMs = isDailyQuota ? DAILY_QUOTA_COOLDOWN_MIN_MS : QUOTA_COOLDOWN_MIN_MS;
+  if (!wasInDailyCooldown && now - lastQuotaWarningAtMs >= minLogGapMs) {
     lastQuotaWarningAtMs = now;
     const suffix = detail ? ` (${detail})` : '';
+    const resetHint = isDailyQuota
+      ? ` Free-tier daily quota resets at midnight Pacific Time. Upgrade or inspect usage: ${getFirestoreUpgradeUrl()}`
+      : '';
     console.warn(
-      `[TrendKhabar SEO] Firestore quota/rate limit (429); pausing SEO refreshes for ${Math.round(clampedMs / 1000)}s${suffix}.`,
+      `[TrendKhabar SEO] Firestore quota/rate limit (429); pausing SEO refreshes for ${Math.round(clampedMs / 1000)}s${suffix}.${resetHint}`,
     );
   }
+}
+
+export function getSeoQuotaRetryAfterSeconds(fallbackSeconds = 120): number {
+  const remainingMs = quotaCooldownUntilMs - Date.now();
+  if (remainingMs > 0) {
+    return Math.max(fallbackSeconds, Math.ceil(remainingMs / 1000));
+  }
+  return fallbackSeconds;
 }
 
 export function invalidateSeoSnapshotCache() {
@@ -941,9 +999,11 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
 
   for (const res of [settingsRes, categoriesRes, navigationRes, sponsorsRes]) {
     if (res.status === 'fulfilled' && res.value.status === 429) {
+      const responseBody = await res.value.text().catch(() => '');
+      const summary = summarizeFirestoreErrorBody(responseBody);
       enterQuotaCooldown(
         parseRetryAfterMs(res.value.headers.get('Retry-After')),
-        'auxiliary SEO query returned 429',
+        summary ? `auxiliary SEO query returned 429: ${summary}` : 'auxiliary SEO query returned 429',
       );
       break;
     }

@@ -11,6 +11,7 @@ import {
   createPendingCommentDoc,
   fetchUploadedImageDoc,
   getPublicSeoSnapshot,
+  getSeoQuotaRetryAfterSeconds,
   injectFallbackCanonicalIntoHtml,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
@@ -619,7 +620,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
           'Cache-Control': 'no-store',
-          'Retry-After': '120',
+          'Retry-After': String(getSeoQuotaRetryAfterSeconds()),
           'X-News-Sitemap-Status': 'unavailable',
           ...securityHeaders,
         },
@@ -654,7 +655,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
           'Cache-Control': 'no-store',
-          'Retry-After': '120',
+          'Retry-After': String(getSeoQuotaRetryAfterSeconds()),
           ...securityHeaders,
         },
       });
@@ -694,7 +695,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
           'Cache-Control': 'no-store',
-          'Retry-After': '120',
+          'Retry-After': String(getSeoQuotaRetryAfterSeconds()),
           ...securityHeaders,
         },
       });
@@ -706,7 +707,8 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const contentType = assetResponse.headers.get('Content-Type') || '';
   if (!contentType.includes('text/html')) return applySecurityHeaders(assetResponse, pathname);
 
-  const snapshot = await getPublicSeoSnapshot().catch(() => null);
+  const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
+  const snapshot = isAdminPath ? null : await getPublicSeoSnapshot().catch(() => null);
   if (pathname.toLowerCase() === '/author/admin') {
     const targetAuthorSlug = authorToSlug(snapshot?.settings.defaultAuthorName || '');
     return Response.redirect(`${baseUrl}/author/${targetAuthorSlug}${url.search}`, 301);
@@ -720,7 +722,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           headers: {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store',
-            'Retry-After': '120',
+            'Retry-After': String(getSeoQuotaRetryAfterSeconds()),
           },
         }),
         pathname,

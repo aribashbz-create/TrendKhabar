@@ -18,6 +18,7 @@ import {
   createPendingCommentDoc,
   fetchUploadedImageDoc,
   getPublicSeoSnapshot,
+  getSeoQuotaRetryAfterSeconds,
   injectFallbackCanonicalIntoHtml,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
@@ -527,13 +528,13 @@ app.get('/sitemap.xml', async (req, res) => {
       .status(200)
       .set({
         'Content-Type': 'application/xml; charset=utf-8',
-        'Cache-Control': 'public, max-age=60',
+        'Cache-Control': 'public, max-age=300',
       })
       .send(buildSitemapXml(getBaseUrl(req), snap));
   } catch {
     res
       .status(503)
-      .set({ 'Cache-Control': 'no-store', 'Retry-After': '120' })
+      .set({ 'Cache-Control': 'no-store', 'Retry-After': String(getSeoQuotaRetryAfterSeconds()) })
       .type('text/plain')
       .send('Unable to generate sitemap.');
   }
@@ -547,13 +548,13 @@ app.get(/^\/sitemap-([1-9]\d*)\.xml$/, async (req, res) => {
       .status(200)
       .set({
         'Content-Type': 'application/xml; charset=utf-8',
-        'Cache-Control': 'public, max-age=60',
+        'Cache-Control': 'public, max-age=300',
       })
       .send(buildSitemapXml(getBaseUrl(req), snap, page));
   } catch {
     res
       .status(503)
-      .set({ 'Cache-Control': 'no-store', 'Retry-After': '120' })
+      .set({ 'Cache-Control': 'no-store', 'Retry-After': String(getSeoQuotaRetryAfterSeconds()) })
       .type('text/plain')
       .send('Unable to generate sitemap shard.');
   }
@@ -581,7 +582,7 @@ app.get('/news-sitemap.xml', async (req, res) => {
       .status(503)
       .set({
         'Cache-Control': 'no-store',
-        'Retry-After': '120',
+        'Retry-After': String(getSeoQuotaRetryAfterSeconds()),
         'X-News-Sitemap-Status': 'unavailable',
       })
       .type('text/plain')
@@ -596,13 +597,13 @@ app.get('/llms.txt', async (req, res) => {
       .status(200)
       .set({
         'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'public, max-age=60',
+        'Cache-Control': 'public, max-age=300',
       })
       .send(buildLlmsTxt(getBaseUrl(req), snap));
   } catch {
     res
       .status(503)
-      .set({ 'Cache-Control': 'no-store', 'Retry-After': '120' })
+      .set({ 'Cache-Control': 'no-store', 'Retry-After': String(getSeoQuotaRetryAfterSeconds()) })
       .type('text/plain')
       .send('Unable to generate llms.txt.');
   }
@@ -615,13 +616,13 @@ app.get('/llms-full.txt', async (req, res) => {
       .status(200)
       .set({
         'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'public, max-age=60',
+        'Cache-Control': 'public, max-age=300',
       })
       .send(buildLlmsFullTxt(getBaseUrl(req), snap));
   } catch {
     res
       .status(503)
-      .set({ 'Cache-Control': 'no-store', 'Retry-After': '120' })
+      .set({ 'Cache-Control': 'no-store', 'Retry-After': String(getSeoQuotaRetryAfterSeconds()) })
       .type('text/plain')
       .send('Unable to generate llms-full.txt.');
   }
@@ -641,7 +642,7 @@ app.get('/rss.xml', async (req, res) => {
     console.warn('[TrendKhabar RSS] No cached snapshot available during outage:', err instanceof Error ? err.message : err);
     res
       .status(503)
-      .set({ 'Cache-Control': 'no-store', 'Retry-After': '120' })
+      .set({ 'Cache-Control': 'no-store', 'Retry-After': String(getSeoQuotaRetryAfterSeconds()) })
       .type('text/plain')
       .send('RSS feed temporarily unavailable.');
   }
@@ -655,6 +656,16 @@ const CRAWLER_PATHS = new Set([
   '/llms.txt',
   '/llms-full.txt',
 ]);
+
+const STATIC_ASSET_EXT_RE =
+  /\.(?:ico|png|jpe?g|webp|avif|gif|svg|js|mjs|css|map|json|woff2?|ttf|otf|txt|xml)$/i;
+
+function shouldSkipSeoSnapshot(cleanPath: string): boolean {
+  const lower = cleanPath.toLowerCase();
+  if (lower === '/admin' || lower.startsWith('/admin/')) return true;
+  if (lower.startsWith('/.well-known/')) return true;
+  return STATIC_ASSET_EXT_RE.test(lower);
+}
 
 async function startServer() {
   const httpServer = http.createServer(app);
@@ -678,9 +689,10 @@ async function startServer() {
       try {
         const indexPath = path.resolve(process.cwd(), 'index.html');
         const template = fs.readFileSync(indexPath, 'utf-8');
+        const skipSnapshot = shouldSkipSeoSnapshot(cleanPath);
         const [transformed, snap] = await Promise.all([
           vite.transformIndexHtml(req.originalUrl, template),
-          getPublicSeoSnapshot().catch(() => null),
+          skipSnapshot ? Promise.resolve(null) : getPublicSeoSnapshot().catch(() => null),
         ]);
         if (cleanPath.toLowerCase() === '/author/admin') {
           const targetAuthorSlug = authorToSlug(snap?.settings.defaultAuthorName || '');
@@ -695,7 +707,7 @@ async function startServer() {
             .set({
               'Content-Type': 'text/html; charset=utf-8',
               'Cache-Control': 'no-store',
-              'Retry-After': '120',
+              'Retry-After': String(getSeoQuotaRetryAfterSeconds()),
             })
             .end(buildTemporaryUnavailableHtml(cleanPath));
           return;
@@ -732,7 +744,9 @@ async function startServer() {
       }
       try {
         const rawHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
-        const snap = await getPublicSeoSnapshot().catch(() => null);
+        const snap = shouldSkipSeoSnapshot(cleanPath)
+          ? null
+          : await getPublicSeoSnapshot().catch(() => null);
         if (cleanPath.toLowerCase() === '/author/admin') {
           const targetAuthorSlug = authorToSlug(snap?.settings.defaultAuthorName || '');
           const qsIndex = req.originalUrl.indexOf('?');
@@ -746,7 +760,7 @@ async function startServer() {
             .set({
               'Content-Type': 'text/html; charset=utf-8',
               'Cache-Control': 'no-store',
-              'Retry-After': '120',
+              'Retry-After': String(getSeoQuotaRetryAfterSeconds()),
             })
             .end(buildTemporaryUnavailableHtml(cleanPath));
           return;
