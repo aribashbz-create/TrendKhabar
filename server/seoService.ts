@@ -599,6 +599,7 @@ interface PublicCatalogSnapshot {
 }
 
 let cachedSnapshot: PublicCatalogSnapshot | null = null;
+let lastKnownGoodSnapshot: PublicCatalogSnapshot | null = null;
 let inFlightSnapshot: Promise<PublicCatalogSnapshot> | null = null;
 let quotaCooldownUntilMs = 0;
 let lastQuotaWarningAtMs = 0;
@@ -679,6 +680,38 @@ function enterQuotaCooldown(retryAfterMs: number, detail: string) {
 export function invalidateSeoSnapshotCache() {
   cachedSnapshot = null;
   inFlightSnapshot = null;
+}
+
+export function resetSeoSnapshotStateForTesting() {
+  cachedSnapshot = null;
+  lastKnownGoodSnapshot = null;
+  inFlightSnapshot = null;
+  quotaCooldownUntilMs = 0;
+  lastQuotaWarningAtMs = 0;
+}
+
+export function buildTemporaryUnavailableHtml(pathname: string): string {
+  const safePath = escapeHtmlText(pathname || '/');
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Temporarily Unavailable — Trend Khabar</title>
+  </head>
+  <body style="font-family:system-ui,-apple-system,sans-serif;background:#f5f4fa;color:#17152b;margin:0;padding:48px 20px;text-align:center;">
+    <main style="max-width:520px;margin:0 auto;background:#fff;border:1px solid #e5e5ea;border-radius:16px;padding:32px;">
+      <h1 style="font-size:22px;margin:0 0 12px;">Article temporarily unavailable</h1>
+      <p style="font-size:15px;line-height:1.6;color:#4a4860;margin:0 0 20px;">
+        We are temporarily unable to load <code>${safePath}</code>. Please try again in a few minutes.
+      </p>
+      <a href="/" style="display:inline-block;padding:10px 20px;border-radius:999px;background:#1a1238;color:#fff;text-decoration:none;font-size:14px;font-weight:600;">
+        Return to Trend Khabar
+      </a>
+    </main>
+  </body>
+</html>`;
 }
 
 function safeDecodeSegment(raw: string): string {
@@ -808,8 +841,9 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
   }
 
   if (now < quotaCooldownUntilMs) {
-    if (cachedSnapshot) {
-      return cachedSnapshot;
+    const stale = cachedSnapshot || lastKnownGoodSnapshot;
+    if (stale) {
+      return stale;
     }
     const remainingSec = Math.max(1, Math.ceil((quotaCooldownUntilMs - now) / 1000));
     throw new FirestoreQuotaError(
@@ -888,20 +922,18 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
 
   if (postRowsResult.status === 'rejected') {
     const reason = postRowsResult.reason;
+    const stale = cachedSnapshot || lastKnownGoodSnapshot;
     if (isQuotaError(reason)) {
       const retryMs =
         reason instanceof FirestoreQuotaError ? reason.retryAfterMs : QUOTA_COOLDOWN_DEFAULT_MS;
       enterQuotaCooldown(retryMs, reason.message);
-      if (cachedSnapshot) {
-        return cachedSnapshot;
+      if (stale) {
+        return stale;
       }
       throw reason;
     }
-    if (
-      cachedSnapshot &&
-      Date.now() - cachedSnapshot.fetchedAtMs < STALE_FALLBACK_MAX_AGE_MS
-    ) {
-      return cachedSnapshot;
+    if (stale && Date.now() - stale.fetchedAtMs < STALE_FALLBACK_MAX_AGE_MS) {
+      return stale;
     }
     console.error('[TrendKhabar SEO] Firestore published-post sitemap query failed.', reason);
     throw reason;
@@ -1134,6 +1166,7 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
   }
 
   cachedSnapshot = { fetchedAtMs: Date.now(), settings, categories, navigation, posts, sponsors };
+  lastKnownGoodSnapshot = cachedSnapshot;
   return cachedSnapshot;
 }
 

@@ -16,7 +16,11 @@ import {
   Link2,
 } from 'lucide-react';
 import { checkIsAuthorizedFirebaseAdmin } from '../../lib/firebase.ts';
-import { invalidateSeoCache, triggerSitemapSyncAndSubmit } from '../../lib/indexingClient.ts';
+import {
+  invalidateSeoCache,
+  triggerSitemapSyncAndSubmit,
+  type SitemapSyncOutcome,
+} from '../../lib/indexingClient.ts';
 import {
   getAdminImageUploadErrorMessage,
   uploadAdminImageFile,
@@ -54,7 +58,7 @@ interface ArticleEditorProps {
   defaultAuthorBio?: string;
   defaultAuthorPhoto?: string;
   seoReport?: SeoDashboardReport | null;
-  onSaved: (notice?: string) => Promise<void>;
+  onSaved: (notice?: string, syncOutcome?: SitemapSyncOutcome | null) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -460,23 +464,32 @@ export function ArticleEditor({
         initialArticle,
       );
       clearDraftRecovery();
-      await invalidateSeoCache();
+      let syncOutcome: SitemapSyncOutcome | null = null;
       if (targetStatus === 'published' || initialArticle?.status === 'published') {
         const trigger =
           targetStatus === 'published' && initialArticle?.status !== 'published'
             ? 'publish'
             : 'update';
-        void triggerSitemapSyncAndSubmit(trigger);
+        // triggerSitemapSyncAndSubmit invalidates the SEO cache and submits sitemaps in one call.
+        syncOutcome = await triggerSitemapSyncAndSubmit(trigger);
+      } else {
+        await invalidateSeoCache();
       }
       let savedNotice = 'Draft Saved.';
       if (targetStatus === 'published') {
-        savedNotice = 'Article Published. Search engines can discover it through the XML sitemap.';
+        if (syncOutcome?.sitemapSynced) {
+          savedNotice = 'Article published. SEO cache refreshed and sitemaps submitted to Google Search Console.';
+        } else if (syncOutcome?.cacheInvalidated) {
+          savedNotice = 'Article published and SEO cache refreshed. Sitemap submission to Google Search Console did not complete.';
+        } else {
+          savedNotice = 'Article published. SEO cache refresh and sitemap submission did not complete.';
+        }
       } else if (targetStatus === 'scheduled') {
         savedNotice = 'Article Scheduled.';
       } else if (initialArticle?.status === 'published') {
         savedNotice = 'Article unpublished and moved to Drafts.';
       }
-      await onSaved(savedNotice);
+      await onSaved(savedNotice, syncOutcome);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save article.');
     } finally {

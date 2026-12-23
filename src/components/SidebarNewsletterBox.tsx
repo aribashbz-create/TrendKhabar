@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   AlertCircle,
@@ -17,6 +17,7 @@ interface SidebarNewsletterBoxProps {
   source: NewsletterSource;
   settings?: Partial<Pick<SiteSettings, 'newsletterHeading' | 'newsletterSubheading'>> | null;
   className?: string;
+  idPrefix?: string;
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -89,10 +90,17 @@ export function SidebarNewsletterBox({
   source,
   settings,
   className = '',
+  idPrefix,
 }: SidebarNewsletterBoxProps) {
-  const prefersReducedMotion = useReducedMotion();
-  const inputId = useId();
-  const feedbackId = useId();
+  const prefersReducedMotionRaw = useReducedMotion();
+  const [hasMounted, setHasMounted] = useState(false);
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
+  const prefersReducedMotion = hasMounted && Boolean(prefersReducedMotionRaw);
+  const safeIdBase = (idPrefix || source).replace(/[^a-zA-Z0-9_-]/g, '');
+  const inputId = `tk-newsletter-email-${safeIdBase}`;
+  const feedbackId = `tk-newsletter-feedback-${safeIdBase}`;
 
   const [email, setEmail] = useState('');
   const [honeypot, setHoneypot] = useState('');

@@ -13,10 +13,10 @@ import {
   buildRobotsTxt,
   buildRssXml,
   buildSitemapXml,
+  buildTemporaryUnavailableHtml,
   createNewsletterSignupDoc,
   createPendingCommentDoc,
   fetchUploadedImageDoc,
-  getEmptyFallbackSeoSnapshot,
   getPublicSeoSnapshot,
   injectFallbackCanonicalIntoHtml,
   injectSeoIntoHtml,
@@ -140,6 +140,7 @@ app.post('/api/seo/invalidate-cache', async (req, res) => {
   invalidateSeoSnapshotCache();
 
   let gscResult: unknown = null;
+  let gscError: string | undefined;
   const shouldSubmitGsc = Boolean(req.query['submitGsc'] === '1' || req.body?.submitGsc);
   if (shouldSubmitGsc) {
     try {
@@ -153,11 +154,12 @@ app.post('/api/seo/invalidate-cache', async (req, res) => {
       });
       gscResult = entry;
     } catch (gscErr) {
-      console.warn('[TrendKhabar Invalidate Cache] GSC submit failed non-blockingly:', gscErr);
+      gscError = gscErr instanceof Error ? gscErr.message : 'Google Search Console submission failed.';
+      console.warn('[TrendKhabar Invalidate Cache] GSC submit failed non-blockingly:', gscError);
     }
   }
 
-  res.json({ ok: true, gsc: gscResult });
+  res.json({ ok: true, cacheInvalidated: true, gsc: gscResult, ...(gscError ? { gscError } : {}) });
 });
 
 app.get('/api/admin/seo/health', async (req, res) => {
@@ -517,7 +519,11 @@ app.get('/sitemap.xml', async (req, res) => {
       })
       .send(buildSitemapXml(getBaseUrl(req), snap));
   } catch {
-    res.status(500).type('text/plain').send('Unable to generate sitemap.');
+    res
+      .status(503)
+      .set({ 'Cache-Control': 'no-store', 'Retry-After': '120' })
+      .type('text/plain')
+      .send('Unable to generate sitemap.');
   }
 });
 
@@ -533,7 +539,11 @@ app.get(/^\/sitemap-([1-9]\d*)\.xml$/, async (req, res) => {
       })
       .send(buildSitemapXml(getBaseUrl(req), snap, page));
   } catch {
-    res.status(500).type('text/plain').send('Unable to generate sitemap shard.');
+    res
+      .status(503)
+      .set({ 'Cache-Control': 'no-store', 'Retry-After': '120' })
+      .type('text/plain')
+      .send('Unable to generate sitemap shard.');
   }
 });
 
@@ -554,16 +564,16 @@ app.get('/news-sitemap.xml', async (req, res) => {
     }
     res.status(200).set(headers).send(xml);
   } catch (err) {
-    console.warn('[TrendKhabar News Sitemap] Firestore fetch failed; returning empty fallback XML:', err);
-    const { xml } = buildNewsSitemapResult(getBaseUrl(req), getEmptyFallbackSeoSnapshot());
+    console.warn('[TrendKhabar News Sitemap] No cached snapshot available during outage:', err instanceof Error ? err.message : err);
     res
-      .status(200)
+      .status(503)
       .set({
-        'Content-Type': 'application/xml; charset=utf-8',
         'Cache-Control': 'no-store',
-        'X-News-Sitemap-Status': 'fallback',
+        'Retry-After': '120',
+        'X-News-Sitemap-Status': 'unavailable',
       })
-      .send(xml);
+      .type('text/plain')
+      .send('Google News sitemap temporarily unavailable.');
   }
 });
 
@@ -578,7 +588,11 @@ app.get('/llms.txt', async (req, res) => {
       })
       .send(buildLlmsTxt(getBaseUrl(req), snap));
   } catch {
-    res.status(500).type('text/plain').send('Unable to generate llms.txt.');
+    res
+      .status(503)
+      .set({ 'Cache-Control': 'no-store', 'Retry-After': '120' })
+      .type('text/plain')
+      .send('Unable to generate llms.txt.');
   }
 });
 
@@ -593,7 +607,11 @@ app.get('/llms-full.txt', async (req, res) => {
       })
       .send(buildLlmsFullTxt(getBaseUrl(req), snap));
   } catch {
-    res.status(500).type('text/plain').send('Unable to generate llms-full.txt.');
+    res
+      .status(503)
+      .set({ 'Cache-Control': 'no-store', 'Retry-After': '120' })
+      .type('text/plain')
+      .send('Unable to generate llms-full.txt.');
   }
 });
 
@@ -608,14 +626,12 @@ app.get('/rss.xml', async (req, res) => {
       })
       .send(buildRssXml(getBaseUrl(req), snap));
   } catch (err) {
-    console.warn('[TrendKhabar RSS] Firestore fetch failed; returning empty fallback RSS XML:', err);
+    console.warn('[TrendKhabar RSS] No cached snapshot available during outage:', err instanceof Error ? err.message : err);
     res
-      .status(200)
-      .set({
-        'Content-Type': 'application/rss+xml; charset=utf-8',
-        'Cache-Control': 'no-store',
-      })
-      .send(buildRssXml(getBaseUrl(req), getEmptyFallbackSeoSnapshot()));
+      .status(503)
+      .set({ 'Cache-Control': 'no-store', 'Retry-After': '120' })
+      .type('text/plain')
+      .send('RSS feed temporarily unavailable.');
   }
 });
 
@@ -661,6 +677,17 @@ async function startServer() {
           res.redirect(301, `/author/${targetAuthorSlug}${suffix}`);
           return;
         }
+        if (!snap && cleanPath.startsWith('/post/')) {
+          res
+            .status(503)
+            .set({
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'Retry-After': '120',
+            })
+            .end(buildTemporaryUnavailableHtml(cleanPath));
+          return;
+        }
         const exists = snap ? routeExistsInSnapshot(cleanPath, snap) : true;
         const finalHtml = snap
           ? await injectSeoIntoHtml(transformed, req.originalUrl, getBaseUrl(req), snap, !exists, process.env)
@@ -699,6 +726,17 @@ async function startServer() {
           const qsIndex = req.originalUrl.indexOf('?');
           const suffix = qsIndex >= 0 ? req.originalUrl.slice(qsIndex) : '';
           res.redirect(301, `/author/${targetAuthorSlug}${suffix}`);
+          return;
+        }
+        if (!snap && cleanPath.startsWith('/post/')) {
+          res
+            .status(503)
+            .set({
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'Retry-After': '120',
+            })
+            .end(buildTemporaryUnavailableHtml(cleanPath));
           return;
         }
         const exists = snap ? routeExistsInSnapshot(cleanPath, snap) : true;

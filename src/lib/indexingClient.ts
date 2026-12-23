@@ -77,21 +77,137 @@ export async function invalidateSeoCache(options?: { submitGsc?: boolean; trigge
   }
 }
 
+export interface SitemapSyncOutcome {
+  ok: boolean;
+  cacheInvalidated: boolean;
+  sitemapSynced: boolean;
+  gscStatus: 'ok' | 'unconfigured' | 'auth_error' | 'rate_limited' | 'error';
+  message: string;
+  gsc?: SitemapSubmissionLogEntry | null;
+}
+
+function classifyGscSubmissionFailure(entry: SitemapSubmissionLogEntry | null | undefined): {
+  gscStatus: SitemapSyncOutcome['gscStatus'];
+  message: string;
+} {
+  if (!entry || !Array.isArray(entry.sitemaps) || entry.sitemaps.length === 0) {
+    return {
+      gscStatus: 'error',
+      message: 'Google Search Console did not return a sitemap submission result.',
+    };
+  }
+  const failed = entry.sitemaps.filter((item) => !item.ok);
+  if (failed.length === 0) {
+    return {
+      gscStatus: 'ok',
+      message: 'Sitemaps submitted to Google Search Console.',
+    };
+  }
+  const firstError = failed[0].error || `HTTP ${failed[0].statusCode || 'error'}`;
+  if (failed.some((item) => item.statusCode === 429) || /quota|rate limit/i.test(firstError)) {
+    return {
+      gscStatus: 'rate_limited',
+      message: `GSC submission rate-limited or quota exceeded: ${firstError}`,
+    };
+  }
+  if (
+    failed.some((item) => item.statusCode === 401 || item.statusCode === 403) ||
+    /oauth|authentication|permission/i.test(firstError)
+  ) {
+    return {
+      gscStatus: 'auth_error',
+      message: `GSC authentication/permission error: ${firstError}`,
+    };
+  }
+  if (/not configured|missing/i.test(firstError)) {
+    return {
+      gscStatus: 'unconfigured',
+      message: `GSC submission skipped (missing configuration): ${firstError}`,
+    };
+  }
+  return {
+    gscStatus: 'error',
+    message: `GSC submission failed: ${firstError}`,
+  };
+}
+
 export async function triggerSitemapSyncAndSubmit(
   trigger: 'publish' | 'update' | 'delete' | 'manual' = 'manual'
-): Promise<{ ok: boolean; gsc?: SitemapSubmissionLogEntry | null }> {
+): Promise<SitemapSyncOutcome> {
   try {
     const res = await fetchWithAdminAuth('/api/seo/invalidate-cache?submitGsc=1', {
       method: 'POST',
       body: JSON.stringify({ submitGsc: true, trigger }),
     });
     if (!res.ok) {
-      return { ok: false };
+      const errText = await res.text().catch(() => '');
+      const detail = errText ? `: ${errText.slice(0, 180)}` : '';
+      if (res.status === 401 || res.status === 403) {
+        return {
+          ok: false,
+          cacheInvalidated: false,
+          sitemapSynced: false,
+          gscStatus: 'auth_error',
+          message: `SEO sync authorization failed (HTTP ${res.status})${detail}`,
+        };
+      }
+      if (res.status === 429) {
+        return {
+          ok: false,
+          cacheInvalidated: false,
+          sitemapSynced: false,
+          gscStatus: 'rate_limited',
+          message: `SEO sync rate-limited or quota exceeded (HTTP 429)${detail}`,
+        };
+      }
+      return {
+        ok: false,
+        cacheInvalidated: false,
+        sitemapSynced: false,
+        gscStatus: 'error',
+        message: `SEO cache/sitemap sync failed (HTTP ${res.status})${detail}`,
+      };
     }
-    const data = (await res.json()) as { ok: boolean; gsc?: SitemapSubmissionLogEntry | null };
-    return { ok: Boolean(data.ok), gsc: data.gsc ?? null };
-  } catch {
-    return { ok: false };
+
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      cacheInvalidated?: boolean;
+      gsc?: SitemapSubmissionLogEntry | null;
+      gscError?: string;
+    };
+    const cacheInvalidated = Boolean(data.cacheInvalidated ?? data.ok);
+
+    if (data.gscError) {
+      const isRate = /429|quota|rate limit/i.test(data.gscError);
+      const isAuth = /401|403|oauth|auth|permission/i.test(data.gscError);
+      const isMissing = /not configured|missing/i.test(data.gscError);
+      return {
+        ok: false,
+        cacheInvalidated,
+        sitemapSynced: false,
+        gscStatus: isRate ? 'rate_limited' : isAuth ? 'auth_error' : isMissing ? 'unconfigured' : 'error',
+        message: data.gscError,
+        gsc: data.gsc ?? null,
+      };
+    }
+
+    const classified = classifyGscSubmissionFailure(data.gsc);
+    return {
+      ok: cacheInvalidated && classified.gscStatus === 'ok',
+      cacheInvalidated,
+      sitemapSynced: classified.gscStatus === 'ok',
+      gscStatus: classified.gscStatus,
+      message: classified.message,
+      gsc: data.gsc ?? null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      cacheInvalidated: false,
+      sitemapSynced: false,
+      gscStatus: 'error',
+      message: err instanceof Error ? err.message : 'Unable to reach SEO sync endpoint.',
+    };
   }
 }
 

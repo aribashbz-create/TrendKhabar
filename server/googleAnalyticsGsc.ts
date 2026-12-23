@@ -1165,7 +1165,24 @@ export async function submitSitemapsToGsc(
     };
   }
 
-  const token = await getGoogleAccessToken(sa, GSC_SCOPE);
+  let token: string;
+  try {
+    token = await getGoogleAccessToken(sa, GSC_SCOPE);
+  } catch (err) {
+    const statusCode = err instanceof GoogleOAuthError ? err.statusCode : 0;
+    const rawMsg = err instanceof Error ? err.message : 'Google OAuth token exchange failed.';
+    const reason =
+      err instanceof GoogleOAuthError && err.kind === 'api_unavailable'
+        ? `Google OAuth temporarily unavailable: ${rawMsg}`
+        : `Google OAuth authentication failed: ${rawMsg}`;
+    console.error(`[TrendKhabar GSC Sitemap Submit] OAuth failed (${trigger}): ${reason}`);
+    return {
+      timestampMs,
+      trigger,
+      sitemaps: feedUrls.map((url) => ({ url, ok: false, statusCode, error: reason })),
+    };
+  }
+
   const siteEncoded = encodeURIComponent(cfg.gscSiteUrl);
 
   const results = await Promise.all(
@@ -1181,7 +1198,15 @@ export async function submitSitemapsToGsc(
           return { url: feedUrl, ok: true, statusCode: res.status };
         }
         const body = await res.text().catch(() => '');
-        const msg = parseGoogleApiError(res.status, body);
+        const parsedMsg = parseGoogleApiError(res.status, body);
+        const msg =
+          res.status === 401
+            ? `Authentication error (HTTP 401): ${parsedMsg}`
+            : res.status === 403
+              ? `Permission denied (HTTP 403): ${parsedMsg}`
+              : res.status === 429
+                ? `Quota or rate limit exceeded (HTTP 429): ${parsedMsg}`
+                : parsedMsg;
         console.error(`[TrendKhabar GSC Sitemap Submit] Error ${res.status} (${trigger}) for ${feedUrl}: ${msg}`);
         return { url: feedUrl, ok: false, statusCode: res.status, error: msg };
       } catch (err) {

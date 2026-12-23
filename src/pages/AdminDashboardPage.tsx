@@ -65,8 +65,8 @@ import {
 } from '../lib/sharedUtils.ts';
 import {
   fetchAdminSeoReports,
-  invalidateSeoCache,
   triggerSitemapSyncAndSubmit,
+  type SitemapSyncOutcome,
 } from '../lib/indexingClient.ts';
 import { Link } from '../lib/router.tsx';
 import type {
@@ -182,6 +182,8 @@ function AdminDashboardContent({
   const [loadingData, setLoadingData] = useState(false);
   const [adminError, setAdminError] = useState('');
   const [adminNotice, setAdminNotice] = useState('');
+  const [sitemapSyncWarning, setSitemapSyncWarning] = useState<string>('');
+  const [retryingSitemapSync, setRetryingSitemapSync] = useState(false);
   const [confirmDeleteArticleId, setConfirmDeleteArticleId] = useState<string | null>(null);
   const [confirmDeleteInquiryId, setConfirmDeleteInquiryId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
@@ -389,11 +391,20 @@ function AdminDashboardContent({
     setAdminNotice('');
     try {
       await deleteAdminPost(id);
-      void triggerSitemapSyncAndSubmit('delete');
+      const syncOutcome = await triggerSitemapSyncAndSubmit('delete');
+      if (syncOutcome.ok) {
+        setSitemapSyncWarning('');
+      } else {
+        setSitemapSyncWarning(syncOutcome.message);
+      }
       setConfirmDeleteArticleId(null);
       await loadAllAdminData();
       await onRefreshBootstrap();
-      setAdminNotice('Article deleted.');
+      setAdminNotice(
+        syncOutcome.sitemapSynced
+          ? 'Article deleted. SEO cache refreshed and sitemaps submitted to Google Search Console.'
+          : 'Article deleted. Sitemap synchronization needs retry.',
+      );
     } catch (err) {
       setAdminError(
         err instanceof Error ? err.message : 'Unable to delete article.',
@@ -458,11 +469,22 @@ function AdminDashboardContent({
         },
         article,
       );
-      await invalidateSeoCache();
-      void triggerSitemapSyncAndSubmit('publish');
+      // triggerSitemapSyncAndSubmit invalidates the SEO cache and submits sitemaps in one call.
+      const syncOutcome = await triggerSitemapSyncAndSubmit('publish');
+      if (syncOutcome.ok) {
+        setSitemapSyncWarning('');
+      } else {
+        setSitemapSyncWarning(syncOutcome.message);
+      }
       await loadAllAdminData();
       await onRefreshBootstrap();
-      setAdminNotice('Article Published. Search engines can discover it through the XML sitemap.');
+      setAdminNotice(
+        syncOutcome.sitemapSynced
+          ? 'Article published. SEO cache refreshed and sitemaps submitted to Google Search Console.'
+          : syncOutcome.cacheInvalidated
+            ? 'Article published and SEO cache refreshed. Google Search Console submission did not complete.'
+            : 'Article published. Sitemap synchronization needs retry.',
+      );
     } catch (err) {
       setAdminError(
         err instanceof Error ? err.message : 'Unable to publish scheduled article.',
@@ -1041,6 +1063,49 @@ function AdminDashboardContent({
             </div>
           )}
 
+          {sitemapSyncWarning && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl px-5 py-4 text-sm text-[#92400E]">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-[#D97706]" />
+                <div>
+                  <p className="font-semibold">Sitemap / Google Search Console sync incomplete</p>
+                  <p className="text-xs mt-0.5 text-[#92400E]/90">{sitemapSyncWarning}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={retryingSitemapSync}
+                  onClick={async () => {
+                    setRetryingSitemapSync(true);
+                    try {
+                      const retryOutcome = await triggerSitemapSyncAndSubmit('manual');
+                      if (retryOutcome.ok) {
+                        setSitemapSyncWarning('');
+                        setAdminNotice('SEO cache refreshed and sitemaps submitted to Google Search Console.');
+                      } else {
+                        setSitemapSyncWarning(retryOutcome.message);
+                      }
+                    } finally {
+                      setRetryingSitemapSync(false);
+                    }
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#D97706] text-white text-xs font-semibold hover:bg-[#B45309] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  {retryingSitemapSync ? 'Retrying...' : 'Retry Sitemap Sync'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSitemapSyncWarning('')}
+                  className="p-1 text-[#92400E] hover:opacity-75 cursor-pointer"
+                  aria-label="Dismiss sync warning"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* TAB 1: OVERVIEW */}
           {tab === 'overview' && (
             <div className="space-y-6">
@@ -1368,11 +1433,14 @@ function AdminDashboardContent({
                 defaultAuthorBio={resolvedProfile.bio}
                 defaultAuthorPhoto={resolvedProfile.photoURL || DEFAULT_PUBLIC_AUTHOR.photo}
                 seoReport={seoReport}
-                onSaved={async (notice) => {
+                onSaved={async (notice, syncOutcome?: SitemapSyncOutcome | null) => {
                   await loadAllAdminData();
                   await onRefreshBootstrap();
                   setEditingArticle(null);
                   setEditorOpen(false);
+                  if (syncOutcome) {
+                    setSitemapSyncWarning(syncOutcome.ok ? '' : syncOutcome.message);
+                  }
                   setAdminNotice(notice || 'Article saved.');
                 }}
                 onCancel={() => {

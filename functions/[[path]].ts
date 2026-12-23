@@ -6,10 +6,10 @@ import {
   buildRobotsTxt,
   buildRssXml,
   buildSitemapXml,
+  buildTemporaryUnavailableHtml,
   createNewsletterSignupDoc,
   createPendingCommentDoc,
   fetchUploadedImageDoc,
-  getEmptyFallbackSeoSnapshot,
   getPublicSeoSnapshot,
   injectFallbackCanonicalIntoHtml,
   injectSeoIntoHtml,
@@ -232,6 +232,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
     invalidateSeoSnapshotCache();
 
     let gscResult: unknown = null;
+    let gscError: string | undefined;
     const body = (await request.json().catch(() => ({}))) as { submitGsc?: boolean; trigger?: string };
     const shouldSubmitGsc = url.searchParams.get('submitGsc') === '1' || Boolean(body.submitGsc);
     if (shouldSubmitGsc) {
@@ -246,10 +247,11 @@ async function handleApi(context: PagesContext): Promise<Response> {
         });
         gscResult = entry;
       } catch (gscErr) {
-        console.warn('[TrendKhabar Invalidate Cache] GSC submit failed non-blockingly:', gscErr);
+        gscError = gscErr instanceof Error ? gscErr.message : 'Google Search Console submission failed.';
+        console.warn('[TrendKhabar Invalidate Cache] GSC submit failed non-blockingly:', gscError);
       }
     }
-    return json({ ok: true, gsc: gscResult });
+    return json({ ok: true, cacheInvalidated: true, gsc: gscResult, ...(gscError ? { gscError } : {}) });
   }
 
   if (pathname === '/api/admin/seo/health' && request.method === 'GET') {
@@ -587,28 +589,33 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
   if (pathname === '/news-sitemap.xml') {
     let snapshot = null as Awaited<ReturnType<typeof getPublicSeoSnapshot>> | null;
-    let usedFallback = false;
     try {
       snapshot = await getPublicSeoSnapshot();
     } catch (err) {
-      usedFallback = true;
-      console.warn('[TrendKhabar News Sitemap] Firestore fetch failed; returning empty fallback XML:', err);
-      snapshot = getEmptyFallbackSeoSnapshot();
+      console.warn('[TrendKhabar News Sitemap] No cached snapshot available during outage:', err instanceof Error ? err.message : err);
+      return new Response('Google News sitemap temporarily unavailable.', {
+        status: 503,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Retry-After': '120',
+          'X-News-Sitemap-Status': 'unavailable',
+          ...securityHeaders,
+        },
+      });
     }
     const { xml, stats } = buildNewsSitemapResult(baseUrl, snapshot);
     const headers: Record<string, string> = {
       'Content-Type': 'application/xml; charset=utf-8',
-      'Cache-Control': usedFallback ? 'no-store' : 'public, max-age=3600',
-      'X-News-Sitemap-Status': usedFallback ? 'fallback' : stats.isEmpty ? 'empty' : 'ok',
+      'Cache-Control': 'public, max-age=3600',
+      'X-News-Sitemap-Status': stats.isEmpty ? 'empty' : 'ok',
       'X-News-Sitemap-Count': String(stats.recentNewsCount),
       'X-News-Sitemap-Recent': String(stats.recentNewsCount),
       'X-News-Sitemap-Older': String(stats.olderPublishedCount),
       ...securityHeaders,
     };
-    if (stats.isEmpty || stats.excludedCount > 0 || usedFallback) {
-      headers['X-News-Sitemap-Diagnostic'] = usedFallback
-        ? 'Temporary data source timeout; served empty valid Google News sitemap.'
-        : stats.diagnostic;
+    if (stats.isEmpty || stats.excludedCount > 0) {
+      headers['X-News-Sitemap-Diagnostic'] = stats.diagnostic;
     }
     return new Response(request.method === 'HEAD' ? null : xml, {
       status: 200,
@@ -617,20 +624,26 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
   if (pathname === '/rss.xml') {
     let snapshot = null as Awaited<ReturnType<typeof getPublicSeoSnapshot>> | null;
-    let usedFallback = false;
     try {
       snapshot = await getPublicSeoSnapshot();
     } catch (err) {
-      usedFallback = true;
-      console.warn('[TrendKhabar RSS] Firestore fetch failed; returning empty fallback RSS XML:', err);
-      snapshot = getEmptyFallbackSeoSnapshot();
+      console.warn('[TrendKhabar RSS] No cached snapshot available during outage:', err instanceof Error ? err.message : err);
+      return new Response('RSS feed temporarily unavailable.', {
+        status: 503,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Retry-After': '120',
+          ...securityHeaders,
+        },
+      });
     }
     const body = buildRssXml(baseUrl, snapshot);
     return new Response(request.method === 'HEAD' ? null : body, {
       status: 200,
       headers: {
         'Content-Type': 'application/rss+xml; charset=utf-8',
-        'Cache-Control': usedFallback ? 'no-store' : 'public, max-age=3600',
+        'Cache-Control': 'public, max-age=3600',
         ...securityHeaders,
       },
     });
@@ -655,7 +668,15 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         headers: { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=300', ...securityHeaders },
       });
     } catch {
-      return new Response('Unable to generate SEO resource.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      return new Response('Unable to generate SEO resource.', {
+        status: 503,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Retry-After': '120',
+          ...securityHeaders,
+        },
+      });
     }
   }
 
@@ -671,6 +692,19 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
   const rawHtml = await assetResponse.text();
   if (!snapshot) {
+    if (pathname.startsWith('/post/')) {
+      return applySecurityHeaders(
+        new Response(request.method === 'HEAD' ? null : buildTemporaryUnavailableHtml(pathname), {
+          status: 503,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Retry-After': '120',
+          },
+        }),
+        pathname,
+      );
+    }
     const fallbackHtml = injectFallbackCanonicalIntoHtml(rawHtml, `${pathname}${url.search}`);
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
