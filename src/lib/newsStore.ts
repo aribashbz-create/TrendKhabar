@@ -58,6 +58,7 @@ import {
   appendContextualLinksToBodyHtml,
   buildGuaranteedRelatedArticles,
 } from './internalLinking.ts';
+import type { ArticleDetailData, SsrPayload } from './ssrContext.tsx';
 import type {
   ActiveSessionRecord,
   AdminOverviewData,
@@ -470,6 +471,13 @@ let inFlightNavigationDocs: Promise<QueryDocumentSnapshot<DocumentData>[]> | nul
 let cachedPublishedPosts: TimedCache<Article[]> | null = null;
 let inFlightPublishedPosts: Promise<Article[]> | null = null;
 
+let cachedTags: TimedCache<Tag[]> | null = null;
+let inFlightTags: Promise<Tag[]> | null = null;
+
+const MAX_CACHED_ARTICLE_DETAILS = 24;
+const cachedArticleDetails = new Map<string, TimedCache<ArticleDetailData>>();
+const inFlightArticleBySlug = new Map<string, Promise<ArticleDetailData | null>>();
+
 function isClientQuotaError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const code = String((error as { code?: unknown }).code || '').toLowerCase();
@@ -485,11 +493,13 @@ function isClientQuotaError(error: unknown): boolean {
 function invalidateCategoriesCache(): void {
   cachedCategories = null;
   inFlightCategories = null;
+  cachedArticleDetails.clear();
 }
 
 function invalidateSiteSettingsCache(): void {
   cachedSiteSettings = null;
   inFlightSiteSettings = null;
+  cachedArticleDetails.clear();
 }
 
 function invalidateNavigationCache(): void {
@@ -497,9 +507,69 @@ function invalidateNavigationCache(): void {
   inFlightNavigationDocs = null;
 }
 
+function invalidateTagsCache(): void {
+  cachedTags = null;
+  inFlightTags = null;
+}
+
 function invalidatePublishedPostsCache(): void {
   cachedPublishedPosts = null;
   inFlightPublishedPosts = null;
+  cachedArticleDetails.clear();
+  inFlightArticleBySlug.clear();
+}
+
+export function clearPublicStoreCachesForTesting(): void {
+  invalidateCategoriesCache();
+  invalidateSiteSettingsCache();
+  invalidateNavigationCache();
+  invalidateTagsCache();
+  invalidatePublishedPostsCache();
+  invalidateActiveSponsorsCache();
+}
+
+export function seedPublicStoreFromSsr(ssrData: SsrPayload | null | undefined): void {
+  if (typeof window === 'undefined' || !ssrData?.bootstrap) return;
+  const seededAt = Number.isFinite(ssrData.nowMs) && ssrData.nowMs > 0 ? ssrData.nowMs : Date.now();
+  if (Date.now() - seededAt >= PUBLIC_READ_CACHE_TTL_MS) return;
+
+  if (!cachedSiteSettings && ssrData.bootstrap.settings) {
+    cachedSiteSettings = {
+      value: ssrData.bootstrap.settings,
+      fetchedAtMs: seededAt,
+    };
+  }
+  if (!cachedCategories && Array.isArray(ssrData.bootstrap.categories) && ssrData.bootstrap.categories.length > 0) {
+    const list = ssrData.bootstrap.categories;
+    cachedCategories = {
+      value: {
+        list,
+        map: new Map(list.map((cat) => [cat.slug, cat])),
+      },
+      fetchedAtMs: seededAt,
+    };
+  }
+  if (!cachedActiveSponsors && Array.isArray(ssrData.bootstrap.activeSponsors)) {
+    cachedActiveSponsors = {
+      items: ssrData.bootstrap.activeSponsors,
+      fetchedAtMs: seededAt,
+    };
+  }
+  if (ssrData.route?.kind === 'article' && ssrData.route.data) {
+    const cleanSlug = ssrData.route.slug.trim().toLowerCase();
+    if (cleanSlug && !cachedArticleDetails.has(cleanSlug)) {
+      cachedArticleDetails.set(cleanSlug, {
+        value: ssrData.route.data,
+        fetchedAtMs: seededAt,
+      });
+    }
+  }
+  if (ssrData.route?.kind === 'search' && Array.isArray(ssrData.route.tags) && !cachedTags) {
+    cachedTags = {
+      value: ssrData.route.tags,
+      fetchedAtMs: seededAt,
+    };
+  }
 }
 
 async function fetchCategoriesMap(forceRefresh = false): Promise<{
@@ -894,73 +964,97 @@ export async function getAuthorArticles(opts: {
   };
 }
 
-export async function getArticleBySlug(slug: string): Promise<{
-  article: Article;
-  related: Article[];
-  trending: Article[];
-  previousArticle: Article | null;
-  nextArticle: Article | null;
-} | null> {
+export async function getArticleBySlug(slug: string): Promise<ArticleDetailData | null> {
   const cleanSlug = slug.trim().toLowerCase();
   if (!cleanSlug || !BLUEPRINT_LIMITS.slugPattern.test(cleanSlug)) {
     return null;
   }
 
-  const [{ list: catList, map: catMap }, settings] = await Promise.all([
-    fetchCategoriesMap(),
-    fetchSiteSettingsSafe(false),
-  ]);
-  let targetDoc: Article | null = null;
+  const now = Date.now();
+  const cachedDetail = cachedArticleDetails.get(cleanSlug);
+  if (cachedDetail && now - cachedDetail.fetchedAtMs < PUBLIC_READ_CACHE_TTL_MS) {
+    cachedArticleDetails.delete(cleanSlug);
+    cachedArticleDetails.set(cleanSlug, cachedDetail);
+    return cachedDetail.value;
+  }
 
-  try {
-    const snap = await getDoc(doc(db, 'posts', cleanSlug));
-    if (snap.exists()) {
-      const hydrated = hydrateArticle(snap.id, snap.data() as RawPostDoc, catMap, settings);
-      if (hydrated.status === 'published') {
-        targetDoc = hydrated;
+  const existingInFlight = inFlightArticleBySlug.get(cleanSlug);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const loadPromise = (async (): Promise<ArticleDetailData | null> => {
+    const [{ list: catList, map: catMap }, settings] = await Promise.all([
+      fetchCategoriesMap(),
+      fetchSiteSettingsSafe(false),
+    ]);
+
+    const published = await fetchPublishedPosts(catMap, settings);
+    let targetDoc: Article | null = published.find((a) => a.slug === cleanSlug) || null;
+
+    if (!targetDoc) {
+      try {
+        const snap = await getDoc(doc(db, 'posts', cleanSlug));
+        if (snap.exists()) {
+          const hydrated = hydrateArticle(snap.id, snap.data() as RawPostDoc, catMap, settings);
+          if (hydrated.status === 'published') {
+            targetDoc = hydrated;
+          }
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, `posts/${cleanSlug}`);
       }
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `posts/${cleanSlug}`);
-  }
 
-  const published = await fetchPublishedPosts(catMap, settings);
-  if (!targetDoc) {
-    targetDoc = published.find((a) => a.slug === cleanSlug) || null;
-  }
-  if (!targetDoc) return null;
+    if (!targetDoc) return null;
 
-  const effectiveCategories =
-    catList.length > 0 ? catList : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug }));
+    const effectiveCategories =
+      catList.length > 0 ? catList : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug }));
 
-  const enrichedTarget: Article = {
-    ...targetDoc,
-    content: appendContextualLinksToBodyHtml(
-      targetDoc.content,
-      targetDoc,
-      published,
-      effectiveCategories,
-    ),
-  };
+    const enrichedTarget: Article = {
+      ...targetDoc,
+      content: appendContextualLinksToBodyHtml(
+        targetDoc.content,
+        targetDoc,
+        published,
+        effectiveCategories,
+      ),
+    };
 
-  const related = buildGuaranteedRelatedArticles(enrichedTarget, published, 3, 4);
+    const related = buildGuaranteedRelatedArticles(enrichedTarget, published, 3, 4);
 
-  const trending = published
-    .filter((a) => a.isTrendingActive && a.id !== targetDoc!.id)
-    .slice(0, 5);
+    const trending = published
+      .filter((a) => a.isTrendingActive && a.id !== targetDoc.id)
+      .slice(0, 5);
 
-  const currentIdx = published.findIndex((a) => a.id === targetDoc!.id);
-  const previousArticle = currentIdx > 0 ? published[currentIdx - 1] : null;
-  const nextArticle =
-    currentIdx >= 0 && currentIdx < published.length - 1 ? published[currentIdx + 1] : null;
+    const currentIdx = published.findIndex((a) => a.id === targetDoc.id);
+    const previousArticle = currentIdx > 0 ? published[currentIdx - 1] : null;
+    const nextArticle =
+      currentIdx >= 0 && currentIdx < published.length - 1 ? published[currentIdx + 1] : null;
 
-  return {
-    article: enrichedTarget,
-    related,
-    trending,
-    previousArticle,
-    nextArticle,
-  };
+    const detail: ArticleDetailData = {
+      article: enrichedTarget,
+      related,
+      trending,
+      previousArticle,
+      nextArticle,
+    };
+
+    while (cachedArticleDetails.size >= MAX_CACHED_ARTICLE_DETAILS) {
+      const oldestKey = cachedArticleDetails.keys().next().value;
+      if (!oldestKey) break;
+      cachedArticleDetails.delete(oldestKey);
+    }
+    cachedArticleDetails.set(cleanSlug, { value: detail, fetchedAtMs: Date.now() });
+    return detail;
+  })().finally(() => {
+    if (inFlightArticleBySlug.get(cleanSlug) === loadPromise) {
+      inFlightArticleBySlug.delete(cleanSlug);
+    }
+  });
+
+  inFlightArticleBySlug.set(cleanSlug, loadPromise);
+  return loadPromise;
 }
 
 const inFlightOrViewedPostIds = new Set<string>();
@@ -1070,18 +1164,38 @@ export async function searchPublicArticles(opts: {
   return { items, total, page, totalPages };
 }
 
-export async function getPublicTags(): Promise<Tag[]> {
-  try {
-    const docs = await fetchAllDocs('tags');
-    return docs
-      .map((d) => {
-        const data = d.data() as { name: string; slug: string };
-        return { id: d.id, name: data.name, slug: data.slug };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'tags');
+export async function getPublicTags(forceRefresh = false): Promise<Tag[]> {
+  const now = Date.now();
+  if (!forceRefresh && cachedTags && now - cachedTags.fetchedAtMs < PUBLIC_READ_CACHE_TTL_MS) {
+    return cachedTags.value;
   }
+  if (!forceRefresh && inFlightTags) {
+    return inFlightTags;
+  }
+  const promise = (async () => {
+    try {
+      const docs = await fetchAllDocs('tags');
+      const items = docs
+        .map((d) => {
+          const data = d.data() as { name: string; slug: string };
+          return { id: d.id, name: data.name, slug: data.slug };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      cachedTags = { value: items, fetchedAtMs: Date.now() };
+      return items;
+    } catch (error) {
+      if (isClientQuotaError(error) && cachedTags) {
+        return cachedTags.value;
+      }
+      handleFirestoreError(error, OperationType.LIST, 'tags');
+    }
+  })().finally(() => {
+    if (inFlightTags === promise) {
+      inFlightTags = null;
+    }
+  });
+  inFlightTags = promise;
+  return promise;
 }
 
 export async function subscribeNewsletter(user: User, emailInput: string): Promise<void> {
@@ -1622,6 +1736,7 @@ export async function saveAdminPost(
       });
       await batch.commit();
       invalidatePublishedPostsCache();
+      if (newTagsToCreate.length > 0) invalidateTagsCache();
       return cleanSlug;
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1656,6 +1771,7 @@ export async function saveAdminPost(
       }
       await batch.commit();
       invalidatePublishedPostsCache();
+      if (newTagsToCreate.length > 0) invalidateTagsCache();
       return cleanSlug;
     } catch (error) {
       if (error instanceof Error && error.message.includes('already exists')) {
@@ -1794,6 +1910,7 @@ export async function createTagRecord(nameInput: string): Promise<void> {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    invalidateTagsCache();
   } catch (error) {
     if (error instanceof Error && error.message.includes('already exists')) {
       throw error;
@@ -1806,6 +1923,7 @@ export async function deleteTagRecord(tagId: string): Promise<void> {
   await assertFirebaseAdminWrite();
   try {
     await deleteDoc(doc(db, 'tags', tagId));
+    invalidateTagsCache();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `tags/${tagId}`);
   }
@@ -2142,10 +2260,12 @@ export async function getAnalyticsPageVisits(): Promise<PageVisitRecord[]> {
 // DIRECT SPONSOR BANNERS
 // ============================================================================
 let cachedActiveSponsors: { items: SponsorBanner[]; fetchedAtMs: number } | null = null;
+let inFlightActiveSponsors: Promise<SponsorBanner[]> | null = null;
 const SPONSOR_CACHE_TTL_MS = 60_000;
 
 export function invalidateActiveSponsorsCache(): void {
   cachedActiveSponsors = null;
+  inFlightActiveSponsors = null;
 }
 
 function mapSponsorDoc(id: string, data: DocumentData): SponsorBanner {
@@ -2196,23 +2316,35 @@ export async function getActiveSponsorBanners(): Promise<SponsorBanner[]> {
   if (cachedActiveSponsors && nowMs - cachedActiveSponsors.fetchedAtMs < SPONSOR_CACHE_TTL_MS) {
     return cachedActiveSponsors.items.filter((item) => isSponsorBannerLiveNow(item, nowMs));
   }
-  try {
-    const snap = await getDocs(
-      query(collection(db, 'sponsors'), where('isActive', '==', true), limit(40)),
-    );
-    const items = snap.docs
-      .map((d) => mapSponsorDoc(d.id, d.data()))
-      .filter((s) => Boolean(/^(https?:\/\/|\/)/i.test(s.imageUrl) && s.targetUrl.startsWith('https://')))
-      .sort((a, b) => {
-        const prioDiff = (b.priority ?? 50) - (a.priority ?? 50);
-        if (prioDiff !== 0) return prioDiff;
-        return (b.updatedAt || '').localeCompare(a.updatedAt || '');
-      });
-    cachedActiveSponsors = { items, fetchedAtMs: nowMs };
-    return items.filter((item) => isSponsorBannerLiveNow(item, nowMs));
-  } catch {
-    return [];
+  if (inFlightActiveSponsors) {
+    return inFlightActiveSponsors;
   }
+  const promise = (async () => {
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'sponsors'), where('isActive', '==', true), limit(40)),
+      );
+      const fetchedAt = Date.now();
+      const items = snap.docs
+        .map((d) => mapSponsorDoc(d.id, d.data()))
+        .filter((s) => Boolean(/^(https?:\/\/|\/)/i.test(s.imageUrl) && s.targetUrl.startsWith('https://')))
+        .sort((a, b) => {
+          const prioDiff = (b.priority ?? 50) - (a.priority ?? 50);
+          if (prioDiff !== 0) return prioDiff;
+          return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+        });
+      cachedActiveSponsors = { items, fetchedAtMs: fetchedAt };
+      return items.filter((item) => isSponsorBannerLiveNow(item, fetchedAt));
+    } catch {
+      return [];
+    }
+  })().finally(() => {
+    if (inFlightActiveSponsors === promise) {
+      inFlightActiveSponsors = null;
+    }
+  });
+  inFlightActiveSponsors = promise;
+  return promise;
 }
 
 export async function getAdminSponsorBanners(): Promise<SponsorBanner[]> {

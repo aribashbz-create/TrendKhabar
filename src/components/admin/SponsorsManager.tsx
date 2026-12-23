@@ -20,6 +20,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import { checkIsAuthorizedFirebaseAdmin } from '../../lib/firebase.ts';
 import {
   getAdminImageUploadErrorMessage,
@@ -547,6 +548,7 @@ export function SponsorsManager({
             : 'Ad campaign saved as paused draft.',
       );
       resetForm();
+      void invalidateSeoCache({ trigger: 'sponsor-save' });
       await loadSponsors();
       window.setTimeout(() => setNotice(''), 4000);
     } catch (err) {
@@ -595,6 +597,7 @@ export function SponsorsManager({
             : 'Campaign resumed live.'
           : 'Campaign paused.',
       );
+      void invalidateSeoCache({ trigger: 'sponsor-toggle' });
       await loadSponsors();
       window.setTimeout(() => setNotice(''), 3000);
     } catch (err) {
@@ -632,6 +635,7 @@ export function SponsorsManager({
         item.id,
       );
       setNotice(`Extended "${item.title}" by ${extraDays} days.`);
+      void invalidateSeoCache({ trigger: 'sponsor-extend' });
       await loadSponsors();
       window.setTimeout(() => setNotice(''), 3000);
     } catch (err) {
@@ -648,6 +652,7 @@ export function SponsorsManager({
       await deleteSponsorBannerRecord(id);
       setConfirmDeleteId(null);
       if (editingId === id) resetForm();
+      void invalidateSeoCache({ trigger: 'sponsor-delete' });
       await loadSponsors();
       setNotice('Ad campaign deleted.');
       window.setTimeout(() => setNotice(''), 3000);

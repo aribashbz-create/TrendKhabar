@@ -26,6 +26,103 @@ export interface Env {
   APP_URL?: string;
 }
 
+export interface CronRetryOptions {
+  maxRetries?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  timeoutMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const DEFAULT_CRON_MAX_RETRIES = 2;
+const DEFAULT_CRON_BASE_DELAY_MS = 1_000;
+const DEFAULT_CRON_MAX_DELAY_MS = 15_000;
+const DEFAULT_CRON_TIMEOUT_MS = 25_000;
+
+let inFlightWorkerSync: Promise<{ status: number; bodyText: string; attempts: number }> | null = null;
+
+function parseCappedRetryAfterMs(headerVal: string | null, maxDelayMs: number): number | null {
+  if (!headerVal) return null;
+  const secs = Number(headerVal.trim());
+  if (Number.isFinite(secs) && secs > 0) {
+    return Math.min(maxDelayMs, Math.round(secs * 1000));
+  }
+  return null;
+}
+
+function isRetryableCronStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+export async function triggerCronSyncWithRetry(
+  endpoint: string,
+  cronSecret: string,
+  payload: Record<string, unknown>,
+  options: CronRetryOptions = {},
+): Promise<{ status: number; bodyText: string; attempts: number }> {
+  if (inFlightWorkerSync) {
+    return inFlightWorkerSync;
+  }
+
+  const maxRetries = Math.max(0, Math.min(4, options.maxRetries ?? DEFAULT_CRON_MAX_RETRIES));
+  const baseDelayMs = Math.max(10, options.baseDelayMs ?? DEFAULT_CRON_BASE_DELAY_MS);
+  const maxDelayMs = Math.max(baseDelayMs, options.maxDelayMs ?? DEFAULT_CRON_MAX_DELAY_MS);
+  const timeoutMs = Math.max(500, options.timeoutMs ?? DEFAULT_CRON_TIMEOUT_MS);
+  const sleep =
+    options.sleep ||
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  const runPromise = (async () => {
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': 'TrendKhabar-Cron-Worker/1.0',
+            Authorization: `Bearer ${cronSecret}`,
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        const bodyText = await res.text().catch(() => '');
+        if (res.ok || !isRetryableCronStatus(res.status) || attempt === maxRetries) {
+          return { status: res.status, bodyText, attempts: attempt + 1 };
+        }
+        const retryAfterMs = parseCappedRetryAfterMs(res.headers.get('Retry-After'), maxDelayMs);
+        const expDelay = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+        const jitter = Math.round(Math.random() * Math.min(250, expDelay * 0.2));
+        await sleep(retryAfterMs ?? Math.min(maxDelayMs, expDelay + jitter));
+      } catch (err) {
+        lastError = err;
+        if (attempt === maxRetries) {
+          throw err;
+        }
+        const expDelay = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+        const jitter = Math.round(Math.random() * Math.min(250, expDelay * 0.2));
+        await sleep(Math.min(maxDelayMs, expDelay + jitter));
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('Cron sync failed after bounded retries.');
+  })().finally(() => {
+    if (inFlightWorkerSync === runPromise) {
+      inFlightWorkerSync = null;
+    }
+  });
+
+  inFlightWorkerSync = runPromise;
+  return runPromise;
+}
+
+export function resetWorkerSyncStateForTesting(): void {
+  inFlightWorkerSync = null;
+}
+
 export default {
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const baseUrl = (env.APP_URL || 'https://www.trendkhabar.com').replace(/\/+$/, '');
@@ -38,33 +135,26 @@ export default {
 
     console.log(`[TrendKhabar Cron Worker] Triggered scheduled SEO sync (${controller.cron}) at ${new Date().toISOString()}`);
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'User-Agent': 'TrendKhabar-Cron-Worker/1.0',
-    };
-    headers['Authorization'] = `Bearer ${cronSecret}`;
-
     ctx.waitUntil(
-      fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          source: 'cloudflare-cron-trigger',
-          scheduledTime: controller.scheduledTime,
-          cron: controller.cron,
-        }),
+      triggerCronSyncWithRetry(endpoint, cronSecret, {
+        source: 'cloudflare-cron-trigger',
+        scheduledTime: controller.scheduledTime,
+        cron: controller.cron,
       })
-        .then(async (res) => {
-          const bodyText = await res.text().catch(() => '');
-          if (!res.ok) {
-            console.error(`[TrendKhabar Cron Worker] Sync failed with status ${res.status}: ${bodyText}`);
+        .then(({ status, bodyText, attempts }) => {
+          if (status < 200 || status >= 300) {
+            console.error(
+              `[TrendKhabar Cron Worker] Sync failed after ${attempts} attempt(s) with status ${status}: ${bodyText}`,
+            );
           } else {
-            console.log(`[TrendKhabar Cron Worker] Sync completed successfully: ${bodyText}`);
+            console.log(
+              `[TrendKhabar Cron Worker] Sync completed successfully in ${attempts} attempt(s): ${bodyText}`,
+            );
           }
         })
         .catch((err) => {
           console.error('[TrendKhabar Cron Worker] Fetch error during scheduled sync:', err);
-        })
+        }),
     );
   },
 
@@ -87,7 +177,7 @@ export default {
 
       const authHeader = request.headers.get('Authorization') || '';
       const suppliedSecret = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      const authorized = suppliedSecret && await timingSafeSecretMatch(suppliedSecret, secret);
+      const authorized = Boolean(suppliedSecret && (await timingSafeSecretMatch(suppliedSecret, secret)));
       if (!authorized) {
         return new Response(JSON.stringify({ error: 'Unauthorized' }), {
           status: 401,
@@ -96,15 +186,12 @@ export default {
       }
 
       const baseUrl = (env.APP_URL || 'https://www.trendkhabar.com').replace(/\/+$/, '');
-      const syncRes = await fetch(`${baseUrl}/api/cron/seo-sync`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${secret}`,
-        },
+      const result = await triggerCronSyncWithRetry(`${baseUrl}/api/cron/seo-sync`, secret, {
+        source: 'cloudflare-cron-worker-http-trigger',
+        triggeredAt: new Date().toISOString(),
       });
-      return new Response(await syncRes.text(), {
-        status: syncRes.status,
+      return new Response(result.bodyText, {
+        status: result.status,
         headers: { 'Content-Type': 'application/json' },
       });
     }

@@ -671,14 +671,24 @@ export function stripHtmlToPlainText(html: string): string {
     .trim();
 }
 
-interface PublicCatalogSnapshot {
+export interface PublicCatalogSnapshot {
   fetchedAtMs: number;
   settings: FirestoreSiteSettings;
   categories: FirestoreCategory[];
   navigation: FirestoreNavItem[];
   posts: FirestorePost[];
   sponsors?: SponsorBanner[];
+  degraded?: boolean;
 }
+
+export interface SharedSnapshotCacheAdapter {
+  match: () => Promise<PublicCatalogSnapshot | null>;
+  put: (snapshot: PublicCatalogSnapshot) => Promise<void>;
+}
+
+const MAX_SSR_HTML_CACHE_ENTRIES = 60;
+const SSR_HTML_CACHE_TTL_MS = 2 * 60_000;
+const ssrHtmlCache = new Map<string, { html: string; cachedAtMs: number }>();
 
 let cachedSnapshot: PublicCatalogSnapshot | null = null;
 let lastKnownGoodSnapshot: PublicCatalogSnapshot | null = null;
@@ -686,6 +696,7 @@ let inFlightSnapshot: Promise<PublicCatalogSnapshot> | null = null;
 let quotaCooldownUntilMs = 0;
 let lastQuotaWarningAtMs = 0;
 const SNAPSHOT_TTL_MS = 30 * 60_000;
+const SNAPSHOT_DEGRADED_TTL_MS = 60_000;
 const STALE_FALLBACK_MAX_AGE_MS = 24 * 60 * 60_000;
 const QUOTA_COOLDOWN_DEFAULT_MS = 2 * 60_000;
 const QUOTA_COOLDOWN_MIN_MS = 30_000;
@@ -694,6 +705,34 @@ const DAILY_QUOTA_COOLDOWN_MIN_MS = 60 * 60_000;
 const DAILY_QUOTA_COOLDOWN_MAX_MS = 25 * 60 * 60_000;
 const TRANSIENT_RETRY_DELAY_MS = 300;
 const FIRESTORE_FETCH_TIMEOUT_MS = 4_500;
+
+function isSnapshotFresh(snap: PublicCatalogSnapshot | null, now = Date.now()): boolean {
+  if (!snap) return false;
+  const ttl = snap.degraded ? SNAPSHOT_DEGRADED_TTL_MS : SNAPSHOT_TTL_MS;
+  return now - snap.fetchedAtMs < ttl;
+}
+
+export function getCachedSsrHtml(cacheKey: string): string | null {
+  const entry = ssrHtmlCache.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAtMs >= SSR_HTML_CACHE_TTL_MS) {
+    ssrHtmlCache.delete(cacheKey);
+    return null;
+  }
+  ssrHtmlCache.delete(cacheKey);
+  ssrHtmlCache.set(cacheKey, entry);
+  return entry.html;
+}
+
+export function setCachedSsrHtml(cacheKey: string, html: string): void {
+  if (!html) return;
+  while (ssrHtmlCache.size >= MAX_SSR_HTML_CACHE_ENTRIES) {
+    const oldestKey = ssrHtmlCache.keys().next().value;
+    if (!oldestKey) break;
+    ssrHtmlCache.delete(oldestKey);
+  }
+  ssrHtmlCache.set(cacheKey, { html, cachedAtMs: Date.now() });
+}
 
 export class FirestoreQuotaError extends Error {
   readonly status = 429;
@@ -822,6 +861,7 @@ export function invalidateSeoSnapshotCache() {
   inFlightSnapshot = null;
   cachedSiteSettingsOnly = null;
   inFlightSiteSettingsOnly = null;
+  ssrHtmlCache.clear();
 }
 
 export function resetSeoSnapshotStateForTesting() {
@@ -830,6 +870,7 @@ export function resetSeoSnapshotStateForTesting() {
   inFlightSnapshot = null;
   cachedSiteSettingsOnly = null;
   inFlightSiteSettingsOnly = null;
+  ssrHtmlCache.clear();
   quotaCooldownUntilMs = 0;
   lastQuotaWarningAtMs = 0;
 }
@@ -1087,10 +1128,12 @@ export function getEmptyFallbackSeoSnapshot(): PublicCatalogSnapshot {
   };
 }
 
-export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
+export async function getPublicSeoSnapshot(
+  sharedCache?: SharedSnapshotCacheAdapter,
+): Promise<PublicCatalogSnapshot> {
   const now = Date.now();
-  if (cachedSnapshot && now - cachedSnapshot.fetchedAtMs < SNAPSHOT_TTL_MS) {
-    return cachedSnapshot;
+  if (isSnapshotFresh(cachedSnapshot, now)) {
+    return cachedSnapshot!;
   }
 
   if (now < quotaCooldownUntilMs) {
@@ -1109,7 +1152,26 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
     return inFlightSnapshot;
   }
 
-  inFlightSnapshot = loadPublicSeoSnapshotFromFirestore().finally(() => {
+  inFlightSnapshot = (async () => {
+    if (sharedCache) {
+      const sharedHit = await sharedCache.match().catch(() => null);
+      if (sharedHit && Array.isArray(sharedHit.posts) && isSnapshotFresh(sharedHit)) {
+        // Guarantee draft/non-published isolation even if shared cache payload is inspected
+        sharedHit.posts = sharedHit.posts.filter((p) => !p.status || p.status === 'published');
+        cachedSnapshot = sharedHit;
+        if (!sharedHit.degraded) {
+          lastKnownGoodSnapshot = sharedHit;
+        }
+        return sharedHit;
+      }
+    }
+
+    const fresh = await loadPublicSeoSnapshotFromFirestore();
+    if (sharedCache && !fresh.degraded) {
+      await sharedCache.put(fresh).catch(() => {});
+    }
+    return fresh;
+  })().finally(() => {
     inFlightSnapshot = null;
   });
   return inFlightSnapshot;
@@ -1204,7 +1266,11 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
     }
   }
 
+  const priorGood = lastKnownGoodSnapshot || cachedSnapshot;
+  let auxiliaryFailureCount = 0;
+
   let settings: FirestoreSiteSettings = { ...DEFAULT_SETTINGS };
+  let settingsLoaded = false;
   if (settingsRes.status === 'fulfilled' && settingsRes.value.ok) {
     const docJson = (await settingsRes.value.json().catch(() => null)) as {
       fields?: Record<string, FirestoreFieldVal>;
@@ -1212,10 +1278,17 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
     if (docJson?.fields) {
       settings = parseSiteSettingsFields(docJson.fields);
       cachedSiteSettingsOnly = { value: settings, fetchedAtMs: Date.now() };
+      settingsLoaded = true;
     }
+  } else if (settingsRes.status === 'rejected' || settingsRes.value.status !== 404) {
+    auxiliaryFailureCount += 1;
+  }
+  if (!settingsLoaded && priorGood?.settings) {
+    settings = priorGood.settings;
   }
 
   let categories: FirestoreCategory[] = [];
+  let categoriesLoaded = false;
   if (categoriesRes.status === 'fulfilled' && categoriesRes.value.ok) {
     const rows = (await categoriesRes.value.json().catch(() => [])) as Array<{
       document?: { name?: string; fields?: Record<string, FirestoreFieldVal> };
@@ -1234,12 +1307,19 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
       });
     }
     categories.sort((a, b) => a.displayOrder - b.displayOrder || a.name.localeCompare(b.name));
+    categoriesLoaded = true;
+  } else {
+    auxiliaryFailureCount += 1;
+  }
+  if (!categoriesLoaded && priorGood?.categories?.length) {
+    categories = priorGood.categories;
   }
   if (categories.length === 0) {
     categories = DEFAULT_CATEGORIES_SEED.map((c) => ({ id: c.slug, ...c }));
   }
 
   let navigation: FirestoreNavItem[] = [];
+  let navigationLoaded = false;
   if (navigationRes.status === 'fulfilled' && navigationRes.value.ok) {
     const rows = (await navigationRes.value.json().catch(() => [])) as Array<{
       document?: { name?: string; fields?: Record<string, FirestoreFieldVal> };
@@ -1263,6 +1343,12 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
       });
     }
     navigation.sort((a, b) => a.location.localeCompare(b.location) || a.displayOrder - b.displayOrder);
+    navigationLoaded = true;
+  } else {
+    auxiliaryFailureCount += 1;
+  }
+  if (!navigationLoaded && priorGood?.navigation?.length) {
+    navigation = priorGood.navigation;
   }
   if (navigation.length === 0) {
     navigation = DEFAULT_NAVIGATION_SEED.map((n) => ({ ...n }));
@@ -1332,7 +1418,8 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
     );
   }
 
-  const sponsors: SponsorBanner[] = [];
+  let sponsors: SponsorBanner[] = [];
+  let sponsorsLoaded = false;
   if (sponsorsRes.status === 'fulfilled' && sponsorsRes.value.ok) {
     const rows = (await sponsorsRes.value.json().catch(() => [])) as Array<{
       document?: { name?: string; fields?: Record<string, FirestoreFieldVal> };
@@ -1373,11 +1460,28 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
       });
     }
     sponsors.sort((a, b) => (b.priority ?? 50) - (a.priority ?? 50));
+    sponsorsLoaded = true;
+  } else {
+    auxiliaryFailureCount += 1;
+  }
+  if (!sponsorsLoaded && priorGood?.sponsors) {
+    sponsors = priorGood.sponsors;
   }
 
-  cachedSnapshot = { fetchedAtMs: Date.now(), settings, categories, navigation, posts, sponsors };
-  lastKnownGoodSnapshot = cachedSnapshot;
-  return cachedSnapshot;
+  const nextSnapshot: PublicCatalogSnapshot = {
+    fetchedAtMs: Date.now(),
+    settings,
+    categories,
+    navigation,
+    posts,
+    sponsors,
+    ...(auxiliaryFailureCount > 0 ? { degraded: true } : {}),
+  };
+  cachedSnapshot = nextSnapshot;
+  if (!nextSnapshot.degraded) {
+    lastKnownGoodSnapshot = nextSnapshot;
+  }
+  return nextSnapshot;
 }
 
 // ============================================================================

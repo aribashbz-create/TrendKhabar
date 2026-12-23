@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Clock, Flame, RefreshCw, XCircle } from 'lucide-react';
 import { formatEditorialDate } from '../ArticleCard.tsx';
+import { invalidateSeoCache } from '../../lib/indexingClient.ts';
 import { updateTrendingControl } from '../../lib/newsStore.ts';
 import type { Article } from '../../types/news.ts';
 
@@ -39,6 +40,7 @@ export function TrendingManager({ articles, onRefresh }: TrendingManagerProps) {
     setFeedback('');
     try {
       await updateTrendingControl(article, action, days);
+      void invalidateSeoCache({ trigger: `trending-${action}` });
       await onRefresh();
       setFeedback(
         action === 'activate'

@@ -80,6 +80,7 @@ export function CategoriesManager({
       );
       setSavedNotice(editingSlug ? 'Category Updated' : 'Category Added');
       resetForm();
+      void invalidateSeoCache({ trigger: 'category-update' });
       await onRefresh();
       window.setTimeout(() => setSavedNotice(''), 3000);
     } catch (err) {
@@ -95,6 +96,7 @@ export function CategoriesManager({
     try {
       await deleteCategoryRecord(id);
       setConfirmDeleteId(null);
+      void invalidateSeoCache({ trigger: 'category-delete' });
       await onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete category.');
@@ -436,6 +438,7 @@ export function NavigationManager({
       });
       setLabel('');
       setHref('');
+      void invalidateSeoCache({ trigger: 'navigation-add' });
       await load();
       await onRefreshBootstrap();
     } catch (err) {
@@ -451,6 +454,7 @@ export function NavigationManager({
     setError('');
     try {
       await toggleNavItemActive(item);
+      void invalidateSeoCache({ trigger: 'navigation-toggle' });
       await load();
       await onRefreshBootstrap();
     } catch (err) {
@@ -467,6 +471,7 @@ export function NavigationManager({
     try {
       await deleteNavItemRecord(id);
       setConfirmDeleteId(null);
+      void invalidateSeoCache({ trigger: 'navigation-delete' });
       await load();
       await onRefreshBootstrap();
     } catch (err) {

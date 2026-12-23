@@ -18,6 +18,7 @@ import {
   createNewsletterSignupDoc,
   createPendingCommentDoc,
   fetchUploadedImageDoc,
+  getCachedSsrHtml,
   getPublicSeoSnapshot,
   getPublicSiteSettingsCached,
   getSeoQuotaRetryAfterSeconds,
@@ -25,6 +26,7 @@ import {
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
   routeExistsInSnapshot,
+  setCachedSsrHtml,
   verifyAuthorizedFirebaseAdminBearer,
 } from './server/seoService.ts';
 import {
@@ -400,6 +402,14 @@ app.post('/api/admin/gsc/submit-sitemaps', async (req, res) => {
   }
 });
 
+let inFlightExpressCronSync: Promise<{
+  ok: true;
+  syncedAtMs: number;
+  articlesInspected: number;
+  sitemapSubmission: Awaited<ReturnType<typeof submitSitemapsToGsc>>;
+  message: string;
+}> | null = null;
+
 app.all('/api/cron/seo-sync', async (req, res) => {
   if (req.method !== 'POST' && req.method !== 'GET') {
     res.status(405).json({ error: 'Method not allowed.' });
@@ -410,12 +420,23 @@ app.all('/api/cron/seo-sync', async (req, res) => {
     res.status(401).json({ error: 'Unauthorized: invalid or missing CRON_SECRET / admin token.' });
     return;
   }
+  if (inFlightExpressCronSync) {
+    try {
+      const shared = await inFlightExpressCronSync;
+      res.json({ ...shared, deduplicated: true });
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Daily SEO cron sync failed.';
+      res.status(500).json({ error: msg });
+      return;
+    }
+  }
   // Never pass a cron credential to Google. A verified Firebase admin ID token
   // is forwarded only for dashboard/admin-triggered runs; cron uses service-account OAuth.
   const verifiedAdminOptions = cronCaller === 'admin'
     ? { adminBearerHeader: req.headers.authorization, adminBearerIsVerified: true }
     : {};
-  try {
+  const runPromise = (async () => {
     invalidateSeoSnapshotCache();
     const snap = await getPublicSeoSnapshot();
     const [report, sitemapEntry] = await Promise.all([
@@ -432,13 +453,22 @@ app.all('/api/cron/seo-sync', async (req, res) => {
       ...verifiedAdminOptions,
       env: process.env,
     });
-    res.json({
-      ok: true,
+    return {
+      ok: true as const,
       syncedAtMs: report.syncedAtMs,
       articlesInspected: report.indexing.items.length,
       sitemapSubmission: sitemapEntry,
       message: 'Daily SEO sync and sitemaps submission complete.',
-    });
+    };
+  })().finally(() => {
+    if (inFlightExpressCronSync === runPromise) {
+      inFlightExpressCronSync = null;
+    }
+  });
+  inFlightExpressCronSync = runPromise;
+  try {
+    const payload = await runPromise;
+    res.json(payload);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Daily SEO cron sync failed.';
     console.error('[TrendKhabar Daily SEO Cron]', msg);
@@ -797,6 +827,41 @@ function shouldSkipSeoSnapshot(cleanPath: string): boolean {
   return STATIC_ASSET_EXT_RE.test(lower);
 }
 
+function isPublicSsrCacheablePath(cleanPath: string): boolean {
+  const lower = cleanPath.toLowerCase();
+  if (
+    lower === '/admin' ||
+    lower.startsWith('/admin/') ||
+    lower === '/search' ||
+    lower === '/auth' ||
+    lower.startsWith('/auth/') ||
+    lower === '/author/admin' ||
+    lower.startsWith('/.well-known/')
+  ) {
+    return false;
+  }
+  return !STATIC_ASSET_EXT_RE.test(lower);
+}
+
+function normalizeExpressCacheKey(cleanPath: string, originalUrl: string): string {
+  const qIdx = originalUrl.indexOf('?');
+  if (qIdx < 0) return cleanPath;
+  const rawParams = new URLSearchParams(originalUrl.slice(qIdx + 1));
+  const params = new URLSearchParams();
+  const page = rawParams.get('page');
+  if (page && /^[1-9]\d*$/.test(page) && page !== '1') {
+    params.set('page', page);
+  }
+  if (cleanPath === '/trending') {
+    const sort = rawParams.get('sort');
+    if (sort === 'most_viewed' || sort === 'editors_choice') {
+      params.set('sort', sort);
+    }
+  }
+  const qs = params.toString();
+  return qs ? `${cleanPath}?${qs}` : cleanPath;
+}
+
 async function startServer() {
   const httpServer = http.createServer(app);
 
@@ -846,9 +911,13 @@ async function startServer() {
         const finalHtml = snap
           ? await injectSeoIntoHtml(transformed, req.originalUrl, getBaseUrl(req), snap, !exists, process.env)
           : injectFallbackCanonicalIntoHtml(transformed, req.originalUrl);
+        const isAdmin = cleanPath.toLowerCase() === '/admin' || cleanPath.toLowerCase().startsWith('/admin/');
         res
           .status(exists ? 200 : 404)
-          .set({ 'Content-Type': 'text/html; charset=utf-8' })
+          .set({
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': isAdmin ? 'no-store, private' : 'no-store',
+          })
           .end(finalHtml);
       } catch (e) {
         vite.ssrFixStacktrace(e as Error);
@@ -857,7 +926,7 @@ async function startServer() {
     });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir, { index: false }));
+    app.use(express.static(distDir, { index: false, maxAge: '1y', immutable: true }));
     app.get('*', async (req, res, next) => {
       const cleanPath = req.originalUrl.split('?')[0];
       if (CRAWLER_PATHS.has(cleanPath) || cleanPath.startsWith('/api/')) {
@@ -895,19 +964,44 @@ async function startServer() {
             .end(buildTemporaryUnavailableHtml(cleanPath));
           return;
         }
+        const isAdmin = cleanPath.toLowerCase() === '/admin' || cleanPath.toLowerCase().startsWith('/admin/');
+        const baseUrl = getBaseUrl(req);
         const exists = snap ? routeExistsInSnapshot(cleanPath, snap) : true;
-        const finalHtml = snap
-          ? await injectSeoIntoHtml(rawHtml, req.originalUrl, getBaseUrl(req), snap, !exists, process.env)
-          : injectFallbackCanonicalIntoHtml(rawHtml, req.originalUrl);
+        const shouldCacheHtml = Boolean(snap && !snap.degraded && exists && isPublicSsrCacheablePath(cleanPath));
+        const normalizedKey = shouldCacheHtml ? normalizeExpressCacheKey(cleanPath, req.originalUrl) : '';
+        const cacheKey = shouldCacheHtml && snap ? `${snap.fetchedAtMs}:${baseUrl}:${normalizedKey}` : '';
+        let finalHtml = cacheKey ? getCachedSsrHtml(cacheKey) : null;
+        if (!finalHtml) {
+          finalHtml = snap
+            ? await injectSeoIntoHtml(rawHtml, req.originalUrl, baseUrl, snap, !exists, process.env)
+            : injectFallbackCanonicalIntoHtml(rawHtml, req.originalUrl);
+          if (cacheKey && finalHtml) {
+            setCachedSsrHtml(cacheKey, finalHtml);
+          }
+        }
+        const headers: Record<string, string> = {
+          'Content-Type': 'text/html; charset=utf-8',
+        };
+        if (shouldCacheHtml && snap) {
+          const etag = `W/"${snap.fetchedAtMs}-${Buffer.from(normalizedKey).toString('base64url').slice(0, 16)}"`;
+          headers['ETag'] = etag;
+          headers['Cache-Control'] = 'public, max-age=0, s-maxage=60, stale-while-revalidate=120, must-revalidate';
+          if (req.headers['if-none-match'] === etag) {
+            res.status(304).set(headers).end();
+            return;
+          }
+        } else {
+          headers['Cache-Control'] = isAdmin ? 'no-store, private' : 'no-store';
+        }
         res
           .status(exists ? 200 : 404)
-          .set({ 'Content-Type': 'text/html; charset=utf-8' })
+          .set(headers)
           .end(finalHtml);
       } catch {
         const rawHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
         res
           .status(200)
-          .set({ 'Content-Type': 'text/html; charset=utf-8' })
+          .set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
           .end(injectFallbackCanonicalIntoHtml(rawHtml, req.originalUrl));
       }
     });

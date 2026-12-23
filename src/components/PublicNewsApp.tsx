@@ -45,15 +45,15 @@ export function PublicNewsApp({
     content = <TrendingPage bootstrap={bootstrap} />;
   } else if (cleanPath.startsWith('/category/')) {
     const slug = safeDecodeSegment(cleanPath.replace('/category/', '').split('/')[0] || '').toLowerCase();
-    content = <CategoryPage slug={slug} bootstrap={bootstrap} />;
+    content = <CategoryPage key={slug} slug={slug} bootstrap={bootstrap} />;
   } else if (cleanPath.startsWith('/author/')) {
     const slug = safeDecodeSegment(cleanPath.replace('/author/', '').split('/')[0] || '').toLowerCase();
-    content = <AuthorPage slug={slug} bootstrap={bootstrap} />;
+    content = <AuthorPage key={slug} slug={slug} bootstrap={bootstrap} />;
   } else if (isArticleRoute(cleanPath)) {
     const slug = safeDecodeSegment(
       cleanPath.replace(/^\/(post|news|article|blog)\//, '').split('/')[0] || '',
     ).toLowerCase();
-    content = <ArticlePage slug={slug} bootstrap={bootstrap} />;
+    content = <ArticlePage key={slug} slug={slug} bootstrap={bootstrap} />;
   } else if (cleanPath === '/search') {
     content = <SearchPage bootstrap={bootstrap} />;
   } else if (

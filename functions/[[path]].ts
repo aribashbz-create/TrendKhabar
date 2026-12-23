@@ -1,5 +1,7 @@
 import {
   FirestoreQuotaError,
+  type PublicCatalogSnapshot,
+  type SharedSnapshotCacheAdapter,
   authorToSlug,
   buildLlmsFullTxt,
   buildLlmsTxt,
@@ -11,6 +13,7 @@ import {
   createNewsletterSignupDoc,
   createPendingCommentDoc,
   fetchUploadedImageDoc,
+  getCachedSsrHtml,
   getPublicSeoSnapshot,
   getPublicSiteSettingsCached,
   getSeoQuotaRetryAfterSeconds,
@@ -18,6 +21,7 @@ import {
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
   routeExistsInSnapshot,
+  setCachedSsrHtml,
   verifyAuthorizedFirebaseAdminBearer,
 } from '../server/seoService.ts';
 import {
@@ -45,6 +49,131 @@ const securityHeaders = {
   'Content-Security-Policy-Report-Only': "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://firebasestorage.googleapis.com; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://firebasestorage.googleapis.com https://www.googleapis.com https://oauth2.googleapis.com https://analyticsdata.googleapis.com https://www.google-analytics.com https://region1.google-analytics.com https://searchconsole.googleapis.com; frame-src 'self' https://www.googletagmanager.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://accounts.google.com; frame-ancestors 'self'; form-action 'self' https://accounts.google.com; media-src 'self' blob: data:; worker-src 'self' blob:; upgrade-insecure-requests",
 };
 
+function getDefaultEdgeCache(): Cache | null {
+  if (typeof caches !== 'undefined' && 'default' in caches) {
+    return (caches as unknown as { default: Cache }).default;
+  }
+  return null;
+}
+
+let inMemoryEdgeGen = 'v1';
+
+async function getEdgeCacheGeneration(edgeCache: Cache | null, origin: string): Promise<string> {
+  if (!edgeCache) return inMemoryEdgeGen;
+  const genUrl = `${origin}/__tk_internal_cache/edge-gen-v1`;
+  try {
+    const res = await edgeCache.match(genUrl);
+    if (res && res.ok) {
+      const val = (await res.text()).trim();
+      if (val) {
+        inMemoryEdgeGen = val;
+        return val;
+      }
+    }
+  } catch {
+    // Fall back to isolate generation
+  }
+  return inMemoryEdgeGen;
+}
+
+async function bumpEdgeCacheGeneration(edgeCache: Cache | null, origin: string): Promise<string> {
+  const nextGen = `g-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  inMemoryEdgeGen = nextGen;
+  if (!edgeCache) return nextGen;
+  const genUrl = `${origin}/__tk_internal_cache/edge-gen-v1`;
+  await edgeCache
+    .put(
+      genUrl,
+      new Response(nextGen, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=86400',
+        },
+      }),
+    )
+    .catch(() => {});
+  return nextGen;
+}
+
+function createSharedSnapshotCacheAdapter(
+  edgeCache: Cache | null,
+  origin: string,
+  edgeGen: string,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): SharedSnapshotCacheAdapter | undefined {
+  if (!edgeCache) return undefined;
+  const snapshotUrl = `${origin}/__tk_internal_cache/public-snapshot-${edgeGen}.json`;
+  return {
+    match: async () => {
+      const hit = await edgeCache.match(snapshotUrl).catch(() => undefined);
+      if (!hit || !hit.ok) return null;
+      const parsed = (await hit.json().catch(() => null)) as PublicCatalogSnapshot | null;
+      if (!parsed || !Array.isArray(parsed.posts) || typeof parsed.fetchedAtMs !== 'number') {
+        return null;
+      }
+      return parsed;
+    },
+    put: async (snapshot: PublicCatalogSnapshot) => {
+      if (snapshot.degraded) return;
+      const res = new Response(JSON.stringify(snapshot), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=300',
+        },
+      });
+      const putPromise = edgeCache.put(snapshotUrl, res).catch(() => {});
+      if (waitUntil) waitUntil(putPromise);
+      await putPromise;
+    },
+  };
+}
+
+function normalizePublicCachePathAndSearch(pathname: string, url: URL): string {
+  const params = new URLSearchParams();
+  const page = url.searchParams.get('page');
+  if (page && /^[1-9]\d*$/.test(page) && page !== '1') {
+    params.set('page', page);
+  }
+  if (pathname === '/trending') {
+    const sort = url.searchParams.get('sort');
+    if (sort === 'most_viewed' || sort === 'editors_choice') {
+      params.set('sort', sort);
+    }
+  }
+  const qs = params.toString();
+  return qs ? `${pathname}?${qs}` : pathname;
+}
+
+function isPublicHtmlCacheablePath(pathname: string): boolean {
+  const lower = pathname.toLowerCase();
+  if (
+    lower === '/admin' ||
+    lower.startsWith('/admin/') ||
+    lower === '/search' ||
+    lower === '/auth' ||
+    lower.startsWith('/auth/') ||
+    lower.startsWith('/api/') ||
+    lower.startsWith('/assets/') ||
+    lower.startsWith('/__tk_internal_cache/') ||
+    lower.startsWith('/.well-known/')
+  ) {
+    return false;
+  }
+  if (lower === '/author/admin') return false;
+  return !/\.(?:ico|png|jpe?g|webp|avif|gif|svg|js|mjs|css|map|json|woff2?|ttf|otf|txt|xml)$/i.test(lower);
+}
+
+function computeWeakEtag(edgeGen: string, keyText: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < keyText.length; i += 1) {
+    hash ^= keyText.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `W/"${edgeGen}-${(hash >>> 0).toString(36)}"`;
+}
+
 function applySecurityHeaders(response: Response, pathname: string): Response {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(securityHeaders)) headers.set(name, value);
@@ -65,6 +194,16 @@ function json(data: unknown, status = 200, headers?: HeadersInit): Response {
   for (const [name, value] of Object.entries(securityHeaders)) result.set(name, value);
   return new Response(JSON.stringify(data), { status, headers: result });
 }
+
+interface CronSyncRunResult {
+  ok: true;
+  syncedAtMs: number;
+  articlesInspected: number;
+  sitemapSubmission: Awaited<ReturnType<typeof submitSitemapsToGsc>>;
+  message: string;
+}
+
+let inFlightCronSync: Promise<CronSyncRunResult> | null = null;
 
 function isTrustedRequest(request: Request): boolean {
   if (request.headers.get('X-Requested-With') === 'XMLHttpRequest') {
@@ -242,13 +381,21 @@ async function handleApi(context: PagesContext): Promise<Response> {
     }
     const body = parsedBody.data as { submitGsc?: unknown; trigger?: unknown };
     invalidateSeoSnapshotCache();
+    const edgeCache = getDefaultEdgeCache();
+    const nextEdgeGen = await bumpEdgeCacheGeneration(edgeCache, url.origin);
+    const sharedSnapshotAdapter = createSharedSnapshotCacheAdapter(
+      edgeCache,
+      url.origin,
+      nextEdgeGen,
+      context.waitUntil?.bind(context),
+    );
 
     let gscResult: unknown = null;
     let gscError: string | undefined;
     const shouldSubmitGsc = url.searchParams.get('submitGsc') === '1' || Boolean(body.submitGsc);
     if (shouldSubmitGsc) {
       try {
-        const snap = await getPublicSeoSnapshot().catch(() => null);
+        const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter).catch(() => null);
         const trigger = typeof body.trigger === 'string' ? body.trigger : 'cache-invalidation';
         const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
         await appendSitemapSubmissionLog(entry, {
@@ -345,7 +492,15 @@ async function handleApi(context: PagesContext): Promise<Response> {
     }
     try {
       invalidateSeoSnapshotCache();
-      const snap = await getPublicSeoSnapshot().catch(() => null);
+      const edgeCache = getDefaultEdgeCache();
+      const nextEdgeGen = await bumpEdgeCacheGeneration(edgeCache, url.origin);
+      const sharedSnapshotAdapter = createSharedSnapshotCacheAdapter(
+        edgeCache,
+        url.origin,
+        nextEdgeGen,
+        context.waitUntil?.bind(context),
+      );
+      const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter).catch(() => null);
       const body = parsedBody.data as { trigger?: unknown };
       const trigger = typeof body.trigger === 'string' ? body.trigger : 'manual';
       const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
@@ -368,14 +523,32 @@ async function handleApi(context: PagesContext): Promise<Response> {
     if (!cronCaller) {
       return json({ error: 'Unauthorized: invalid or missing CRON_SECRET / admin token.' }, 401);
     }
+    // Deduplicate concurrent cron/admin sync executions within the isolate
+    if (inFlightCronSync) {
+      try {
+        const sharedResult = await inFlightCronSync;
+        return json({ ...sharedResult, deduplicated: true });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Daily SEO cron sync failed.';
+        return json({ error: msg }, 500);
+      }
+    }
     // Never forward CRON_SECRET to Google's APIs. Only a verified Firebase
     // admin token may be used for the Firestore REST report helpers.
     const verifiedAdminOptions = cronCaller === 'admin'
       ? { adminBearerHeader: request.headers.get('Authorization') || undefined, adminBearerIsVerified: true }
       : {};
-    try {
+    const runPromise = (async (): Promise<CronSyncRunResult> => {
       invalidateSeoSnapshotCache();
-      const snap = await getPublicSeoSnapshot();
+      const edgeCache = getDefaultEdgeCache();
+      const nextEdgeGen = await bumpEdgeCacheGeneration(edgeCache, url.origin);
+      const sharedSnapshotAdapter = createSharedSnapshotCacheAdapter(
+        edgeCache,
+        url.origin,
+        nextEdgeGen,
+        context.waitUntil?.bind(context),
+      );
+      const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter);
       const [report, sitemapEntry] = await Promise.all([
         runFullSeoSync({
           baseUrl,
@@ -390,13 +563,22 @@ async function handleApi(context: PagesContext): Promise<Response> {
         ...verifiedAdminOptions,
         env,
       });
-      return json({
+      return {
         ok: true,
         syncedAtMs: report.syncedAtMs,
         articlesInspected: report.indexing.items.length,
         sitemapSubmission: sitemapEntry,
         message: 'Daily SEO sync and sitemaps submission complete.',
-      });
+      };
+    })().finally(() => {
+      if (inFlightCronSync === runPromise) {
+        inFlightCronSync = null;
+      }
+    });
+    inFlightCronSync = runPromise;
+    try {
+      const payload = await runPromise;
+      return json(payload);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Daily SEO cron sync failed.';
       console.error('[TrendKhabar Daily SEO Cron]', msg);
@@ -623,6 +805,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     return Response.redirect(url.toString(), 308);
   }
 
+  if (pathname.startsWith('/__tk_internal_cache/')) {
+    return new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'no-store', ...securityHeaders } });
+  }
   if (pathname === '/api' || pathname.startsWith('/api/')) return handleApi(context);
   if (request.method !== 'GET' && request.method !== 'HEAD') return context.next();
 
@@ -644,10 +829,29 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       },
     });
   }
+
+  const edgeCache = getDefaultEdgeCache();
+  const edgeGen = await getEdgeCacheGeneration(edgeCache, url.origin);
+  const sharedSnapshotAdapter = createSharedSnapshotCacheAdapter(
+    edgeCache,
+    url.origin,
+    edgeGen,
+    context.waitUntil?.bind(context),
+  );
+
   if (pathname === '/news-sitemap.xml') {
+    const feedCacheKey = edgeCache ? `${url.origin}/__tk_internal_cache/feed/${edgeGen}/news-sitemap.xml` : null;
+    if (edgeCache && feedCacheKey) {
+      const hit = await edgeCache.match(feedCacheKey).catch(() => undefined);
+      if (hit) {
+        return request.method === 'HEAD'
+          ? new Response(null, { status: hit.status, headers: hit.headers })
+          : hit;
+      }
+    }
     let snapshot = null as Awaited<ReturnType<typeof getPublicSeoSnapshot>> | null;
     try {
-      snapshot = await getPublicSeoSnapshot();
+      snapshot = await getPublicSeoSnapshot(sharedSnapshotAdapter);
     } catch (err) {
       console.warn('[TrendKhabar News Sitemap] No cached snapshot available during outage:', err instanceof Error ? err.message : err);
       return new Response('Google News sitemap temporarily unavailable.', {
@@ -674,15 +878,29 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     if (stats.isEmpty || stats.excludedCount > 0) {
       headers['X-News-Sitemap-Diagnostic'] = stats.diagnostic;
     }
-    return new Response(request.method === 'HEAD' ? null : xml, {
+    const response = new Response(request.method === 'HEAD' ? null : xml, {
       status: 200,
       headers,
     });
+    if (edgeCache && feedCacheKey && request.method === 'GET' && !snapshot.degraded) {
+      const putPromise = edgeCache.put(feedCacheKey, response.clone()).catch(() => {});
+      if (typeof context.waitUntil === 'function') context.waitUntil(putPromise);
+    }
+    return response;
   }
   if (pathname === '/rss.xml') {
+    const rssCacheKey = edgeCache ? `${url.origin}/__tk_internal_cache/feed/${edgeGen}/rss.xml` : null;
+    if (edgeCache && rssCacheKey) {
+      const hit = await edgeCache.match(rssCacheKey).catch(() => undefined);
+      if (hit) {
+        return request.method === 'HEAD'
+          ? new Response(null, { status: hit.status, headers: hit.headers })
+          : hit;
+      }
+    }
     let snapshot = null as Awaited<ReturnType<typeof getPublicSeoSnapshot>> | null;
     try {
-      snapshot = await getPublicSeoSnapshot();
+      snapshot = await getPublicSeoSnapshot(sharedSnapshotAdapter);
     } catch (err) {
       console.warn('[TrendKhabar RSS] No cached snapshot available during outage:', err instanceof Error ? err.message : err);
       return new Response('RSS feed temporarily unavailable.', {
@@ -696,7 +914,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       });
     }
     const body = buildRssXml(baseUrl, snapshot);
-    return new Response(request.method === 'HEAD' ? null : body, {
+    const response = new Response(request.method === 'HEAD' ? null : body, {
       status: 200,
       headers: {
         'Content-Type': 'application/rss+xml; charset=utf-8',
@@ -704,11 +922,25 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         ...securityHeaders,
       },
     });
+    if (edgeCache && rssCacheKey && request.method === 'GET' && !snapshot.degraded) {
+      const putPromise = edgeCache.put(rssCacheKey, response.clone()).catch(() => {});
+      if (typeof context.waitUntil === 'function') context.waitUntil(putPromise);
+    }
+    return response;
   }
   const sitemapShard = pathname.match(/^\/sitemap-([1-9]\d*)\.xml$/);
   if (['/sitemap.xml', '/llms.txt', '/llms-full.txt'].includes(pathname) || sitemapShard) {
+    const seoResourceCacheKey = edgeCache ? `${url.origin}/__tk_internal_cache/feed/${edgeGen}${pathname}` : null;
+    if (edgeCache && seoResourceCacheKey) {
+      const hit = await edgeCache.match(seoResourceCacheKey).catch(() => undefined);
+      if (hit) {
+        return request.method === 'HEAD'
+          ? new Response(null, { status: hit.status, headers: hit.headers })
+          : hit;
+      }
+    }
     try {
-      const snapshot = await getPublicSeoSnapshot();
+      const snapshot = await getPublicSeoSnapshot(sharedSnapshotAdapter);
       const bodies: Record<string, string> = {
         '/sitemap.xml': buildSitemapXml(baseUrl, snapshot),
         '/llms.txt': buildLlmsTxt(baseUrl, snapshot),
@@ -720,10 +952,15 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       const contentType = pathname.endsWith('.xml')
         ? 'application/xml; charset=utf-8'
         : 'text/plain; charset=utf-8';
-      return new Response(request.method === 'HEAD' ? null : body, {
+      const response = new Response(request.method === 'HEAD' ? null : body, {
         status: 200,
         headers: { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=300', ...securityHeaders },
       });
+      if (edgeCache && seoResourceCacheKey && request.method === 'GET' && !snapshot.degraded) {
+        const putPromise = edgeCache.put(seoResourceCacheKey, response.clone()).catch(() => {});
+        if (typeof context.waitUntil === 'function') context.waitUntil(putPromise);
+      }
+      return response;
     } catch {
       return new Response('Unable to generate SEO resource.', {
         status: 503,
@@ -737,13 +974,45 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     }
   }
 
+  const isPublicCacheable = isPublicHtmlCacheablePath(pathname);
+  const normalizedPathAndSearch = isPublicCacheable
+    ? normalizePublicCachePathAndSearch(pathname, url)
+    : `${pathname}${url.search}`;
+  const htmlEdgeCacheKey =
+    edgeCache && isPublicCacheable
+      ? `${url.origin}/__tk_internal_cache/html/${edgeGen}${normalizedPathAndSearch}`
+      : null;
+
+  if (edgeCache && htmlEdgeCacheKey) {
+    const cachedHtmlRes = await edgeCache.match(htmlEdgeCacheKey).catch(() => undefined);
+    if (cachedHtmlRes && cachedHtmlRes.status === 200) {
+      const cachedEtag = cachedHtmlRes.headers.get('ETag');
+      if (cachedEtag && request.headers.get('If-None-Match') === cachedEtag) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            ETag: cachedEtag,
+            'Cache-Control': cachedHtmlRes.headers.get('Cache-Control') || 'public, max-age=0, s-maxage=60, stale-while-revalidate=120, must-revalidate',
+            ...securityHeaders,
+          },
+        });
+      }
+      const hitHeaders = new Headers(cachedHtmlRes.headers);
+      hitHeaders.set('X-TrendKhabar-Cache', 'HIT');
+      return new Response(request.method === 'HEAD' ? null : cachedHtmlRes.body, {
+        status: 200,
+        headers: hitHeaders,
+      });
+    }
+  }
+
   const assetResponse = await context.next();
   if (assetResponse.status >= 500) return applySecurityHeaders(assetResponse, pathname);
   const contentType = assetResponse.headers.get('Content-Type') || '';
   if (!contentType.includes('text/html')) return applySecurityHeaders(assetResponse, pathname);
 
   const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
-  const snapshot = isAdminPath ? null : await getPublicSeoSnapshot().catch(() => null);
+  const snapshot = isAdminPath ? null : await getPublicSeoSnapshot(sharedSnapshotAdapter).catch(() => null);
   if (pathname.toLowerCase() === '/author/admin') {
     const targetAuthorSlug = authorToSlug(snapshot?.settings.defaultAuthorName || '');
     return Response.redirect(`${baseUrl}/author/${targetAuthorSlug}${url.search}`, 301);
@@ -772,15 +1041,52 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
   try {
     const exists = routeExistsInSnapshot(pathname, snapshot);
-    const html = await injectSeoIntoHtml(rawHtml, `${pathname}${url.search}`, baseUrl, snapshot, !exists, context.env);
+    const shouldCacheResponse = isPublicCacheable && exists && !snapshot.degraded;
+    const inMemoryHtmlKey = shouldCacheResponse
+      ? `${snapshot.fetchedAtMs}:${baseUrl}:${normalizedPathAndSearch}`
+      : '';
+    let html = inMemoryHtmlKey ? getCachedSsrHtml(inMemoryHtmlKey) : null;
+    if (!html) {
+      html = await injectSeoIntoHtml(rawHtml, `${pathname}${url.search}`, baseUrl, snapshot, !exists, context.env);
+      if (inMemoryHtmlKey && html) {
+        setCachedSsrHtml(inMemoryHtmlKey, html);
+      }
+    }
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
-    headers.set('Cache-Control', 'no-store');
-    return applySecurityHeaders(new Response(html, { status: exists ? 200 : 404, headers }), pathname);
+    if (shouldCacheResponse) {
+      const etag = computeWeakEtag(edgeGen, `${snapshot.fetchedAtMs}:${normalizedPathAndSearch}`);
+      if (request.headers.get('If-None-Match') === etag) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            ETag: etag,
+            'Cache-Control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=120, must-revalidate',
+            ...securityHeaders,
+          },
+        });
+      }
+      headers.set('ETag', etag);
+      headers.set('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=120, must-revalidate');
+      headers.set('CDN-Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+      headers.set('X-TrendKhabar-Cache', 'MISS');
+    } else {
+      headers.set('Cache-Control', isAdminPath ? 'no-store, private' : 'no-store');
+    }
+    const finalResponse = applySecurityHeaders(
+      new Response(request.method === 'HEAD' ? null : html, { status: exists ? 200 : 404, headers }),
+      pathname,
+    );
+    if (shouldCacheResponse && edgeCache && htmlEdgeCacheKey && request.method === 'GET') {
+      const putPromise = edgeCache.put(htmlEdgeCacheKey, finalResponse.clone()).catch(() => {});
+      if (typeof context.waitUntil === 'function') context.waitUntil(putPromise);
+    }
+    return finalResponse;
   } catch {
     const fallbackHtml = injectFallbackCanonicalIntoHtml(rawHtml, `${pathname}${url.search}`);
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
+    headers.set('Cache-Control', 'no-store');
     return applySecurityHeaders(new Response(fallbackHtml, { status: assetResponse.status, headers }), pathname);
   }
 }

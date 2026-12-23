@@ -31,6 +31,7 @@ import {
   incrementArticleView,
   saveContactInquiryRecord,
   searchPublicArticles,
+  seedPublicStoreFromSsr,
 } from './lib/newsStore.ts';
 import { PublicRuntimeProvider, type PublicRuntimeActions } from './lib/publicRuntime.tsx';
 import { RouterProvider, useRouter } from './lib/router.tsx';
@@ -184,6 +185,10 @@ export default function App({ initialSsrData = null }: { initialSsrData?: SsrPay
     }),
     [],
   );
+
+  useEffect(() => {
+    seedPublicStoreFromSsr(initialSsrData);
+  }, [initialSsrData]);
 
   return (
     <ErrorBoundary>
