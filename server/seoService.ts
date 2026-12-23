@@ -547,12 +547,86 @@ interface PublicCatalogSnapshot {
 }
 
 let cachedSnapshot: PublicCatalogSnapshot | null = null;
-const SNAPSHOT_TTL_MS = 30_000;
-const STALE_FALLBACK_MAX_AGE_MS = 15 * 60_000;
+let inFlightSnapshot: Promise<PublicCatalogSnapshot> | null = null;
+let quotaCooldownUntilMs = 0;
+let lastQuotaWarningAtMs = 0;
+const SNAPSHOT_TTL_MS = 5 * 60_000;
+const STALE_FALLBACK_MAX_AGE_MS = 60 * 60_000;
+const QUOTA_COOLDOWN_DEFAULT_MS = 2 * 60_000;
+const QUOTA_COOLDOWN_MIN_MS = 30_000;
+const QUOTA_COOLDOWN_MAX_MS = 10 * 60_000;
+const TRANSIENT_RETRY_DELAY_MS = 300;
 const FIRESTORE_FETCH_TIMEOUT_MS = 4_500;
+
+class FirestoreQuotaError extends Error {
+  readonly status = 429;
+  readonly retryAfterMs: number;
+
+  constructor(message: string, retryAfterMs = QUOTA_COOLDOWN_DEFAULT_MS) {
+    super(message);
+    this.name = 'FirestoreQuotaError';
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function parseRetryAfterMs(headerValue: string | null): number {
+  if (!headerValue) return QUOTA_COOLDOWN_DEFAULT_MS;
+  const trimmed = headerValue.trim();
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(QUOTA_COOLDOWN_MAX_MS, Math.max(QUOTA_COOLDOWN_MIN_MS, Math.round(seconds * 1000)));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const deltaMs = dateMs - Date.now();
+    if (deltaMs > 0) {
+      return Math.min(QUOTA_COOLDOWN_MAX_MS, Math.max(QUOTA_COOLDOWN_MIN_MS, deltaMs));
+    }
+  }
+  return QUOTA_COOLDOWN_DEFAULT_MS;
+}
+
+function summarizeFirestoreErrorBody(rawBody: string): string {
+  const trimmed = rawBody.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = JSON.parse(trimmed) as
+      | { error?: { status?: string; message?: string } }
+      | Array<{ error?: { status?: string; message?: string } }>;
+    const errObj = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
+    if (errObj?.message || errObj?.status) {
+      const statusPart = errObj.status ? `${errObj.status}: ` : '';
+      return `${statusPart}${errObj.message || ''}`.replace(/\s+/g, ' ').trim().slice(0, 220);
+    }
+  } catch {
+    // Non-JSON response body
+  }
+  return trimmed.replace(/\s+/g, ' ').slice(0, 220);
+}
+
+function isQuotaError(err: unknown): err is FirestoreQuotaError {
+  return (
+    err instanceof FirestoreQuotaError ||
+    (err instanceof Error && /\(429\)|RESOURCE_EXHAUSTED/i.test(err.message))
+  );
+}
+
+function enterQuotaCooldown(retryAfterMs: number, detail: string) {
+  const now = Date.now();
+  const clampedMs = Math.min(QUOTA_COOLDOWN_MAX_MS, Math.max(QUOTA_COOLDOWN_MIN_MS, retryAfterMs));
+  quotaCooldownUntilMs = Math.max(quotaCooldownUntilMs, now + clampedMs);
+  if (now - lastQuotaWarningAtMs >= QUOTA_COOLDOWN_MIN_MS) {
+    lastQuotaWarningAtMs = now;
+    const suffix = detail ? ` (${detail})` : '';
+    console.warn(
+      `[TrendKhabar SEO] Firestore quota/rate limit (429); pausing SEO refreshes for ${Math.round(clampedMs / 1000)}s${suffix}.`,
+    );
+  }
+}
 
 export function invalidateSeoSnapshotCache() {
   cachedSnapshot = null;
+  inFlightSnapshot = null;
 }
 
 function safeDecodeSegment(raw: string): string {
@@ -613,6 +687,9 @@ async function fetchPublishedPostPages(
     let response: Response | null = null;
     let lastError: unknown = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
+      }
       try {
         response = await fetchWithTimeout(`${documentsUrl}:runQuery${keyParam}`, {
           method: 'POST',
@@ -622,7 +699,8 @@ async function fetchPublishedPostPages(
           },
           body: JSON.stringify({ structuredQuery }),
         });
-        if (response.ok || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
+        // Never immediately retry HTTP 429 or non-retryable 4xx responses.
+        if (response.ok || (response.status >= 400 && response.status < 500)) {
           break;
         }
       } catch (err) {
@@ -634,8 +712,15 @@ async function fetchPublishedPostPages(
     }
     if (!response.ok) {
       const responseBody = await response.text().catch(() => '');
+      const summary = summarizeFirestoreErrorBody(responseBody);
+      if (response.status === 429) {
+        throw new FirestoreQuotaError(
+          `Firestore sitemap query failed (429)${summary ? `: ${summary}` : ''}.`,
+          parseRetryAfterMs(response.headers.get('Retry-After')),
+        );
+      }
       throw new Error(
-        `Firestore sitemap query failed (${response.status})${responseBody ? `: ${responseBody.slice(0, 300)}` : ''}.`,
+        `Firestore sitemap query failed (${response.status})${summary ? `: ${summary}` : ''}.`,
       );
     }
     const pageRows = (await response.json()) as Array<{
@@ -665,10 +750,33 @@ export function getEmptyFallbackSeoSnapshot(): PublicCatalogSnapshot {
 }
 
 export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
-  if (cachedSnapshot && Date.now() - cachedSnapshot.fetchedAtMs < SNAPSHOT_TTL_MS) {
+  const now = Date.now();
+  if (cachedSnapshot && now - cachedSnapshot.fetchedAtMs < SNAPSHOT_TTL_MS) {
     return cachedSnapshot;
   }
 
+  if (now < quotaCooldownUntilMs) {
+    if (cachedSnapshot) {
+      return cachedSnapshot;
+    }
+    const remainingSec = Math.max(1, Math.ceil((quotaCooldownUntilMs - now) / 1000));
+    throw new FirestoreQuotaError(
+      `Firestore quota/rate limit cooldown active; retrying in ${remainingSec}s.`,
+      quotaCooldownUntilMs - now,
+    );
+  }
+
+  if (inFlightSnapshot) {
+    return inFlightSnapshot;
+  }
+
+  inFlightSnapshot = loadPublicSeoSnapshotFromFirestore().finally(() => {
+    inFlightSnapshot = null;
+  });
+  return inFlightSnapshot;
+}
+
+async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapshot> {
   const { projectId, apiKey, firestoreDatabaseId } = getFirebaseConfig();
   const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents`;
   const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
@@ -727,14 +835,34 @@ export async function getPublicSeoSnapshot(): Promise<PublicCatalogSnapshot> {
   ]);
 
   if (postRowsResult.status === 'rejected') {
+    const reason = postRowsResult.reason;
+    if (isQuotaError(reason)) {
+      const retryMs =
+        reason instanceof FirestoreQuotaError ? reason.retryAfterMs : QUOTA_COOLDOWN_DEFAULT_MS;
+      enterQuotaCooldown(retryMs, reason.message);
+      if (cachedSnapshot) {
+        return cachedSnapshot;
+      }
+      throw reason;
+    }
     if (
       cachedSnapshot &&
       Date.now() - cachedSnapshot.fetchedAtMs < STALE_FALLBACK_MAX_AGE_MS
     ) {
       return cachedSnapshot;
     }
-    console.error('[TrendKhabar SEO] Firestore published-post sitemap query failed.', postRowsResult.reason);
-    throw postRowsResult.reason;
+    console.error('[TrendKhabar SEO] Firestore published-post sitemap query failed.', reason);
+    throw reason;
+  }
+
+  for (const res of [settingsRes, categoriesRes, navigationRes, sponsorsRes]) {
+    if (res.status === 'fulfilled' && res.value.status === 429) {
+      enterQuotaCooldown(
+        parseRetryAfterMs(res.value.headers.get('Retry-After')),
+        'auxiliary SEO query returned 429',
+      );
+      break;
+    }
   }
 
   let settings: FirestoreSiteSettings = { ...DEFAULT_SETTINGS };
