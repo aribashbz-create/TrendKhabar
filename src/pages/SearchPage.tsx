@@ -46,10 +46,11 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
 
   useEffect(() => {
     if (!getPublicTags) return;
+    if (ssrSearch && ssrSearch.tags.length > 0) return;
     void getPublicTags()
       .then((res) => setTags(res))
       .catch(() => {});
-  }, [getPublicTags]);
+  }, [getPublicTags, ssrSearch]);
 
   useEffect(() => {
     if (!searchPublicArticles) return;
@@ -61,7 +62,12 @@ export function SearchPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
       ssrData.route.tagSlug === initialTag &&
       ssrData.route.page === page;
 
-    if (!hasMatchingSsr) setLoading(true);
+    if (hasMatchingSsr) {
+      return () => {
+        active = false;
+      };
+    }
+    setLoading(true);
     searchPublicArticles({
       q: initialQ,
       categorySlug: initialCat,

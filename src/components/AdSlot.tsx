@@ -32,9 +32,14 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
       (item) => item.placement === variant && isSponsorBannerLiveClient(item, ssrData?.nowMs),
     ) || null;
   const [banner, setBanner] = useState<SponsorBanner | null>(ssrMatch);
+  const [imageFailed, setImageFailed] = useState(false);
 
   useEffect(() => {
-    if (!getActiveSponsorBanners) return;
+    setImageFailed(false);
+  }, [banner?.imageUrl]);
+
+  useEffect(() => {
+    if (!getActiveSponsorBanners || ssrSponsors !== undefined) return;
     let active = true;
     let expiryTimer: number | undefined;
 
@@ -62,9 +67,9 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
       active = false;
       if (expiryTimer !== undefined) window.clearTimeout(expiryTimer);
     };
-  }, [variant, getActiveSponsorBanners, ssrMatch]);
+  }, [variant, getActiveSponsorBanners, ssrMatch, ssrSponsors]);
 
-  if (!banner) {
+  if (!banner || imageFailed) {
     return null;
   }
 
@@ -139,6 +144,7 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
             loading={variant === 'top-banner' ? 'eager' : 'lazy'}
             decoding="async"
             referrerPolicy="no-referrer"
+            onError={() => setImageFailed(true)}
             className="tk-ad-media w-full h-full object-cover"
           />
         </div>

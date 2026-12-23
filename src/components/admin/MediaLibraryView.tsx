@@ -33,6 +33,7 @@ export function MediaLibraryView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
   const localFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const {
@@ -301,13 +302,24 @@ export function MediaLibraryView({
                 key={item.id}
                 className="bg-white border border-[#E5E5EA] rounded-2xl flex flex-col overflow-hidden"
               >
-                <div className="aspect-[4/3] bg-[#F5F5F7] overflow-hidden">
-                  <img
-                    src={src}
-                    alt={item.altText || item.filename}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
+                <div className="aspect-[4/3] bg-[#F5F5F7] overflow-hidden flex items-center justify-center">
+                  {failedUrls[src] ? (
+                    <span className="text-xs text-[#6E6E73] px-2 text-center">
+                      Preview unavailable
+                    </span>
+                  ) : (
+                    <img
+                      src={src}
+                      alt={item.altText || item.filename}
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedUrls((prev) => (prev[src] ? prev : { ...prev, [src]: true }))
+                      }
+                      className="w-full h-full object-cover"
+                    />
+                  )}
                 </div>
                 <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5">
                   <div>

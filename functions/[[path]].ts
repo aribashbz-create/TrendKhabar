@@ -1,4 +1,5 @@
 import {
+  FirestoreQuotaError,
   authorToSlug,
   buildLlmsFullTxt,
   buildLlmsTxt,
@@ -11,6 +12,7 @@ import {
   createPendingCommentDoc,
   fetchUploadedImageDoc,
   getPublicSeoSnapshot,
+  getPublicSiteSettingsCached,
   getSeoQuotaRetryAfterSeconds,
   injectFallbackCanonicalIntoHtml,
   injectSeoIntoHtml,
@@ -32,6 +34,7 @@ type PagesContext = {
   request: Request;
   env: Record<string, string | undefined>;
   next: () => Promise<Response>;
+  waitUntil?: (promise: Promise<unknown>) => void;
 };
 
 const securityHeaders = {
@@ -265,8 +268,8 @@ async function handleApi(context: PagesContext): Promise<Response> {
   if (pathname === '/api/admin/seo/health' && request.method === 'GET') {
     if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
-      const snap = await getPublicSeoSnapshot().catch(() => null);
-      const health = await checkGoogleConnectionsHealth(env, snap?.settings);
+      const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
+      const health = await checkGoogleConnectionsHealth(env, settingsFallback || undefined);
       return json(health);
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : 'Unable to check Google connections health.' }, 500);
@@ -276,10 +279,10 @@ async function handleApi(context: PagesContext): Promise<Response> {
   if (pathname === '/api/admin/seo-reports' && request.method === 'GET') {
     if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
-      const snap = await getPublicSeoSnapshot().catch(() => null);
+      const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
       const report = await loadCachedSeoReport({
         env,
-        settingsFallback: snap?.settings,
+        settingsFallback: settingsFallback || undefined,
         adminBearerHeader: request.headers.get('Authorization') || undefined,
         adminBearerIsVerified: true,
       });
@@ -311,8 +314,8 @@ async function handleApi(context: PagesContext): Promise<Response> {
   if (pathname === '/api/admin/ga4/realtime' && request.method === 'GET') {
     if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
-      const snap = await getPublicSeoSnapshot().catch(() => null);
-      const snapshot = await fetchGa4RealtimeSnapshot(env, snap?.settings);
+      const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
+      const snapshot = await fetchGa4RealtimeSnapshot(env, settingsFallback || undefined);
       return json(snapshot);
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : 'Unable to fetch GA4 Realtime.' }, 500);
@@ -322,8 +325,8 @@ async function handleApi(context: PagesContext): Promise<Response> {
   if (pathname === '/api/admin/ga4/traffic' && request.method === 'GET') {
     if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
-      const snap = await getPublicSeoSnapshot().catch(() => null);
-      const snapshot = await fetchGa4TrafficSnapshot(env, snap?.settings);
+      const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
+      const snapshot = await fetchGa4TrafficSnapshot(env, settingsFallback || undefined);
       return json(snapshot);
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : 'Unable to fetch GA4 traffic.' }, 500);
@@ -492,6 +495,20 @@ async function handleApi(context: PagesContext): Promise<Response> {
     if (request.headers.get('If-None-Match') === etag) {
       return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'public, max-age=31536000, immutable' } });
     }
+    const edgeCache =
+      typeof caches !== 'undefined' && 'default' in caches
+        ? (caches as unknown as { default: Cache }).default
+        : null;
+    const cacheKey = edgeCache ? new Request(`${url.origin}/api/media/${imageId}`, { method: 'GET' }) : null;
+    if (edgeCache && cacheKey) {
+      const cachedResponse = await edgeCache.match(cacheKey).catch(() => undefined);
+      if (cachedResponse) {
+        if (request.method === 'HEAD') {
+          return new Response(null, { status: cachedResponse.status, headers: cachedResponse.headers });
+        }
+        return cachedResponse;
+      }
+    }
     try {
       const docData = await fetchUploadedImageDoc(imageId);
       if (!docData) {
@@ -500,7 +517,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
       const binary = atob(docData.dataBase64);
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-      return new Response(request.method === 'HEAD' ? null : bytes, {
+      const response = new Response(request.method === 'HEAD' ? null : bytes, {
         status: 200,
         headers: {
           'Content-Type': docData.mimeType,
@@ -511,7 +528,24 @@ async function handleApi(context: PagesContext): Promise<Response> {
           ...securityHeaders,
         },
       });
-    } catch {
+      if (edgeCache && cacheKey && request.method === 'GET') {
+        const putPromise = edgeCache.put(cacheKey, response.clone()).catch(() => {});
+        if (typeof context.waitUntil === 'function') {
+          context.waitUntil(putPromise);
+        }
+      }
+      return response;
+    } catch (err) {
+      if (err instanceof FirestoreQuotaError) {
+        return new Response('Image temporarily unavailable due to database quota limit.', {
+          status: 503,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Retry-After': String(getSeoQuotaRetryAfterSeconds()),
+          },
+        });
+      }
       return new Response('Unable to load image.', { status: 502, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     }
   }
@@ -555,6 +589,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     url.pathname.endsWith('/') &&
     !pathname.startsWith('/api/') &&
     !pathname.startsWith('/assets/') &&
+    url.pathname !== '/auth/callback/' &&
     !/\.(?:xml|txt)$/i.test(pathname);
 
   const isAdminCaseMismatch =

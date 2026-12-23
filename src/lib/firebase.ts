@@ -19,7 +19,6 @@ import {
   deleteDoc,
   doc,
   getDoc,
-  getDocFromServer,
   getDocs,
   getFirestore,
   initializeFirestore,
@@ -194,26 +193,8 @@ export function formatFirestoreAdminError(error: unknown): {
   };
 }
 
-// Validate Firestore connection on initial startup
-async function testConnection() {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return;
-  }
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        return;
-      }
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-
-if (typeof window !== 'undefined') {
-  void testConnection();
-}
+// Startup connection probe removed to avoid burning a Firestore read unit on every page load.
+// Actual data queries surface offline/quota errors directly with cached fallbacks.
 
 export enum OperationType {
   CREATE = 'create',

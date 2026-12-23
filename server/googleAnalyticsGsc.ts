@@ -16,10 +16,12 @@ import type {
 } from '../src/types/news.ts';
 
 export const GTM_CONTAINER_ID = 'GTM-K45WWRFN';
+const GOOGLE_OAUTH_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GA4_SCOPE = 'https://www.googleapis.com/auth/analytics.readonly';
 const GSC_SCOPE = 'https://www.googleapis.com/auth/webmasters';
 const DATASTORE_SCOPE = 'https://www.googleapis.com/auth/datastore';
+export const GOOGLE_OAUTH_SCOPES = [GA4_SCOPE, GSC_SCOPE] as const;
 const PUBLIC_SITE_REFERER = 'https://www.trendkhabar.com/';
 const CANONICAL_ORIGIN = 'https://www.trendkhabar.com';
 const GA4_PROPERTY_ID_RE = /^\d+$/;
@@ -27,6 +29,9 @@ const GA4_PROPERTY_ID_RE = /^\d+$/;
 export type RuntimeEnvMap = Record<string, string | undefined>;
 
 export interface ResolvedGoogleSecrets {
+  oauthClientId: string;
+  oauthClientSecret: string;
+  oauthRefreshToken: string;
   serviceAccountRaw: string;
   ga4PropertyId: string;
   ga4MeasurementId: string;
@@ -35,6 +40,16 @@ export interface ResolvedGoogleSecrets {
   cronSecret: string;
   appUrl: string;
 }
+
+export interface GoogleOAuthCredentials {
+  clientId: string;
+  clientSecret: string;
+  refreshToken: string;
+}
+
+export type ResolvedGoogleAuth =
+  | { mode: 'oauth'; oauth: GoogleOAuthCredentials }
+  | { mode: 'service_account'; sa: ParsedServiceAccount };
 
 export interface ParsedServiceAccount {
   clientEmail: string;
@@ -70,6 +85,9 @@ function readRuntimeVar(env: RuntimeEnvMap | undefined, key: string): string {
 
 export function getEnvPresenceDiagnostics(env?: RuntimeEnvMap): EnvPresenceDiagnostics {
   return {
+    GOOGLE_OAUTH_CLIENT_ID: Boolean(readRuntimeVar(env, 'GOOGLE_OAUTH_CLIENT_ID')),
+    GOOGLE_OAUTH_CLIENT_SECRET: Boolean(readRuntimeVar(env, 'GOOGLE_OAUTH_CLIENT_SECRET')),
+    GOOGLE_OAUTH_REFRESH_TOKEN: Boolean(readRuntimeVar(env, 'GOOGLE_OAUTH_REFRESH_TOKEN')),
     GOOGLE_SERVICE_ACCOUNT_JSON: Boolean(readRuntimeVar(env, 'GOOGLE_SERVICE_ACCOUNT_JSON')),
     GA4_PROPERTY_ID: Boolean(readRuntimeVar(env, 'GA4_PROPERTY_ID')),
     GA4_MEASUREMENT_ID: Boolean(readRuntimeVar(env, 'GA4_MEASUREMENT_ID')),
@@ -92,6 +110,9 @@ export function resolveGoogleEnvConfig(
   env?: RuntimeEnvMap,
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null,
 ): ResolvedGoogleSecrets {
+  const oauthClientId = readRuntimeVar(env, 'GOOGLE_OAUTH_CLIENT_ID');
+  const oauthClientSecret = readRuntimeVar(env, 'GOOGLE_OAUTH_CLIENT_SECRET');
+  const oauthRefreshToken = readRuntimeVar(env, 'GOOGLE_OAUTH_REFRESH_TOKEN');
   const serviceAccountRaw = readRuntimeVar(env, 'GOOGLE_SERVICE_ACCOUNT_JSON');
   const rawPropertyId = readRuntimeVar(env, 'GA4_PROPERTY_ID').replace(/^properties\//i, '').trim();
   const envMeasurementId = normalizeGa4MeasurementId(readRuntimeVar(env, 'GA4_MEASUREMENT_ID'));
@@ -109,6 +130,9 @@ export function resolveGoogleEnvConfig(
       : 'default';
 
   return {
+    oauthClientId,
+    oauthClientSecret,
+    oauthRefreshToken,
     serviceAccountRaw,
     ga4PropertyId: rawPropertyId,
     ga4MeasurementId: envMeasurementId || settingsMeasurementId,
@@ -236,6 +260,298 @@ function keyFingerprint(pem: string): string {
 }
 
 const tokenCache = new Map<string, { accessToken: string; expiresAtMs: number }>();
+
+export async function generatePkcePair(): Promise<{
+  codeVerifier: string;
+  codeChallenge: string;
+  codeChallengeMethod: 'S256';
+}> {
+  const randomBytes = new Uint8Array(32);
+  crypto.getRandomValues(randomBytes);
+  const codeVerifier = base64UrlEncodeBytes(randomBytes);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
+  const codeChallenge = base64UrlEncodeBytes(new Uint8Array(digest));
+  return { codeVerifier, codeChallenge, codeChallengeMethod: 'S256' };
+}
+
+export function generateOAuthStateToken(): string {
+  const randomBytes = new Uint8Array(32);
+  crypto.getRandomValues(randomBytes);
+  return base64UrlEncodeBytes(randomBytes);
+}
+
+export function buildGoogleOAuthAuthorizationUrl(params: {
+  clientId: string;
+  redirectUri: string;
+  state: string;
+  codeChallenge?: string;
+  scopes?: readonly string[];
+  prompt?: string;
+}): string {
+  const clientId = params.clientId.trim();
+  if (!clientId) {
+    throw new GoogleOAuthError('GOOGLE_OAUTH_CLIENT_ID is not configured.', 'invalid_credentials');
+  }
+  const scopes = params.scopes && params.scopes.length > 0 ? params.scopes : GOOGLE_OAUTH_SCOPES;
+  const search = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: params.redirectUri,
+    response_type: 'code',
+    scope: scopes.join(' '),
+    access_type: 'offline',
+    prompt: params.prompt ?? 'consent',
+    include_granted_scopes: 'true',
+    state: params.state,
+  });
+  if (params.codeChallenge) {
+    search.set('code_challenge', params.codeChallenge);
+    search.set('code_challenge_method', 'S256');
+  }
+  return `${GOOGLE_OAUTH_AUTH_URL}?${search.toString()}`;
+}
+
+export async function exchangeGoogleOAuthCode(params: {
+  clientId: string;
+  clientSecret: string;
+  code: string;
+  redirectUri: string;
+  codeVerifier?: string;
+}): Promise<{
+  accessToken: string;
+  refreshToken?: string;
+  expiresIn: number;
+  scope?: string;
+}> {
+  if (!params.clientId.trim() || !params.clientSecret.trim()) {
+    throw new GoogleOAuthError(
+      'GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET are required.',
+      'invalid_credentials',
+    );
+  }
+  if (!params.code.trim()) {
+    throw new GoogleOAuthError('Authorization code is missing.', 'invalid_credentials');
+  }
+  const form = new URLSearchParams({
+    grant_type: 'authorization_code',
+    client_id: params.clientId.trim(),
+    client_secret: params.clientSecret.trim(),
+    code: params.code.trim(),
+    redirect_uri: params.redirectUri,
+  });
+  if (params.codeVerifier) {
+    form.set('code_verifier', params.codeVerifier);
+  }
+
+  let res: Response;
+  try {
+    res = await fetchWithRetry(OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    });
+  } catch (err) {
+    throw new GoogleOAuthError(
+      err instanceof Error ? `Google OAuth service unreachable: ${err.message}` : 'Google OAuth service unreachable.',
+      'api_unavailable',
+    );
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const parsedErr = parseGoogleApiError(res.status, errText);
+    const kind = res.status === 429 || res.status >= 500 ? 'api_unavailable' : 'invalid_credentials';
+    throw new GoogleOAuthError(`Google OAuth code exchange failed (${res.status}): ${parsedErr}`, kind, res.status);
+  }
+
+  const tokenData = (await res.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+    scope?: string;
+  };
+  if (!tokenData.access_token) {
+    throw new GoogleOAuthError('Google OAuth response did not contain an access_token.', 'api_unavailable');
+  }
+  return {
+    accessToken: tokenData.access_token,
+    refreshToken: tokenData.refresh_token,
+    expiresIn: Math.max(300, Number(tokenData.expires_in) || 3600),
+    scope: tokenData.scope,
+  };
+}
+
+export async function getGoogleOAuthRefreshAccessToken(
+  creds: GoogleOAuthCredentials,
+): Promise<string> {
+  const clientId = creds.clientId.trim();
+  const clientSecret = creds.clientSecret.trim();
+  const refreshToken = creds.refreshToken.trim();
+  if (!clientId || !clientSecret || !refreshToken) {
+    throw new GoogleOAuthError(
+      'Google OAuth 2.0 requires GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REFRESH_TOKEN.',
+      'invalid_credentials',
+    );
+  }
+
+  const cacheKey = `oauth|${clientId}|${keyFingerprint(refreshToken)}`;
+  const cached = tokenCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAtMs - 120_000) {
+    return cached.accessToken;
+  }
+
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    client_id: clientId,
+    client_secret: clientSecret,
+    refresh_token: refreshToken,
+  });
+
+  let res: Response;
+  try {
+    res = await fetchWithRetry(OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    });
+  } catch (err) {
+    throw new GoogleOAuthError(
+      err instanceof Error ? `Google OAuth service unreachable: ${err.message}` : 'Google OAuth service unreachable.',
+      'api_unavailable',
+    );
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const parsedErr = parseGoogleApiError(res.status, errText);
+    const kind = res.status === 429 || res.status >= 500 ? 'api_unavailable' : 'invalid_credentials';
+    const hint = /invalid_grant/i.test(errText) || /invalid_grant/i.test(parsedErr)
+      ? ' Refresh token is expired or revoked — re-run scripts/google-oauth-setup.ts and update GOOGLE_OAUTH_REFRESH_TOKEN.'
+      : '';
+    throw new GoogleOAuthError(
+      `Google OAuth token refresh failed (${res.status}): ${parsedErr}${hint}`,
+      kind,
+      res.status,
+    );
+  }
+
+  const tokenData = (await res.json()) as { access_token?: string; expires_in?: number };
+  if (!tokenData.access_token) {
+    throw new GoogleOAuthError('Google OAuth refresh response did not contain an access_token.', 'api_unavailable');
+  }
+
+  const ttlMs = Math.max(300, Number(tokenData.expires_in) || 3600) * 1000;
+  tokenCache.set(cacheKey, {
+    accessToken: tokenData.access_token,
+    expiresAtMs: Date.now() + ttlMs,
+  });
+  return tokenData.access_token;
+}
+
+function getMissingOAuthVarNames(cfg: ResolvedGoogleSecrets): string[] {
+  const missing: string[] = [];
+  if (!cfg.oauthClientId) missing.push('GOOGLE_OAUTH_CLIENT_ID');
+  if (!cfg.oauthClientSecret) missing.push('GOOGLE_OAUTH_CLIENT_SECRET');
+  if (!cfg.oauthRefreshToken) missing.push('GOOGLE_OAUTH_REFRESH_TOKEN');
+  return missing;
+}
+
+async function resolveGoogleAuth(
+  cfg: ResolvedGoogleSecrets,
+): Promise<{
+  auth: ResolvedGoogleAuth | null;
+  authMode: 'oauth' | 'service_account' | 'none';
+  oauthConfigured: boolean;
+  oauthValid: boolean;
+  oauthError: string | null;
+  sa: ParsedServiceAccount | null;
+  saError: string | null;
+  status: ConnectionStatusKind | null;
+  message: string;
+}> {
+  const missingOAuth = getMissingOAuthVarNames(cfg);
+  const oauthAnySet = missingOAuth.length < 3;
+  const oauthConfigured = missingOAuth.length === 0;
+  const serviceAccountConfigured = Boolean(cfg.serviceAccountRaw);
+
+  let sa: ParsedServiceAccount | null = null;
+  let saError: string | null = null;
+  if (serviceAccountConfigured) {
+    try {
+      sa = parseServiceAccountJson(cfg.serviceAccountRaw);
+      await validateAndImportServiceAccountKey(sa);
+    } catch (err) {
+      sa = null;
+      saError = err instanceof Error ? err.message : 'Invalid GOOGLE_SERVICE_ACCOUNT_JSON.';
+    }
+  } else {
+    saError = 'GOOGLE_SERVICE_ACCOUNT_JSON secret is not configured.';
+  }
+
+  if (oauthConfigured) {
+    return {
+      auth: {
+        mode: 'oauth',
+        oauth: {
+          clientId: cfg.oauthClientId,
+          clientSecret: cfg.oauthClientSecret,
+          refreshToken: cfg.oauthRefreshToken,
+        },
+      },
+      authMode: 'oauth',
+      oauthConfigured: true,
+      oauthValid: true,
+      oauthError: null,
+      sa,
+      saError,
+      status: null,
+      message: '',
+    };
+  }
+
+  const oauthError = oauthAnySet
+    ? `Incomplete Google OAuth 2.0 configuration. Missing: ${missingOAuth.join(', ')}.`
+    : 'Google OAuth 2.0 secrets are not configured.';
+
+  if (sa) {
+    return {
+      auth: { mode: 'service_account', sa },
+      authMode: 'service_account',
+      oauthConfigured: false,
+      oauthValid: false,
+      oauthError,
+      sa,
+      saError: null,
+      status: null,
+      message: '',
+    };
+  }
+
+  const status: ConnectionStatusKind = oauthAnySet || serviceAccountConfigured ? 'invalid_credentials' : 'unconfigured';
+  const message = oauthAnySet
+    ? oauthError
+    : serviceAccountConfigured
+      ? saError || 'Invalid GOOGLE_SERVICE_ACCOUNT_JSON.'
+      : 'Google credentials are not configured. Set Google OAuth 2.0 secrets (GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, GOOGLE_OAUTH_REFRESH_TOKEN) or legacy GOOGLE_SERVICE_ACCOUNT_JSON.';
+
+  return {
+    auth: null,
+    authMode: 'none',
+    oauthConfigured: false,
+    oauthValid: false,
+    oauthError,
+    sa: null,
+    saError,
+    status,
+    message,
+  };
+}
+
+async function getAccessTokenForAuth(auth: ResolvedGoogleAuth, scope: string): Promise<string> {
+  if (auth.mode === 'oauth') {
+    return getGoogleOAuthRefreshAccessToken(auth.oauth);
+  }
+  return getGoogleAccessToken(auth.sa, scope);
+}
 
 async function signJwtAssertionWithWebCrypto(
   sa: ParsedServiceAccount,
@@ -391,7 +707,7 @@ function classifyGoogleHttpFailure(
   status: number,
   apiErr: string,
   context: 'ga4' | 'gsc',
-  sa: ParsedServiceAccount,
+  auth: ResolvedGoogleAuth,
   target: string,
 ): { status: Exclude<ConnectionStatusKind, 'connected' | 'unconfigured'>; message: string } {
   const errLower = apiErr.toLowerCase();
@@ -399,18 +715,24 @@ function classifyGoogleHttpFailure(
     errLower.includes('has not been used') ||
     errLower.includes('is disabled') ||
     errLower.includes('accessnotconfigured');
+  const actorLabel =
+    auth.mode === 'oauth' ? 'the connected Google OAuth account' : auth.sa.clientEmail;
 
   if (isApiDisabled) {
     const apiName = context === 'ga4' ? 'Google Analytics Data API' : 'Google Search Console API';
+    const projectPart =
+      auth.mode === 'service_account'
+        ? `Google Cloud project "${auth.sa.projectId}"`
+        : 'the OAuth client Google Cloud project';
     return {
       status: 'permission_denied',
-      message: `${apiName} is not enabled for Google Cloud project "${sa.projectId}". Enable it in Google Cloud Console → APIs & Services.`,
+      message: `${apiName} is not enabled for ${projectPart}. Enable it in Google Cloud Console → APIs & Services.`,
     };
   }
   if (status === 401) {
     return {
       status: 'invalid_credentials',
-      message: `Google rejected credentials for ${sa.clientEmail} (HTTP 401): ${apiErr}`,
+      message: `Google rejected credentials for ${actorLabel} (HTTP 401): ${apiErr}`,
     };
   }
   if (status === 403) {
@@ -418,8 +740,8 @@ function classifyGoogleHttpFailure(
       status: 'permission_denied',
       message:
         context === 'ga4'
-          ? `Add ${sa.clientEmail} to GA4 Property ${target} (Admin → Property Access Management) as Viewer.`
-          : `Add ${sa.clientEmail} as a Full user in Google Search Console (${target} → Settings → Users and permissions).`,
+          ? `Grant ${actorLabel} Viewer access to GA4 Property ${target} (Admin → Property Access Management).`
+          : `Grant ${actorLabel} Full user access in Google Search Console (${target} → Settings → Users and permissions).`,
     };
   }
   if (status === 404) {
@@ -558,42 +880,34 @@ export async function checkGoogleConnectionsHealth(
     cfg.ga4MeasurementId || gtmCheck.detectedMeasurementIds[0] || '';
   const ga4PropCheck = validateGa4PropertyIdValue(cfg.ga4PropertyId);
 
-  let sa: ParsedServiceAccount | null = null;
-  let saError: string | null = null;
+  const resolvedAuth = await resolveGoogleAuth(cfg);
   const serviceAccountConfigured = Boolean(cfg.serviceAccountRaw);
-
-  if (!serviceAccountConfigured) {
-    saError = 'GOOGLE_SERVICE_ACCOUNT_JSON secret is not configured.';
-  } else {
-    try {
-      sa = parseServiceAccountJson(cfg.serviceAccountRaw);
-      await validateAndImportServiceAccountKey(sa);
-    } catch (err) {
-      sa = null;
-      saError = err instanceof Error ? err.message : 'Invalid GOOGLE_SERVICE_ACCOUNT_JSON.';
-    }
-  }
 
   let ga4Status: GoogleIntegrationHealth['ga4Status'] = 'unconfigured';
   let ga4Message = '';
   let gscStatus: GoogleIntegrationHealth['gscStatus'] = 'unconfigured';
   let gscMessage = '';
   let gscPermissionLevel: string | null = null;
+  let oauthValid = resolvedAuth.oauthValid;
+  let oauthError = resolvedAuth.oauthError;
 
-  if (!sa) {
-    const missingOrInvalid: ConnectionStatusKind = serviceAccountConfigured ? 'invalid_credentials' : 'unconfigured';
+  if (!resolvedAuth.auth) {
+    const missingOrInvalid: ConnectionStatusKind = resolvedAuth.status || 'unconfigured';
     ga4Status = missingOrInvalid;
-    ga4Message = saError || 'Add GOOGLE_SERVICE_ACCOUNT_JSON secret to enable GA4 reports.';
+    ga4Message = resolvedAuth.message;
     gscStatus = missingOrInvalid;
-    gscMessage = saError || 'Add GOOGLE_SERVICE_ACCOUNT_JSON secret to enable Search Console automation.';
+    gscMessage = resolvedAuth.message;
   } else {
+    const activeAuth = resolvedAuth.auth;
+    const actorLabel =
+      activeAuth.mode === 'oauth' ? 'Connected Google OAuth account' : `Service account ${activeAuth.sa.clientEmail}`;
     // Check GA4
     if (!ga4PropCheck.valid) {
       ga4Status = ga4PropCheck.status;
       ga4Message = ga4PropCheck.message;
     } else {
       try {
-        const token = await getGoogleAccessToken(sa, GA4_SCOPE);
+        const token = await getAccessTokenForAuth(activeAuth, GA4_SCOPE);
         const res = await fetchWithRetry(
           `https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(cfg.ga4PropertyId)}:runRealtimeReport`,
           {
@@ -607,11 +921,11 @@ export async function checkGoogleConnectionsHealth(
         );
         if (res.ok) {
           ga4Status = 'connected';
-          ga4Message = `Connected to GA4 Property ${cfg.ga4PropertyId}.`;
+          ga4Message = `Connected to GA4 Property ${cfg.ga4PropertyId} (${activeAuth.mode === 'oauth' ? 'OAuth 2.0' : 'service account'}).`;
         } else {
           const text = await res.text().catch(() => '');
           const apiErr = parseGoogleApiError(res.status, text);
-          const classified = classifyGoogleHttpFailure(res.status, apiErr, 'ga4', sa, cfg.ga4PropertyId);
+          const classified = classifyGoogleHttpFailure(res.status, apiErr, 'ga4', activeAuth, cfg.ga4PropertyId);
           ga4Status = classified.status;
           ga4Message = classified.message;
           console.error('[TrendKhabar GA4 Health]', res.status, apiErr);
@@ -620,6 +934,10 @@ export async function checkGoogleConnectionsHealth(
         const classified = classifyThrownGoogleError(err, 'Unable to reach GA4 Data API.');
         ga4Status = classified.status;
         ga4Message = classified.message;
+        if (activeAuth.mode === 'oauth' && classified.status === 'invalid_credentials') {
+          oauthValid = false;
+          oauthError = classified.message;
+        }
         console.error('[TrendKhabar GA4 Health]', ga4Message);
       }
     }
@@ -630,7 +948,7 @@ export async function checkGoogleConnectionsHealth(
       gscMessage = 'GSC_SITE_URL is not set (e.g., sc-domain:trendkhabar.com or https://www.trendkhabar.com/).';
     } else {
       try {
-        const token = await getGoogleAccessToken(sa, GSC_SCOPE);
+        const token = await getAccessTokenForAuth(activeAuth, GSC_SCOPE);
         const siteEncoded = encodeURIComponent(cfg.gscSiteUrl);
         const res = await fetchWithRetry(
           `https://www.googleapis.com/webmasters/v3/sites/${siteEncoded}`,
@@ -642,7 +960,7 @@ export async function checkGoogleConnectionsHealth(
           gscPermissionLevel = perm || null;
           if (perm === 'siteRestrictedUser' || perm === 'siteUnverifiedUser') {
             gscStatus = 'permission_denied';
-            gscMessage = `Service account ${sa.clientEmail} has "${perm}" access on ${cfg.gscSiteUrl}. Upgrade it to Full user in Search Console for sitemap submission and URL Inspection.`;
+            gscMessage = `${actorLabel} has "${perm}" access on ${cfg.gscSiteUrl}. Upgrade it to Full user in Search Console for sitemap submission and URL Inspection.`;
           } else {
             gscStatus = 'connected';
             gscMessage = `Connected to Search Console (${cfg.gscSiteUrl}${perm ? ` · ${perm}` : ''}).`;
@@ -650,7 +968,7 @@ export async function checkGoogleConnectionsHealth(
         } else {
           const text = await res.text().catch(() => '');
           const apiErr = parseGoogleApiError(res.status, text);
-          const classified = classifyGoogleHttpFailure(res.status, apiErr, 'gsc', sa, cfg.gscSiteUrl);
+          const classified = classifyGoogleHttpFailure(res.status, apiErr, 'gsc', activeAuth, cfg.gscSiteUrl);
           gscStatus = classified.status;
           gscMessage = classified.message;
           console.error('[TrendKhabar GSC Health]', res.status, apiErr);
@@ -659,17 +977,25 @@ export async function checkGoogleConnectionsHealth(
         const classified = classifyThrownGoogleError(err, 'Unable to reach Search Console API.');
         gscStatus = classified.status;
         gscMessage = classified.message;
+        if (activeAuth.mode === 'oauth' && classified.status === 'invalid_credentials') {
+          oauthValid = false;
+          oauthError = classified.message;
+        }
         console.error('[TrendKhabar GSC Health]', gscMessage);
       }
     }
   }
 
   return {
+    authMode: resolvedAuth.authMode,
+    oauthConfigured: resolvedAuth.oauthConfigured,
+    oauthValid,
+    oauthError,
     serviceAccountConfigured,
-    serviceAccountValid: Boolean(sa),
-    serviceAccountEmail: sa?.clientEmail || null,
-    serviceAccountProjectId: sa?.projectId || null,
-    serviceAccountError: saError,
+    serviceAccountValid: Boolean(resolvedAuth.sa),
+    serviceAccountEmail: resolvedAuth.sa?.clientEmail || null,
+    serviceAccountProjectId: resolvedAuth.sa?.projectId || null,
+    serviceAccountError: resolvedAuth.saError,
     ga4PropertyId: cfg.ga4PropertyId,
     ga4PropertyIdValid: ga4PropCheck.valid,
     ga4MeasurementId: effectiveMeasurementId,
@@ -709,10 +1035,11 @@ export async function fetchGa4RealtimeSnapshot(
 ): Promise<Ga4RealtimeSnapshot> {
   const cfg = resolveGoogleEnvConfig(env, settingsFallback);
   const nowMs = Date.now();
-  if (!cfg.serviceAccountRaw) {
+  const resolvedAuth = await resolveGoogleAuth(cfg);
+  if (!resolvedAuth.auth) {
     return {
-      status: 'unconfigured',
-      message: 'GOOGLE_SERVICE_ACCOUNT_JSON secret not set.',
+      status: resolvedAuth.status === 'invalid_credentials' ? 'invalid_credentials' : 'unconfigured',
+      message: resolvedAuth.message,
       activeUsers: 0,
       topPages: [],
       topCountries: [],
@@ -734,24 +1061,10 @@ export async function fetchGa4RealtimeSnapshot(
     };
   }
 
-  let sa: ParsedServiceAccount;
-  try {
-    sa = parseServiceAccountJson(cfg.serviceAccountRaw);
-    await validateAndImportServiceAccountKey(sa);
-  } catch (err) {
-    return {
-      status: 'invalid_credentials',
-      message: err instanceof Error ? err.message : 'Invalid service account JSON.',
-      activeUsers: 0,
-      topPages: [],
-      topCountries: [],
-      devices: [],
-      fetchedAtMs: nowMs,
-    };
-  }
+  const auth = resolvedAuth.auth;
 
   try {
-    const token = await getGoogleAccessToken(sa, GA4_SCOPE);
+    const token = await getAccessTokenForAuth(auth, GA4_SCOPE);
     const endpoint = `https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(cfg.ga4PropertyId)}:runRealtimeReport`;
     const headers = {
       Authorization: `Bearer ${token}`,
@@ -796,7 +1109,7 @@ export async function fetchGa4RealtimeSnapshot(
     if (!totalRes.ok) {
       const errText = await totalRes.text().catch(() => '');
       const parsed = parseGoogleApiError(totalRes.status, errText);
-      const classified = classifyGoogleHttpFailure(totalRes.status, parsed, 'ga4', sa, cfg.ga4PropertyId);
+      const classified = classifyGoogleHttpFailure(totalRes.status, parsed, 'ga4', auth, cfg.ga4PropertyId);
       console.error('[TrendKhabar GA4 Realtime]', totalRes.status, parsed);
       return {
         status: classified.status,
@@ -886,10 +1199,11 @@ export async function fetchGa4TrafficSnapshot(
     last28d: { views: 0, users: 0, sessions: 0 },
   };
 
-  if (!cfg.serviceAccountRaw) {
+  const resolvedAuth = await resolveGoogleAuth(cfg);
+  if (!resolvedAuth.auth) {
     return {
-      status: 'unconfigured',
-      message: 'GOOGLE_SERVICE_ACCOUNT_JSON secret not set.',
+      status: resolvedAuth.status === 'invalid_credentials' ? 'invalid_credentials' : 'unconfigured',
+      message: resolvedAuth.message,
       periods: emptyPeriods,
       topArticles: [],
       sources: [],
@@ -913,25 +1227,10 @@ export async function fetchGa4TrafficSnapshot(
     };
   }
 
-  let sa: ParsedServiceAccount;
-  try {
-    sa = parseServiceAccountJson(cfg.serviceAccountRaw);
-    await validateAndImportServiceAccountKey(sa);
-  } catch (err) {
-    return {
-      status: 'invalid_credentials',
-      message: err instanceof Error ? err.message : 'Invalid service account JSON.',
-      periods: emptyPeriods,
-      topArticles: [],
-      sources: [],
-      countries: [],
-      devices: [],
-      syncedAtMs: nowMs,
-    };
-  }
+  const auth = resolvedAuth.auth;
 
   try {
-    const token = await getGoogleAccessToken(sa, GA4_SCOPE);
+    const token = await getAccessTokenForAuth(auth, GA4_SCOPE);
     const baseEndpoint = `https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(cfg.ga4PropertyId)}`;
     const headers = {
       Authorization: `Bearer ${token}`,
@@ -1004,7 +1303,7 @@ export async function fetchGa4TrafficSnapshot(
     if (!periodsRes.ok) {
       const errText = await periodsRes.text().catch(() => '');
       const parsed = parseGoogleApiError(periodsRes.status, errText);
-      const classified = classifyGoogleHttpFailure(periodsRes.status, parsed, 'ga4', sa, cfg.ga4PropertyId);
+      const classified = classifyGoogleHttpFailure(periodsRes.status, parsed, 'ga4', auth, cfg.ga4PropertyId);
       console.error('[TrendKhabar GA4 Traffic]', periodsRes.status, parsed);
       return {
         status: classified.status,
@@ -1140,9 +1439,10 @@ export async function submitSitemapsToGsc(
   const feedUrls = [`${origin}/sitemap.xml`, `${origin}/news-sitemap.xml`];
   const timestampMs = Date.now();
 
-  if (!cfg.serviceAccountRaw || !cfg.gscSiteUrl) {
-    const reason = !cfg.serviceAccountRaw
-      ? 'GOOGLE_SERVICE_ACCOUNT_JSON secret not configured.'
+  const resolvedAuth = await resolveGoogleAuth(cfg);
+  if (!resolvedAuth.auth || !cfg.gscSiteUrl) {
+    const reason = !resolvedAuth.auth
+      ? resolvedAuth.message
       : 'GSC_SITE_URL not configured.';
     console.warn(`[TrendKhabar GSC Sitemap Submit] Skipped (${trigger}): ${reason}`);
     return {
@@ -1152,22 +1452,10 @@ export async function submitSitemapsToGsc(
     };
   }
 
-  let sa: ParsedServiceAccount;
-  try {
-    sa = parseServiceAccountJson(cfg.serviceAccountRaw);
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : 'Invalid service account JSON.';
-    console.error(`[TrendKhabar GSC Sitemap Submit] Failed (${trigger}): ${reason}`);
-    return {
-      timestampMs,
-      trigger,
-      sitemaps: feedUrls.map((url) => ({ url, ok: false, statusCode: 0, error: reason, retryable: false })),
-    };
-  }
-
+  const auth = resolvedAuth.auth;
   let token: string;
   try {
-    token = await getGoogleAccessToken(sa, GSC_SCOPE);
+    token = await getAccessTokenForAuth(auth, GSC_SCOPE);
   } catch (err) {
     const statusCode = err instanceof GoogleOAuthError ? err.statusCode : 0;
     const isUnavailable = !(err instanceof GoogleOAuthError) || err.kind === 'api_unavailable';
@@ -1248,12 +1536,11 @@ export async function fetchGscSearchAnalyticsSnapshot(
   const nowMs = Date.now();
   const emptyTotals = { clicks: 0, impressions: 0, ctr: 0, position: 0 };
 
-  if (!cfg.serviceAccountRaw || !cfg.gscSiteUrl) {
+  const resolvedAuth = await resolveGoogleAuth(cfg);
+  if (!resolvedAuth.auth || !cfg.gscSiteUrl) {
     return {
-      status: 'unconfigured',
-      message: !cfg.serviceAccountRaw
-        ? 'GOOGLE_SERVICE_ACCOUNT_JSON secret not set.'
-        : 'GSC_SITE_URL not set.',
+      status: !resolvedAuth.auth && resolvedAuth.status === 'invalid_credentials' ? 'invalid_credentials' : 'unconfigured',
+      message: !resolvedAuth.auth ? resolvedAuth.message : 'GSC_SITE_URL not set.',
       totals: emptyTotals,
       daily: [],
       topQueries: [],
@@ -1264,26 +1551,10 @@ export async function fetchGscSearchAnalyticsSnapshot(
     };
   }
 
-  let sa: ParsedServiceAccount;
-  try {
-    sa = parseServiceAccountJson(cfg.serviceAccountRaw);
-    await validateAndImportServiceAccountKey(sa);
-  } catch (err) {
-    return {
-      status: 'invalid_credentials',
-      message: err instanceof Error ? err.message : 'Invalid service account JSON.',
-      totals: emptyTotals,
-      daily: [],
-      topQueries: [],
-      topPages: [],
-      countries: [],
-      devices: [],
-      syncedAtMs: nowMs,
-    };
-  }
+  const auth = resolvedAuth.auth;
 
   try {
-    const token = await getGoogleAccessToken(sa, GSC_SCOPE);
+    const token = await getAccessTokenForAuth(auth, GSC_SCOPE);
     const siteEncoded = encodeURIComponent(cfg.gscSiteUrl);
     const endpoint = `https://searchconsole.googleapis.com/webmasters/v3/sites/${siteEncoded}/searchAnalytics/query`;
     const endDate = formatUtcYmd(nowMs - 24 * 60 * 60 * 1000);
@@ -1317,7 +1588,7 @@ export async function fetchGscSearchAnalyticsSnapshot(
     if (!dailyRes.ok) {
       const body = await dailyRes.text().catch(() => '');
       const parsed = parseGoogleApiError(dailyRes.status, body);
-      const classified = classifyGoogleHttpFailure(dailyRes.status, parsed, 'gsc', sa, cfg.gscSiteUrl);
+      const classified = classifyGoogleHttpFailure(dailyRes.status, parsed, 'gsc', auth, cfg.gscSiteUrl);
       console.error('[TrendKhabar GSC Search Analytics]', dailyRes.status, parsed);
       return {
         status: classified.status,
@@ -1441,29 +1712,20 @@ export async function fetchGscSitemapsStatus(
 ): Promise<{ status: GscSearchAnalyticsSnapshot['status']; message: string; items: GscSitemapInfo[]; syncedAtMs: number }> {
   const cfg = resolveGoogleEnvConfig(env, settingsFallback);
   const nowMs = Date.now();
-  if (!cfg.serviceAccountRaw || !cfg.gscSiteUrl) {
+  const resolvedAuth = await resolveGoogleAuth(cfg);
+  if (!resolvedAuth.auth || !cfg.gscSiteUrl) {
     return {
-      status: 'unconfigured',
-      message: 'Search Console credentials not configured.',
+      status: !resolvedAuth.auth && resolvedAuth.status === 'invalid_credentials' ? 'invalid_credentials' : 'unconfigured',
+      message: !resolvedAuth.auth ? resolvedAuth.message : 'Search Console credentials not configured.',
       items: [],
       syncedAtMs: nowMs,
     };
   }
 
-  let sa: ParsedServiceAccount;
-  try {
-    sa = parseServiceAccountJson(cfg.serviceAccountRaw);
-  } catch (err) {
-    return {
-      status: 'invalid_credentials',
-      message: err instanceof Error ? err.message : 'Invalid service account JSON.',
-      items: [],
-      syncedAtMs: nowMs,
-    };
-  }
+  const auth = resolvedAuth.auth;
 
   try {
-    const token = await getGoogleAccessToken(sa, GSC_SCOPE);
+    const token = await getAccessTokenForAuth(auth, GSC_SCOPE);
     const siteEncoded = encodeURIComponent(cfg.gscSiteUrl);
     const res = await fetchWithRetry(
       `https://www.googleapis.com/webmasters/v3/sites/${siteEncoded}/sitemaps`,
@@ -1473,7 +1735,7 @@ export async function fetchGscSitemapsStatus(
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       const parsed = parseGoogleApiError(res.status, body);
-      const classified = classifyGoogleHttpFailure(res.status, parsed, 'gsc', sa, cfg.gscSiteUrl);
+      const classified = classifyGoogleHttpFailure(res.status, parsed, 'gsc', auth, cfg.gscSiteUrl);
       console.error('[TrendKhabar GSC Sitemaps]', res.status, parsed);
       return {
         status: classified.status,
@@ -1567,26 +1829,17 @@ export async function inspectRecentArticlesInGsc(
   const cfg = resolveGoogleEnvConfig(env, settingsFallback);
   const nowMs = Date.now();
 
-  if (!cfg.serviceAccountRaw || !cfg.gscSiteUrl) {
+  const resolvedAuth = await resolveGoogleAuth(cfg);
+  if (!resolvedAuth.auth || !cfg.gscSiteUrl) {
     return {
-      status: 'unconfigured',
-      message: 'Search Console credentials not configured.',
+      status: !resolvedAuth.auth && resolvedAuth.status === 'invalid_credentials' ? 'invalid_credentials' : 'unconfigured',
+      message: !resolvedAuth.auth ? resolvedAuth.message : 'Search Console credentials not configured.',
       items: [],
       syncedAtMs: nowMs,
     };
   }
 
-  let sa: ParsedServiceAccount;
-  try {
-    sa = parseServiceAccountJson(cfg.serviceAccountRaw);
-  } catch (err) {
-    return {
-      status: 'invalid_credentials',
-      message: err instanceof Error ? err.message : 'Invalid service account JSON.',
-      items: [],
-      syncedAtMs: nowMs,
-    };
-  }
+  const auth = resolvedAuth.auth;
 
   const thirtyDaysAgoMs = nowMs - 30 * 24 * 60 * 60 * 1000;
   const recentArticles = [...articles]
@@ -1609,7 +1862,7 @@ export async function inspectRecentArticlesInGsc(
     : origin;
 
   try {
-    const token = await getGoogleAccessToken(sa, GSC_SCOPE);
+    const token = await getAccessTokenForAuth(auth, GSC_SCOPE);
     const results: ArticleInspectionItem[] = [];
     const fatalAuthErrors: Array<{ status: 'invalid_credentials' | 'permission_denied'; message: string }> = [];
     let apiUnavailableCount = 0;
@@ -1646,7 +1899,7 @@ export async function inspectRecentArticlesInGsc(
             if (!res.ok) {
               const errBody = await res.text().catch(() => '');
               const parsedErr = parseGoogleApiError(res.status, errBody);
-              const classified = classifyGoogleHttpFailure(res.status, parsedErr, 'gsc', sa, cfg.gscSiteUrl);
+              const classified = classifyGoogleHttpFailure(res.status, parsedErr, 'gsc', auth, cfg.gscSiteUrl);
               if (classified.status === 'invalid_credentials' || classified.status === 'permission_denied') {
                 fatalAuthErrors.push({ status: classified.status, message: classified.message });
               } else if (res.status === 404) {

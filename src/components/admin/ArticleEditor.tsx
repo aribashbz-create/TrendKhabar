@@ -106,6 +106,7 @@ export function ArticleEditor({
   const [excerpt, setExcerpt] = useState(initialArticle?.excerpt || '');
   const [content, setContent] = useState(initialArticle?.content || '<p></p>');
   const [featuredImage, setFeaturedImage] = useState(initialArticle?.featuredImage || '');
+  const [failedCoverPreviewUrl, setFailedCoverPreviewUrl] = useState('');
   const [featuredImageAlt, setFeaturedImageAlt] = useState(
     cleanImageCaption(initialArticle?.featuredImageAlt) || initialArticle?.featuredImageAlt || '',
   );
@@ -1154,17 +1155,24 @@ export function ArticleEditor({
           <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-3.5">
             <h3 className="text-xl font-semibold text-[#1D1D1F]">Cover Image</h3>
             {normalizedFeaturedPreview && (
-              <div className="aspect-[16/9] rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] overflow-hidden">
-                <img
-                  src={normalizedFeaturedPreview}
-                  alt={featuredImageAlt || 'Cover preview'}
-                  width={800}
-                  height={450}
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
+              <div className="aspect-[16/9] rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] overflow-hidden flex items-center justify-center">
+                {failedCoverPreviewUrl === normalizedFeaturedPreview ? (
+                  <span className="text-xs text-[#6E6E73] px-3 text-center">
+                    Cover preview unavailable
+                  </span>
+                ) : (
+                  <img
+                    src={normalizedFeaturedPreview}
+                    alt={featuredImageAlt || 'Cover preview'}
+                    width={800}
+                    height={450}
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    onError={() => setFailedCoverPreviewUrl(normalizedFeaturedPreview)}
+                    className="w-full h-full object-cover"
+                  />
+                )}
               </div>
             )}
 

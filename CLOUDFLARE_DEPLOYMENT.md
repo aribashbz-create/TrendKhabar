@@ -26,7 +26,34 @@ The Express development server may use `APP_URL`; production Pages SEO URLs are 
 
 Set these under **Pages → Settings → Variables and Secrets** for the Cloudflare Pages project:
 
-- `GOOGLE_SERVICE_ACCOUNT_JSON`: Single Google Service Account JSON key string (Secret).
+### Recommended: Google OAuth 2.0 (GA4 & Search Console)
+
+- `GOOGLE_OAUTH_CLIENT_ID`: OAuth 2.0 Client ID from Google Cloud Console (Secret).
+- `GOOGLE_OAUTH_CLIENT_SECRET`: OAuth 2.0 Client Secret (Secret).
+- `GOOGLE_OAUTH_REFRESH_TOKEN`: Offline refresh token scoped only to `https://www.googleapis.com/auth/analytics.readonly` and `https://www.googleapis.com/auth/webmasters` (Secret).
+
+Generate the offline refresh token locally without exposing credentials:
+
+```sh
+GOOGLE_OAUTH_CLIENT_ID="..." GOOGLE_OAUTH_CLIENT_SECRET="..." npx tsx scripts/google-oauth-setup.ts
+```
+
+This writes `.google-oauth-credentials.local.json` (Git-ignored, mode `0600`). Upload the three values to Cloudflare Pages Production Secrets, then delete the local file.
+
+**Google Cloud OAuth prerequisites & consent screen notes:**
+- Enable **Google Analytics Data API** and **Google Search Console API** in the OAuth client's Google Cloud project.
+- Configure the OAuth consent screen publishing status to **In production** before issuing the final refresh token: refresh tokens for **External** apps in **Testing** mode expire after 7 days.
+- Add the authorized redirect URIs required for your setup:
+  - Local setup script: `http://127.0.0.1:53682/oauth2callback`
+  - Production callback (if initiating server-side callback flow): `https://www.trendkhabar.com/auth/callback`
+- Ensure the authorizing Google account has **Viewer** access in GA4 (`GA4_PROPERTY_ID`) and **Full** user access in Google Search Console (`GSC_SITE_URL`).
+
+### Legacy fallback (optional)
+
+- `GOOGLE_SERVICE_ACCOUNT_JSON`: Kept for backward compatibility if OAuth 2.0 variables are not set, and for unattended cron Firestore writes (`seo_reports/*` via `DATASTORE_SCOPE`) when no verified Firebase admin ID token is present.
+
+### Shared runtime settings
+
 - `GA4_PROPERTY_ID`: Numeric Google Analytics 4 Property ID (e.g. `123456789`).
 - `GA4_MEASUREMENT_ID`: GA4 Measurement ID (e.g. `G-RL62MVDJCM`). Only injected if not already loaded via GTM.
 - `GSC_SITE_URL`: Exact Google Search Console property ID (e.g. `sc-domain:trendkhabar.com`).

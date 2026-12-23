@@ -49,6 +49,7 @@ interface AnalyticsViewProps {
   hasGoogleAdmin?: boolean;
   seoReport?: SeoDashboardReport | null;
   onSeoReportUpdated?: (report: SeoDashboardReport) => void;
+  liveSessions?: ActiveSessionRecord[];
 }
 
 type TrafficPeriod = 'today' | '7d' | '28d';
@@ -75,6 +76,9 @@ function formatRelativeTime(timestampMs: number): string {
 }
 
 const REQUIRED_ENV_VARS: GoogleEnvVarName[] = [
+  'GOOGLE_OAUTH_CLIENT_ID',
+  'GOOGLE_OAUTH_CLIENT_SECRET',
+  'GOOGLE_OAUTH_REFRESH_TOKEN',
   'GOOGLE_SERVICE_ACCOUNT_JSON',
   'GA4_PROPERTY_ID',
   'GA4_MEASUREMENT_ID',
@@ -152,6 +156,7 @@ export function AnalyticsView({
   hasGoogleAdmin = false,
   seoReport: initialSeoReport,
   onSeoReportUpdated,
+  liveSessions: externalLiveSessions,
 }: AnalyticsViewProps) {
   const [activeSection, setActiveSection] = useState<'all' | 'live' | 'traffic' | 'search' | 'indexing'>('all');
   const [trafficPeriod, setTrafficPeriod] = useState<TrafficPeriod>('28d');
@@ -176,7 +181,8 @@ export function AnalyticsView({
   const [refreshingRealtime, setRefreshingRealtime] = useState(false);
   const [realtimeCountdown, setRealtimeCountdown] = useState(30);
 
-  const [liveSessions, setLiveSessions] = useState<ActiveSessionRecord[]>([]);
+  const [internalLiveSessions, setInternalLiveSessions] = useState<ActiveSessionRecord[]>([]);
+  const liveSessions = externalLiveSessions ?? internalLiveSessions;
 
   useEffect(() => {
     if (initialSeoReport) {
@@ -221,18 +227,24 @@ export function AnalyticsView({
   }, [hasGoogleAdmin, refreshHealth]);
 
   useEffect(() => {
-    if (!hasGoogleAdmin) return;
+    // Skip opening a second activeSessions listener when AdminDashboardPage already provides it
+    if (!hasGoogleAdmin || externalLiveSessions !== undefined) return;
     const unsub = subscribeLiveSessions(
-      (sessions) => setLiveSessions(sessions),
-      () => setLiveSessions([])
+      (sessions) => setInternalLiveSessions(sessions),
+      () => setInternalLiveSessions([])
     );
     return () => unsub();
-  }, [hasGoogleAdmin]);
+  }, [hasGoogleAdmin, externalLiveSessions]);
 
   const activeFirstPartyUsers = useMemo(() => {
     const cutoff = Date.now() - 90_000;
     return liveSessions.filter((s) => s.lastSeenMs > cutoff).length;
   }, [liveSessions]);
+
+  const realtimeAutoPollPaused =
+    realtime?.status === 'unconfigured' ||
+    realtime?.status === 'invalid_credentials' ||
+    realtime?.status === 'permission_denied';
 
   const refreshRealtime = useCallback(async () => {
     setRefreshingRealtime(true);
@@ -251,11 +263,17 @@ export function AnalyticsView({
   useEffect(() => {
     if (!hasGoogleAdmin) return;
     void refreshRealtime();
+  }, [hasGoogleAdmin, refreshRealtime]);
+
+  useEffect(() => {
+    if (!hasGoogleAdmin || realtimeAutoPollPaused) return;
     const interval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void refreshRealtime();
     }, 30_000);
 
     const countdownTimer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       setRealtimeCountdown((prev) => (prev <= 1 ? 30 : prev - 1));
     }, 1000);
 
@@ -263,7 +281,7 @@ export function AnalyticsView({
       window.clearInterval(interval);
       window.clearInterval(countdownTimer);
     };
-  }, [hasGoogleAdmin, refreshRealtime]);
+  }, [hasGoogleAdmin, realtimeAutoPollPaused, refreshRealtime]);
 
   const handleRunFullSync = async () => {
     setSyncingFull(true);
@@ -443,8 +461,16 @@ export function AnalyticsView({
       issues.push(healthError);
     }
     if (!health) return issues;
-    if (!health.serviceAccountConfigured) {
-      issues.push('GOOGLE_SERVICE_ACCOUNT_JSON secret is not configured.');
+    const usingOAuth = health.authMode === 'oauth' || Boolean(health.oauthConfigured);
+    if (usingOAuth) {
+      if (health.oauthValid === false) {
+        issues.push(health.oauthError || 'Google OAuth 2.0 credentials are invalid or revoked.');
+      }
+    } else if (!health.serviceAccountConfigured) {
+      issues.push(
+        health.oauthError ||
+          'Configure Google OAuth 2.0 secrets (GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, GOOGLE_OAUTH_REFRESH_TOKEN) or legacy GOOGLE_SERVICE_ACCOUNT_JSON.',
+      );
     } else if (health.serviceAccountValid === false) {
       issues.push(health.serviceAccountError || 'GOOGLE_SERVICE_ACCOUNT_JSON is invalid.');
     }
@@ -638,11 +664,23 @@ export function AnalyticsView({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div className="p-3.5 rounded-xl bg-[#F5F5F7] border border-[#E5E5EA] space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#6E6E73]">Service Account</span>
-              {health?.serviceAccountConfigured && health.serviceAccountValid !== false ? (
+              <span className="text-xs font-medium text-[#6E6E73]">
+                {health?.authMode === 'oauth' ? 'Google OAuth 2.0' : 'Google Auth'}
+              </span>
+              {health?.authMode === 'oauth' && health.oauthValid !== false ? (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Configured</span>
+                  <span>OAuth Configured</span>
+                </span>
+              ) : health?.authMode === 'oauth' && health.oauthValid === false ? (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#DC2626]">
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>OAuth Invalid</span>
+                </span>
+              ) : health?.serviceAccountConfigured && health.serviceAccountValid !== false ? (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Service Account</span>
                 </span>
               ) : health?.serviceAccountConfigured && health.serviceAccountValid === false ? (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#DC2626]">
@@ -657,10 +695,21 @@ export function AnalyticsView({
               )}
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-mono text-[#1D1D1F] truncate" title={health?.serviceAccountEmail || 'None'}>
-                {health?.serviceAccountEmail ? health.serviceAccountEmail : 'GOOGLE_SERVICE_ACCOUNT_JSON'}
+              <span
+                className="text-xs font-mono text-[#1D1D1F] truncate"
+                title={
+                  health?.authMode === 'oauth'
+                    ? 'OAuth 2.0 Refresh Token (server-side)'
+                    : health?.serviceAccountEmail || 'None'
+                }
+              >
+                {health?.authMode === 'oauth'
+                  ? 'OAuth 2.0 (analytics.readonly + webmasters)'
+                  : health?.serviceAccountEmail
+                    ? health.serviceAccountEmail
+                    : 'GOOGLE_OAUTH_* / Service Account'}
               </span>
-              {health?.serviceAccountEmail && (
+              {health?.authMode !== 'oauth' && health?.serviceAccountEmail && (
                 <button
                   type="button"
                   onClick={copyServiceAccountEmail}

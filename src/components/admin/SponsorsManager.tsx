@@ -222,6 +222,10 @@ export function SponsorsManager({
   const [mediaLibrary, setMediaLibrary] = useState<MediaItem[]>([]);
   const [loadingLibrary, setLoadingLibrary] = useState(false);
   const [libraryLoaded, setLibraryLoaded] = useState(false);
+  const [failedImageUrls, setFailedImageUrls] = useState<Record<string, boolean>>({});
+  const markImageFailed = (url: string) => {
+    setFailedImageUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+  };
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const formTopRef = useRef<HTMLFormElement | null>(null);
 
@@ -941,12 +945,21 @@ export function SponsorsManager({
                               }`}
                               title={asset.filename}
                             >
-                              <img
-                                src={normalizeAssetUrl(asset.url)}
-                                alt={asset.altText || asset.filename}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover"
-                              />
+                              {failedImageUrls[normalizeAssetUrl(asset.url)] ? (
+                                <span className="flex items-center justify-center w-full h-full text-[10px] text-[#6E6E73] px-1 text-center">
+                                  No preview
+                                </span>
+                              ) : (
+                                <img
+                                  src={normalizeAssetUrl(asset.url)}
+                                  alt={asset.altText || asset.filename}
+                                  loading="lazy"
+                                  decoding="async"
+                                  referrerPolicy="no-referrer"
+                                  onError={() => markImageFailed(normalizeAssetUrl(asset.url))}
+                                  className="w-full h-full object-cover"
+                                />
+                              )}
                               {selected && (
                                 <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[#0071E3] text-white flex items-center justify-center">
                                   <Check className="w-2.5 h-2.5" />
@@ -989,12 +1002,21 @@ export function SponsorsManager({
                       <div
                         className={`relative z-[1] w-full ${selectedPlacement.previewAspect} overflow-hidden bg-[#F5F5F7]`}
                       >
-                        <img
-                          src={previewSrc}
-                          alt={altText || title || 'Banner preview'}
-                          referrerPolicy="no-referrer"
-                          className="tk-ad-media w-full h-full object-cover"
-                        />
+                        {failedImageUrls[previewSrc] ? (
+                          <div className="w-full h-full flex items-center justify-center text-xs text-[#6E6E73]">
+                            Banner preview unavailable
+                          </div>
+                        ) : (
+                          <img
+                            src={previewSrc}
+                            alt={altText || title || 'Banner preview'}
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            onError={() => markImageFailed(previewSrc)}
+                            className="tk-ad-media w-full h-full object-cover"
+                          />
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1377,12 +1399,21 @@ export function SponsorsManager({
                       className="shrink-0"
                       title="Open redirect URL"
                     >
-                      <img
-                        src={normalizeAssetUrl(item.imageUrl)}
-                        alt={item.altText || item.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full lg:w-36 h-16 object-cover rounded-lg border border-[#E5E5EA] bg-[#F5F5F7]"
-                      />
+                      {failedImageUrls[normalizeAssetUrl(item.imageUrl)] ? (
+                        <div className="w-full lg:w-36 h-16 rounded-lg border border-[#E5E5EA] bg-[#F5F5F7] flex items-center justify-center text-[11px] text-[#6E6E73]">
+                          No preview
+                        </div>
+                      ) : (
+                        <img
+                          src={normalizeAssetUrl(item.imageUrl)}
+                          alt={item.altText || item.title}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          onError={() => markImageFailed(normalizeAssetUrl(item.imageUrl))}
+                          className="w-full lg:w-36 h-16 object-cover rounded-lg border border-[#E5E5EA] bg-[#F5F5F7]"
+                        />
+                      )}
                     </a>
 
                     <div className="min-w-0 flex-1 space-y-1.5">

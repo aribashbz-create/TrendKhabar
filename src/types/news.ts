@@ -275,6 +275,9 @@ export type ReportSectionStatus =
   | 'error';
 
 export type GoogleEnvVarName =
+  | 'GOOGLE_OAUTH_CLIENT_ID'
+  | 'GOOGLE_OAUTH_CLIENT_SECRET'
+  | 'GOOGLE_OAUTH_REFRESH_TOKEN'
   | 'GOOGLE_SERVICE_ACCOUNT_JSON'
   | 'GA4_PROPERTY_ID'
   | 'GA4_MEASUREMENT_ID'
@@ -285,6 +288,10 @@ export type GoogleEnvVarName =
 export type EnvPresenceDiagnostics = Record<GoogleEnvVarName, boolean>;
 
 export interface GoogleIntegrationHealth {
+  authMode?: 'oauth' | 'service_account' | 'none';
+  oauthConfigured?: boolean;
+  oauthValid?: boolean;
+  oauthError?: string | null;
   serviceAccountConfigured: boolean;
   serviceAccountValid?: boolean;
   serviceAccountEmail: string | null;

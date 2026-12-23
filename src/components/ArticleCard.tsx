@@ -81,14 +81,15 @@ export function ArticleCard({
       >
         {/* Rounded thumbnail */}
         <Link to={articleUrl} className="shrink-0 w-20 h-16 rounded-xl overflow-hidden relative group/img bg-black/10">
-          <img
+          <EditorialImage
             src={article.featuredImage}
             alt={resolvedAlt}
+            aspectClass="w-full h-full"
             width={80}
             height={64}
-            className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-110"
-            loading="lazy"
-            decoding="async"
+            surface={surface}
+            compact
+            imgClassName="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-110"
           />
         </Link>
 

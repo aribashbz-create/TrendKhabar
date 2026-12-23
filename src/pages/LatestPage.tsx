@@ -37,7 +37,12 @@ export function LatestPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     let active = true;
     const hasMatchingSsr =
       ssrData?.route.kind === 'latest' && ssrData.route.page === page;
-    if (!hasMatchingSsr) setLoading(true);
+    if (hasMatchingSsr) {
+      return () => {
+        active = false;
+      };
+    }
+    setLoading(true);
 
     getLatestArticles({ page, limit: 24 })
       .then((res) => {

@@ -187,6 +187,29 @@ const ALLOWED_UPLOADED_IMAGE_MIME_TYPES = new Set([
 ]);
 const VALID_MEDIA_ID_RE = /^[a-z0-9-]+$/;
 
+const UPLOADED_IMAGE_CACHE_MAX_ENTRIES = 24;
+const UPLOADED_IMAGE_CACHE_TTL_MS = 24 * 60 * 60_000;
+const UPLOADED_IMAGE_MISS_CACHE_MAX_ENTRIES = 128;
+const UPLOADED_IMAGE_MISS_CACHE_TTL_MS = 10 * 60_000;
+const uploadedImageCache = new Map<string, { value: { mimeType: string; dataBase64: string }; cachedAtMs: number }>();
+const uploadedImageMissCache = new Map<string, number>();
+const inFlightMediaFetches = new Map<string, Promise<{ mimeType: string; dataBase64: string } | null>>();
+
+function rememberUploadedImageMiss(normalizedId: string): void {
+  while (uploadedImageMissCache.size >= UPLOADED_IMAGE_MISS_CACHE_MAX_ENTRIES) {
+    const oldestKey = uploadedImageMissCache.keys().next().value;
+    if (!oldestKey) break;
+    uploadedImageMissCache.delete(oldestKey);
+  }
+  uploadedImageMissCache.set(normalizedId, Date.now());
+}
+
+export function clearUploadedImageCacheForTesting(): void {
+  uploadedImageCache.clear();
+  uploadedImageMissCache.clear();
+  inFlightMediaFetches.clear();
+}
+
 export async function fetchUploadedImageDoc(
   imageId: string,
 ): Promise<{ mimeType: string; dataBase64: string } | null> {
@@ -194,28 +217,87 @@ export async function fetchUploadedImageDoc(
   if (!normalizedId || normalizedId.length > 128 || !VALID_MEDIA_ID_RE.test(normalizedId)) {
     return null;
   }
-  const { projectId, apiKey, firestoreDatabaseId } = getFirebaseConfig();
-  const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
-  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents/uploaded_images/${encodeURIComponent(normalizedId)}${keyParam}`;
-  const res = await fetchWithTimeout(url, {
-    headers: { Referer: PUBLIC_SITE_REFERER },
-  });
-  if (res.status === 404) return null;
-  if (!res.ok) {
-    throw new Error(`Unable to fetch image (${res.status}).`);
+
+  const now = Date.now();
+  const cached = uploadedImageCache.get(normalizedId);
+  if (cached && now - cached.cachedAtMs < UPLOADED_IMAGE_CACHE_TTL_MS) {
+    // Refresh LRU order
+    uploadedImageCache.delete(normalizedId);
+    uploadedImageCache.set(normalizedId, cached);
+    return cached.value;
   }
-  const docJson = (await res.json()) as {
-    fields?: {
-      mimeType?: { stringValue?: string };
-      dataBase64?: { stringValue?: string };
+
+  const missedAt = uploadedImageMissCache.get(normalizedId);
+  if (missedAt !== undefined) {
+    if (now - missedAt < UPLOADED_IMAGE_MISS_CACHE_TTL_MS) {
+      return null;
+    }
+    uploadedImageMissCache.delete(normalizedId);
+  }
+
+  if (now < quotaCooldownUntilMs) {
+    if (cached) return cached.value;
+    throw new FirestoreQuotaError(
+      'Firestore read quota cooldown active while loading image.',
+      Math.max(QUOTA_COOLDOWN_MIN_MS, quotaCooldownUntilMs - now),
+    );
+  }
+
+  const existingInFlight = inFlightMediaFetches.get(normalizedId);
+  if (existingInFlight) return existingInFlight;
+
+  const fetchPromise = (async () => {
+    const { projectId, apiKey, firestoreDatabaseId } = getFirebaseConfig();
+    const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
+    const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents/uploaded_images/${encodeURIComponent(normalizedId)}${keyParam}`;
+    const res = await fetchWithTimeout(url, {
+      headers: { Referer: PUBLIC_SITE_REFERER },
+    });
+    if (res.status === 404) {
+      rememberUploadedImageMiss(normalizedId);
+      return null;
+    }
+    if (res.status === 429) {
+      const responseBody = await res.text().catch(() => '');
+      const summary = summarizeFirestoreErrorBody(responseBody);
+      const retryAfterMs = parseRetryAfterMs(res.headers.get('Retry-After'));
+      enterQuotaCooldown(retryAfterMs, summary || 'uploaded_images 429');
+      if (cached) return cached.value;
+      throw new FirestoreQuotaError(
+        `Unable to fetch image (429)${summary ? `: ${summary}` : '.'}`,
+        retryAfterMs,
+      );
+    }
+    if (!res.ok) {
+      throw new Error(`Unable to fetch image (${res.status}).`);
+    }
+    const docJson = (await res.json()) as {
+      fields?: {
+        mimeType?: { stringValue?: string };
+        dataBase64?: { stringValue?: string };
+      };
     };
-  };
-  const mimeType = (docJson.fields?.mimeType?.stringValue || '').trim().toLowerCase();
-  const dataBase64 = docJson.fields?.dataBase64?.stringValue || '';
-  if (!ALLOWED_UPLOADED_IMAGE_MIME_TYPES.has(mimeType) || !dataBase64) {
-    return null;
-  }
-  return { mimeType, dataBase64 };
+    const mimeType = (docJson.fields?.mimeType?.stringValue || '').trim().toLowerCase();
+    const dataBase64 = docJson.fields?.dataBase64?.stringValue || '';
+    if (!ALLOWED_UPLOADED_IMAGE_MIME_TYPES.has(mimeType) || !dataBase64) {
+      rememberUploadedImageMiss(normalizedId);
+      return null;
+    }
+    uploadedImageMissCache.delete(normalizedId);
+    const value = { mimeType, dataBase64 };
+    while (uploadedImageCache.size >= UPLOADED_IMAGE_CACHE_MAX_ENTRIES) {
+      const oldestKey = uploadedImageCache.keys().next().value;
+      if (!oldestKey) break;
+      uploadedImageCache.delete(oldestKey);
+    }
+    uploadedImageCache.set(normalizedId, { value, cachedAtMs: Date.now() });
+    return value;
+  })().finally(() => {
+    inFlightMediaFetches.delete(normalizedId);
+  });
+
+  inFlightMediaFetches.set(normalizedId, fetchPromise);
+  return fetchPromise;
 }
 
 const VALID_NEWSLETTER_SOURCES = new Set(['homepage', 'footer', 'article']);
@@ -613,7 +695,7 @@ const DAILY_QUOTA_COOLDOWN_MAX_MS = 25 * 60 * 60_000;
 const TRANSIENT_RETRY_DELAY_MS = 300;
 const FIRESTORE_FETCH_TIMEOUT_MS = 4_500;
 
-class FirestoreQuotaError extends Error {
+export class FirestoreQuotaError extends Error {
   readonly status = 429;
   readonly retryAfterMs: number;
 
@@ -738,12 +820,16 @@ export function getSeoQuotaRetryAfterSeconds(fallbackSeconds = 120): number {
 export function invalidateSeoSnapshotCache() {
   cachedSnapshot = null;
   inFlightSnapshot = null;
+  cachedSiteSettingsOnly = null;
+  inFlightSiteSettingsOnly = null;
 }
 
 export function resetSeoSnapshotStateForTesting() {
   cachedSnapshot = null;
   lastKnownGoodSnapshot = null;
   inFlightSnapshot = null;
+  cachedSiteSettingsOnly = null;
+  inFlightSiteSettingsOnly = null;
   quotaCooldownUntilMs = 0;
   lastQuotaWarningAtMs = 0;
 }
@@ -882,6 +968,115 @@ async function fetchPublishedPostPages(
   return rows;
 }
 
+let cachedSiteSettingsOnly: { value: FirestoreSiteSettings; fetchedAtMs: number } | null = null;
+let inFlightSiteSettingsOnly: Promise<FirestoreSiteSettings | null> | null = null;
+
+function parseSiteSettingsFields(f: Record<string, FirestoreFieldVal>): FirestoreSiteSettings {
+  return {
+    siteName:
+      normalizeSingleSpaces(readStr(f, 'siteName', DEFAULT_SETTINGS.siteName)) ||
+      DEFAULT_SETTINGS.siteName,
+    tagline:
+      normalizeSingleSpaces(readStr(f, 'tagline', DEFAULT_SETTINGS.tagline)) ||
+      DEFAULT_SETTINGS.tagline,
+    logoText:
+      normalizeSingleSpaces(readStr(f, 'logoText', DEFAULT_SETTINGS.logoText)) ||
+      DEFAULT_SETTINGS.logoText,
+    contactEmail: sanitizePublicEmail(readStr(f, 'contactEmail', DEFAULT_SETTINGS.contactEmail)),
+    defaultSeoTitle:
+      normalizeSingleSpaces(readStr(f, 'defaultSeoTitle', DEFAULT_SETTINGS.defaultSeoTitle)) ||
+      DEFAULT_SETTINGS.defaultSeoTitle,
+    defaultSeoDescription:
+      normalizeSingleSpaces(
+        readStr(f, 'defaultSeoDescription', DEFAULT_SETTINGS.defaultSeoDescription),
+      ) || DEFAULT_SETTINGS.defaultSeoDescription,
+    twitterHandle: readStr(f, 'twitterHandle', DEFAULT_SETTINGS.twitterHandle),
+    commentsEnabled: readBool(f, 'commentsEnabled', DEFAULT_SETTINGS.commentsEnabled),
+    newsletterHeading:
+      normalizeSingleSpaces(
+        readStr(f, 'newsletterHeading', DEFAULT_SETTINGS.newsletterHeading),
+      ) || DEFAULT_SETTINGS.newsletterHeading,
+    newsletterSubheading:
+      normalizeSingleSpaces(
+        readStr(f, 'newsletterSubheading', DEFAULT_SETTINGS.newsletterSubheading),
+      ) || DEFAULT_SETTINGS.newsletterSubheading,
+    tickerText: normalizeSingleSpaces(readStr(f, 'tickerText', '')),
+    footerAbout:
+      normalizeSingleSpaces(readStr(f, 'footerAbout', DEFAULT_SETTINGS.footerAbout)) ||
+      DEFAULT_SETTINGS.footerAbout,
+    socialLinksJson: readStr(f, 'socialLinksJson', DEFAULT_SETTINGS.socialLinksJson),
+    ga4MeasurementId: readStr(f, 'ga4MeasurementId', ''),
+    gscVerificationTag: readStr(f, 'gscVerificationTag', ''),
+    gscSiteUrl: readStr(f, 'gscSiteUrl', '') || DEFAULT_SETTINGS.gscSiteUrl,
+    defaultAuthorName:
+      normalizeSingleSpaces(readStr(f, 'defaultAuthorName', DEFAULT_SETTINGS.defaultAuthorName)) ||
+      DEFAULT_SETTINGS.defaultAuthorName,
+    defaultAuthorBio:
+      normalizeSingleSpaces(readStr(f, 'defaultAuthorBio', DEFAULT_SETTINGS.defaultAuthorBio)) ||
+      DEFAULT_SETTINGS.defaultAuthorBio,
+    defaultAuthorPhoto: '',
+  };
+}
+
+/**
+ * Lightweight settings-only reader for admin health/realtime endpoints so polling
+ * never triggers a full published-posts collection scan.
+ */
+export async function getPublicSiteSettingsCached(): Promise<FirestoreSiteSettings | null> {
+  const now = Date.now();
+  if (cachedSnapshot && now - cachedSnapshot.fetchedAtMs < SNAPSHOT_TTL_MS) {
+    return cachedSnapshot.settings;
+  }
+  if (cachedSiteSettingsOnly && now - cachedSiteSettingsOnly.fetchedAtMs < SNAPSHOT_TTL_MS) {
+    return cachedSiteSettingsOnly.value;
+  }
+  if (now < quotaCooldownUntilMs) {
+    return cachedSiteSettingsOnly?.value || cachedSnapshot?.settings || lastKnownGoodSnapshot?.settings || null;
+  }
+  if (inFlightSiteSettingsOnly) {
+    return inFlightSiteSettingsOnly;
+  }
+  const promise = (async () => {
+    try {
+      const { projectId, apiKey, firestoreDatabaseId } = getFirebaseConfig();
+      const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
+      const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents/settings/site${keyParam}`;
+      const res = await fetchWithTimeout(url, {
+        headers: { Referer: PUBLIC_SITE_REFERER },
+      });
+      if (res.status === 429) {
+        const responseBody = await res.text().catch(() => '');
+        const summary = summarizeFirestoreErrorBody(responseBody);
+        enterQuotaCooldown(
+          parseRetryAfterMs(res.headers.get('Retry-After')),
+          summary ? `settings/site returned 429: ${summary}` : 'settings/site returned 429',
+        );
+        return cachedSiteSettingsOnly?.value || lastKnownGoodSnapshot?.settings || null;
+      }
+      if (!res.ok) {
+        return cachedSiteSettingsOnly?.value || lastKnownGoodSnapshot?.settings || null;
+      }
+      const docJson = (await res.json().catch(() => null)) as {
+        fields?: Record<string, FirestoreFieldVal>;
+      } | null;
+      if (!docJson?.fields) {
+        return cachedSiteSettingsOnly?.value || lastKnownGoodSnapshot?.settings || null;
+      }
+      const parsed = parseSiteSettingsFields(docJson.fields);
+      cachedSiteSettingsOnly = { value: parsed, fetchedAtMs: Date.now() };
+      return parsed;
+    } catch {
+      return cachedSiteSettingsOnly?.value || lastKnownGoodSnapshot?.settings || null;
+    }
+  })().finally(() => {
+    if (inFlightSiteSettingsOnly === promise) {
+      inFlightSiteSettingsOnly = null;
+    }
+  });
+  inFlightSiteSettingsOnly = promise;
+  return promise;
+}
+
 export function getEmptyFallbackSeoSnapshot(): PublicCatalogSnapshot {
   return {
     fetchedAtMs: Date.now(),
@@ -1015,51 +1210,8 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
       fields?: Record<string, FirestoreFieldVal>;
     } | null;
     if (docJson?.fields) {
-      const f = docJson.fields;
-      settings = {
-        siteName:
-          normalizeSingleSpaces(readStr(f, 'siteName', DEFAULT_SETTINGS.siteName)) ||
-          DEFAULT_SETTINGS.siteName,
-        tagline:
-          normalizeSingleSpaces(readStr(f, 'tagline', DEFAULT_SETTINGS.tagline)) ||
-          DEFAULT_SETTINGS.tagline,
-        logoText:
-          normalizeSingleSpaces(readStr(f, 'logoText', DEFAULT_SETTINGS.logoText)) ||
-          DEFAULT_SETTINGS.logoText,
-        contactEmail: sanitizePublicEmail(readStr(f, 'contactEmail', DEFAULT_SETTINGS.contactEmail)),
-        defaultSeoTitle:
-          normalizeSingleSpaces(readStr(f, 'defaultSeoTitle', DEFAULT_SETTINGS.defaultSeoTitle)) ||
-          DEFAULT_SETTINGS.defaultSeoTitle,
-        defaultSeoDescription:
-          normalizeSingleSpaces(
-            readStr(f, 'defaultSeoDescription', DEFAULT_SETTINGS.defaultSeoDescription),
-          ) || DEFAULT_SETTINGS.defaultSeoDescription,
-        twitterHandle: readStr(f, 'twitterHandle', DEFAULT_SETTINGS.twitterHandle),
-        commentsEnabled: readBool(f, 'commentsEnabled', DEFAULT_SETTINGS.commentsEnabled),
-        newsletterHeading:
-          normalizeSingleSpaces(
-            readStr(f, 'newsletterHeading', DEFAULT_SETTINGS.newsletterHeading),
-          ) || DEFAULT_SETTINGS.newsletterHeading,
-        newsletterSubheading:
-          normalizeSingleSpaces(
-            readStr(f, 'newsletterSubheading', DEFAULT_SETTINGS.newsletterSubheading),
-          ) || DEFAULT_SETTINGS.newsletterSubheading,
-        tickerText: normalizeSingleSpaces(readStr(f, 'tickerText', '')),
-        footerAbout:
-          normalizeSingleSpaces(readStr(f, 'footerAbout', DEFAULT_SETTINGS.footerAbout)) ||
-          DEFAULT_SETTINGS.footerAbout,
-        socialLinksJson: readStr(f, 'socialLinksJson', DEFAULT_SETTINGS.socialLinksJson),
-        ga4MeasurementId: readStr(f, 'ga4MeasurementId', ''),
-        gscVerificationTag: readStr(f, 'gscVerificationTag', ''),
-        gscSiteUrl: readStr(f, 'gscSiteUrl', '') || DEFAULT_SETTINGS.gscSiteUrl,
-        defaultAuthorName:
-          normalizeSingleSpaces(readStr(f, 'defaultAuthorName', DEFAULT_SETTINGS.defaultAuthorName)) ||
-          DEFAULT_SETTINGS.defaultAuthorName,
-        defaultAuthorBio:
-          normalizeSingleSpaces(readStr(f, 'defaultAuthorBio', DEFAULT_SETTINGS.defaultAuthorBio)) ||
-          DEFAULT_SETTINGS.defaultAuthorBio,
-        defaultAuthorPhoto: '',
-      };
+      settings = parseSiteSettingsFields(docJson.fields);
+      cachedSiteSettingsOnly = { value: settings, fetchedAtMs: Date.now() };
     }
   }
 

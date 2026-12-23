@@ -120,7 +120,7 @@ export function classifyGscSubmissionFailure(entry: SitemapSubmissionLogEntry | 
   }
   if (
     failed.some((item) => item.statusCode === 0) &&
-    /secret not configured|gsc_site_url not configured/i.test(firstError)
+    /secret not configured|credentials are not configured|gsc_site_url not configured/i.test(firstError)
   ) {
     return {
       gscStatus: 'unconfigured',

@@ -79,7 +79,9 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   }, [getHomeData]);
 
   useEffect(() => {
-    void loadFrontPage(Boolean(initialHomeData));
+    if (!initialHomeData) {
+      void loadFrontPage(false);
+    }
   }, [loadFrontPage, initialHomeData]);
 
   const handleSubscribe = async (e: React.FormEvent) => {

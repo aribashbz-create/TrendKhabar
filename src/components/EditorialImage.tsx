@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Newspaper } from 'lucide-react';
 import { normalizeAssetUrl } from '../lib/sharedUtils.ts';
 
@@ -11,6 +11,8 @@ interface EditorialImageProps {
   surface?: 'light' | 'dark';
   width?: number;
   height?: number;
+  compact?: boolean;
+  imgClassName?: string;
 }
 
 export function EditorialImage({
@@ -19,13 +21,35 @@ export function EditorialImage({
   className = '',
   aspectClass = 'aspect-[4/3]',
   priority = false,
+  surface = 'light',
   width = 1200,
   height = 675,
+  compact = false,
+  imgClassName = '',
 }: EditorialImageProps) {
   const [failed, setFailed] = useState(false);
   const resolvedSrc = normalizeAssetUrl(src);
 
+  useEffect(() => {
+    setFailed(false);
+  }, [resolvedSrc]);
+
   if (!resolvedSrc || failed) {
+    const isDark = surface === 'dark';
+    if (compact) {
+      return (
+        <div
+          aria-label={alt || 'Trend Khabar'}
+          className={`${aspectClass} ${className} ${
+            isDark
+              ? 'bg-white/10 text-white/70 border border-white/10'
+              : 'bg-[#F5F4FA] text-[#6a24d2]/70 border border-black/8'
+          } flex items-center justify-center`}
+        >
+          <Newspaper className="w-5 h-5" strokeWidth={1.5} />
+        </div>
+      );
+    }
     return (
       <div
         className={`${aspectClass} ${className} bg-[#FFFFFF] border border-[#E5E7EB] text-[#4B5563] flex flex-col items-center justify-center p-6 text-center`}
@@ -43,7 +67,11 @@ export function EditorialImage({
 
   return (
     <div
-      className={`${aspectClass} overflow-hidden bg-[#FFFFFF] border border-[#E5E7EB] ${className}`}
+      className={
+        compact
+          ? `${aspectClass} overflow-hidden ${surface === 'dark' ? 'bg-white/10' : 'bg-black/5'} ${className}`
+          : `${aspectClass} overflow-hidden bg-[#FFFFFF] border border-[#E5E7EB] ${className}`
+      }
     >
       <img
         src={resolvedSrc}
@@ -55,7 +83,10 @@ export function EditorialImage({
         decoding={priority ? 'sync' : 'async'}
         fetchPriority={priority ? 'high' : 'auto'}
         onError={() => setFailed(true)}
-        className="w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-[1.03]"
+        className={
+          imgClassName ||
+          'w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-[1.03]'
+        }
       />
     </div>
   );

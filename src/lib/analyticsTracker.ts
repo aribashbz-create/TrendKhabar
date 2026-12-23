@@ -382,7 +382,7 @@ export function trackPublicPageView(input: {
       lastSeenMs: Date.now(),
     });
     void commitDwell();
-  }, 25000);
+  }, 45000);
 
   const onVisibilityChange = () => {
     if (document.visibilityState === 'hidden') {

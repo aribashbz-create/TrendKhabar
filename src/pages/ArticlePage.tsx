@@ -85,10 +85,32 @@ export function ArticlePage({
     const hasMatchingSsr =
       ssrData?.route.kind === 'article' && ssrData.route.slug === slug && ssrData.route.data !== undefined;
 
-    if (!hasMatchingSsr) {
-      setLoading(true);
-      setNotFound(false);
+    if (hasMatchingSsr) {
+      const ssrArticleId =
+        ssrData?.route.kind === 'article' ? ssrData.route.data?.article?.id : undefined;
+      if (ssrArticleId && runtime.incrementArticleView) {
+        void runtime.incrementArticleView(ssrArticleId).then((incremented) => {
+          if (!active || !incremented) return;
+          setData((prev) =>
+            prev && prev.article.id === ssrArticleId
+              ? {
+                  ...prev,
+                  article: {
+                    ...prev.article,
+                    viewsCount: prev.article.viewsCount + 1,
+                  },
+                }
+              : prev,
+          );
+        });
+      }
+      return () => {
+        active = false;
+      };
     }
+
+    setLoading(true);
+    setNotFound(false);
 
     Promise.all([
       runtime.getArticleBySlug(slug),

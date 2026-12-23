@@ -53,10 +53,14 @@ export function AuthorPage({
       ssrData.route.page === page &&
       ssrData.route.data !== undefined;
 
-    if (!hasMatchingSsr) {
-      setLoading(true);
-      setNotFound(false);
+    if (hasMatchingSsr) {
+      return () => {
+        active = false;
+      };
     }
+
+    setLoading(true);
+    setNotFound(false);
 
     getAuthorArticles({ slug, page, limit: 9 })
       .then((res) => {

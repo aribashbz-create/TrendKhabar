@@ -92,8 +92,13 @@ function AppRoutes({ initialBootstrap }: { initialBootstrap: BootstrapData | nul
 
   useEffect(() => {
     void resolveGoogleRedirectSignIn();
-    void loadBootstrap(false);
-  }, [loadBootstrap]);
+    const hasSsrBootstrap = Boolean(
+      initialBootstrap?.settings && initialBootstrap.categories.length > 0,
+    );
+    if (!hasSsrBootstrap) {
+      void loadBootstrap(false);
+    }
+  }, [initialBootstrap, loadBootstrap]);
 
   useEffect(() => {
     if (pathname === '/admin' || pathname.startsWith('/admin/')) return;

@@ -6,6 +6,7 @@ import path from 'path';
 import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
 import {
+  FirestoreQuotaError,
   authorToSlug,
   buildLlmsFullTxt,
   buildLlmsTxt,
@@ -18,6 +19,7 @@ import {
   createPendingCommentDoc,
   fetchUploadedImageDoc,
   getPublicSeoSnapshot,
+  getPublicSiteSettingsCached,
   getSeoQuotaRetryAfterSeconds,
   injectFallbackCanonicalIntoHtml,
   injectSeoIntoHtml,
@@ -26,14 +28,26 @@ import {
   verifyAuthorizedFirebaseAdminBearer,
 } from './server/seoService.ts';
 import {
+  GOOGLE_OAUTH_SCOPES,
   appendSitemapSubmissionLog,
+  buildGoogleOAuthAuthorizationUrl,
   checkGoogleConnectionsHealth,
+  exchangeGoogleOAuthCode,
   fetchGa4RealtimeSnapshot,
   fetchGa4TrafficSnapshot,
+  generatePkcePair,
   loadCachedSeoReport,
   runFullSeoSync,
   submitSitemapsToGsc,
 } from './server/googleAnalyticsGsc.ts';
+import {
+  OAUTH_STATE_COOKIE_NAME,
+  consumePendingOAuthState,
+  createPendingOAuthState,
+  getGoogleOAuthRedirectUri,
+  readCookieFromHeader,
+  renderOAuthCallbackHtml,
+} from './server/oauthHelpers.ts';
 
 const app = express();
 const PORT = Number(process.env['PORT'] || 3000);
@@ -61,6 +75,7 @@ app.use((req, res, next) => {
     rawPath.endsWith('/') &&
     !rawPath.startsWith('/api/') &&
     !rawPath.startsWith('/assets/') &&
+    rawPath !== '/auth/callback/' &&
     !/\.(?:xml|txt)\/$/i.test(rawPath);
   const normalizedPath = hasTrailingSlash ? rawPath.replace(/\/+$/, '') || '/' : rawPath;
   const isAdminCaseMismatch =
@@ -176,11 +191,115 @@ app.get('/api/admin/seo/health', async (req, res) => {
     return;
   }
   try {
-    const snap = await getPublicSeoSnapshot().catch(() => null);
-    const health = await checkGoogleConnectionsHealth(process.env, snap?.settings);
+    const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
+    const health = await checkGoogleConnectionsHealth(process.env, settingsFallback || undefined);
     res.json(health);
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to check Google connections health.' });
+  }
+});
+
+const OAUTH_STATE_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/auth/callback',
+};
+
+app.get('/api/admin/google-oauth/url', async (req, res) => {
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  const clientId = (process.env['GOOGLE_OAUTH_CLIENT_ID'] || '').trim();
+  if (!clientId) {
+    res.status(500).json({ error: 'GOOGLE_OAUTH_CLIENT_ID is not configured on the server.' });
+    return;
+  }
+  try {
+    const pkce = await generatePkcePair();
+    const { state, nonce } = createPendingOAuthState(pkce.codeVerifier);
+    res.cookie(OAUTH_STATE_COOKIE_NAME, nonce, {
+      ...OAUTH_STATE_COOKIE_OPTIONS,
+      maxAge: 10 * 60 * 1000,
+    });
+    const url = buildGoogleOAuthAuthorizationUrl({
+      clientId,
+      redirectUri: getGoogleOAuthRedirectUri('/auth/callback'),
+      state,
+      codeChallenge: pkce.codeChallenge,
+      scopes: GOOGLE_OAUTH_SCOPES,
+      prompt: 'consent',
+    });
+    res.json({ url });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to create OAuth URL.' });
+  }
+});
+
+app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+  const oauthError = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+  const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+  const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+  const stateNonce = readCookieFromHeader(req.headers.cookie, OAUTH_STATE_COOKIE_NAME);
+
+  res.clearCookie(OAUTH_STATE_COOKIE_NAME, OAUTH_STATE_COOKIE_OPTIONS);
+
+  const pending = consumePendingOAuthState(state, stateNonce);
+  if (oauthError || !code || !pending) {
+    res
+      .status(400)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, oauthError || 'Invalid or expired OAuth state.'));
+    return;
+  }
+
+  const clientId = (process.env['GOOGLE_OAUTH_CLIENT_ID'] || '').trim();
+  const clientSecret = (process.env['GOOGLE_OAUTH_CLIENT_SECRET'] || '').trim();
+  if (!clientId || !clientSecret) {
+    res
+      .status(500)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, 'Server OAuth credentials are not configured.'));
+    return;
+  }
+
+  try {
+    const exchanged = await exchangeGoogleOAuthCode({
+      clientId,
+      clientSecret,
+      code,
+      redirectUri: getGoogleOAuthRedirectUri('/auth/callback'),
+      codeVerifier: pending.codeVerifier,
+    });
+    if (!exchanged.refreshToken) {
+      res
+        .status(400)
+        .type('html')
+        .send(
+          renderOAuthCallbackHtml(
+            false,
+            'Google did not return a refresh token. Revoke prior access and retry, or run scripts/google-oauth-setup.ts locally.',
+          ),
+        );
+      return;
+    }
+    // Never expose tokens to frontend HTML, JS, postMessage, or logs.
+    res
+      .status(200)
+      .type('html')
+      .send(
+        renderOAuthCallbackHtml(
+          true,
+          'OAuth authorization verified. For production Cloudflare Pages secrets, generate and store GOOGLE_OAUTH_REFRESH_TOKEN via scripts/google-oauth-setup.ts.',
+        ),
+      );
+  } catch {
+    // Avoid 502/503/504 on OAuth callback.
+    res
+      .status(500)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, 'Token exchange failed.'));
   }
 });
 
@@ -190,10 +309,10 @@ app.get('/api/admin/seo-reports', async (req, res) => {
     return;
   }
   try {
-    const snap = await getPublicSeoSnapshot().catch(() => null);
+    const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
     const report = await loadCachedSeoReport({
       env: process.env,
-      settingsFallback: snap?.settings,
+      settingsFallback: settingsFallback || undefined,
       adminBearerHeader: req.headers.authorization,
         adminBearerIsVerified: true,
     });
@@ -234,8 +353,8 @@ app.get('/api/admin/ga4/realtime', async (req, res) => {
     return;
   }
   try {
-    const snap = await getPublicSeoSnapshot().catch(() => null);
-    const snapshot = await fetchGa4RealtimeSnapshot(process.env, snap?.settings);
+    const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
+    const snapshot = await fetchGa4RealtimeSnapshot(process.env, settingsFallback || undefined);
     res.json(snapshot);
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to fetch GA4 Realtime.' });
@@ -248,8 +367,8 @@ app.get('/api/admin/ga4/traffic', async (req, res) => {
     return;
   }
   try {
-    const snap = await getPublicSeoSnapshot().catch(() => null);
-    const snapshot = await fetchGa4TrafficSnapshot(process.env, snap?.settings);
+    const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
+    const snapshot = await fetchGa4TrafficSnapshot(process.env, settingsFallback || undefined);
     res.json(snapshot);
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to fetch GA4 traffic.' });
@@ -478,7 +597,18 @@ app.get('/api/media/:id', async (req, res) => {
         ETag: etag,
       })
       .send(bytes);
-  } catch {
+  } catch (err) {
+    if (err instanceof FirestoreQuotaError) {
+      res
+        .status(503)
+        .set({
+          'Cache-Control': 'no-store',
+          'Retry-After': String(getSeoQuotaRetryAfterSeconds()),
+        })
+        .type('text/plain')
+        .send('Image temporarily unavailable due to database quota limit.');
+      return;
+    }
     res.status(502).type('text/plain').send('Unable to load image.');
   }
 });

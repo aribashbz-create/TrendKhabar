@@ -1906,6 +1906,7 @@ function AdminDashboardContent({
               hasGoogleAdmin={hasGoogleAdmin}
               seoReport={seoReport}
               onSeoReportUpdated={setSeoReport}
+              liveSessions={liveSessionsRaw}
             />
           )}
 

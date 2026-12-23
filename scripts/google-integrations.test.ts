@@ -7,13 +7,19 @@
  */
 import assert from 'node:assert/strict';
 import {
+  GOOGLE_OAUTH_SCOPES,
+  buildGoogleOAuthAuthorizationUrl,
   checkGoogleConnectionsHealth,
   clearGoogleTokenCacheForTesting,
+  exchangeGoogleOAuthCode,
   fetchGa4RealtimeSnapshot,
   fetchGa4TrafficSnapshot,
   fetchGscSearchAnalyticsSnapshot,
   fetchGscSitemapsStatus,
+  generateOAuthStateToken,
+  generatePkcePair,
   getEnvPresenceDiagnostics,
+  getGoogleOAuthRefreshAccessToken,
   inspectRecentArticlesInGsc,
   isValidGa4PropertyId,
   loadCachedSeoReport,
@@ -117,6 +123,9 @@ async function main() {
         const emptyCloudflareEnv = {};
         const diag = getEnvPresenceDiagnostics(emptyCloudflareEnv);
         assert.deepEqual(diag, {
+          GOOGLE_OAUTH_CLIENT_ID: false,
+          GOOGLE_OAUTH_CLIENT_SECRET: false,
+          GOOGLE_OAUTH_REFRESH_TOKEN: false,
           GOOGLE_SERVICE_ACCOUNT_JSON: false,
           GA4_PROPERTY_ID: false,
           GA4_MEASUREMENT_ID: false,
@@ -470,6 +479,9 @@ async function main() {
       assert.equal(health.ga4PropertyIdValid, true);
       assert.equal(health.gtmHasGa4, true);
       assert.deepEqual(health.envDiagnostics, {
+        GOOGLE_OAUTH_CLIENT_ID: false,
+        GOOGLE_OAUTH_CLIENT_SECRET: false,
+        GOOGLE_OAUTH_REFRESH_TOKEN: false,
         GOOGLE_SERVICE_ACCOUNT_JSON: true,
         GA4_PROPERTY_ID: true,
         GA4_MEASUREMENT_ID: true,
@@ -727,6 +739,195 @@ async function main() {
       assert.equal(okResult.status, 'ok');
       assert.equal(okResult.items.length, 1);
       assert.equal(okResult.items[0].status, 'indexed');
+    });
+
+    // OAuth 2.0 tests
+    await runTest('OAuth 2.0 authorization URL includes PKCE S256, state, offline access, consent prompt, and exact minimal scopes', async () => {
+      const pkce = await generatePkcePair();
+      const state = generateOAuthStateToken();
+      assert.ok(pkce.codeVerifier.length >= 43);
+      assert.ok(pkce.codeChallenge.length >= 43);
+      assert.equal(pkce.codeChallengeMethod, 'S256');
+      assert.ok(state.length >= 32);
+
+      const url = new URL(
+        buildGoogleOAuthAuthorizationUrl({
+          clientId: 'mock-client-id.apps.googleusercontent.com',
+          redirectUri: 'https://www.trendkhabar.com/auth/callback',
+          state,
+          codeChallenge: pkce.codeChallenge,
+        }),
+      );
+      assert.equal(url.origin, 'https://accounts.google.com');
+      assert.equal(url.searchParams.get('client_id'), 'mock-client-id.apps.googleusercontent.com');
+      assert.equal(url.searchParams.get('redirect_uri'), 'https://www.trendkhabar.com/auth/callback');
+      assert.equal(url.searchParams.get('response_type'), 'code');
+      assert.equal(url.searchParams.get('access_type'), 'offline');
+      assert.equal(url.searchParams.get('prompt'), 'consent');
+      assert.equal(url.searchParams.get('state'), state);
+      assert.equal(url.searchParams.get('code_challenge'), pkce.codeChallenge);
+      assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+      assert.equal(url.searchParams.get('scope'), GOOGLE_OAUTH_SCOPES.join(' '));
+      assert.equal(url.searchParams.get('scope')?.includes('datastore'), false);
+    });
+
+    await runTest('OAuth 2.0 code exchange posts PKCE code_verifier and returns offline refresh_token', async () => {
+      let seenBody = '';
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        assert.equal(url, 'https://oauth2.googleapis.com/token');
+        seenBody = String(init?.body || '');
+        return makeJsonResponse({
+          access_token: 'ya29.mock-code-access-token',
+          refresh_token: '1//mock-refresh-token',
+          expires_in: 3600,
+          scope: GOOGLE_OAUTH_SCOPES.join(' '),
+        });
+      };
+
+      const res = await exchangeGoogleOAuthCode({
+        clientId: 'mock-client-id',
+        clientSecret: 'mock-client-secret',
+        code: '4/mock-auth-code',
+        redirectUri: 'http://127.0.0.1:53682/oauth2callback',
+        codeVerifier: 'mock-code-verifier',
+      });
+      const params = new URLSearchParams(seenBody);
+      assert.equal(params.get('grant_type'), 'authorization_code');
+      assert.equal(params.get('client_id'), 'mock-client-id');
+      assert.equal(params.get('client_secret'), 'mock-client-secret');
+      assert.equal(params.get('code'), '4/mock-auth-code');
+      assert.equal(params.get('code_verifier'), 'mock-code-verifier');
+      assert.equal(res.accessToken, 'ya29.mock-code-access-token');
+      assert.equal(res.refreshToken, '1//mock-refresh-token');
+    });
+
+    await runTest('OAuth 2.0 refresh token exchange caches access token and never exposes secrets in health output', async () => {
+      const oauthEnv = {
+        GOOGLE_OAUTH_CLIENT_ID: 'mock-oauth-client-id',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'super-secret-oauth-client-secret',
+        GOOGLE_OAUTH_REFRESH_TOKEN: '1//super-secret-refresh-token',
+        GA4_PROPERTY_ID: '123456789',
+        GA4_MEASUREMENT_ID: 'G-RL62MVDJCM',
+        GSC_SITE_URL: 'sc-domain:trendkhabar.com',
+        CRON_SECRET: sentinelCronSecret,
+        APP_URL: 'https://www.trendkhabar.com',
+      };
+      let tokenCalls = 0;
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('googletagmanager.com/gtm.js')) {
+          return new Response('', { status: 404 });
+        }
+        if (url.includes('oauth2.googleapis.com/token')) {
+          tokenCalls += 1;
+          return makeJsonResponse({ access_token: 'ya29.oauth-cached-token', expires_in: 3600 });
+        }
+        if (url.includes('analyticsdata.googleapis.com')) {
+          return makeJsonResponse({ rows: [{ metricValues: [{ value: '7' }] }] });
+        }
+        if (url.includes('webmasters/v3/sites/')) {
+          return makeJsonResponse({ permissionLevel: 'siteFullUser' });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+
+      const health = await checkGoogleConnectionsHealth(oauthEnv);
+      assert.equal(health.authMode, 'oauth');
+      assert.equal(health.oauthConfigured, true);
+      assert.equal(health.oauthValid, true);
+      assert.equal(health.ga4Status, 'connected');
+      assert.equal(health.gscStatus, 'connected');
+      assert.equal(tokenCalls, 1, 'Expected GA4 and GSC health checks to reuse cached OAuth access token');
+
+      const serialized = JSON.stringify(health);
+      assert.equal(serialized.includes('super-secret-oauth-client-secret'), false);
+      assert.equal(serialized.includes('super-secret-refresh-token'), false);
+      assert.equal(serialized.includes('ya29.oauth-cached-token'), false);
+
+      // Submit sitemaps works with OAuth 2.0
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('/sitemaps/')) return new Response(null, { status: 204 });
+        throw new Error(`Unexpected fetch during sitemap submit: ${url}`);
+      };
+      const submitRes = await submitSitemapsToGsc('https://www.trendkhabar.com', 'test-oauth', oauthEnv);
+      assert.ok(submitRes.sitemaps.every((s) => s.ok));
+    });
+
+    await runTest('OAuth 2.0 invalid_grant / revoked refresh token surfaces clear invalid_credentials error', async () => {
+      globalThis.fetch = async () =>
+        makeJsonResponse({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }, 400);
+
+      await assert.rejects(
+        () =>
+          getGoogleOAuthRefreshAccessToken({
+            clientId: 'mock-id',
+            clientSecret: 'mock-secret',
+            refreshToken: '1//revoked-token',
+          }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.includes('invalid_grant') ||
+          (err instanceof Error && /expired or revoked/i.test(err.message)),
+      );
+    });
+
+    await runTest('Partial OAuth config fails cleanly without falling into silent undefined state', async () => {
+      globalThis.fetch = async (input) => {
+        if (String(input).includes('googletagmanager.com/gtm.js')) {
+          return new Response('', { status: 404 });
+        }
+        throw new Error(`Unexpected fetch: ${String(input)}`);
+      };
+      const health = await checkGoogleConnectionsHealth({
+        GOOGLE_OAUTH_CLIENT_ID: 'only-client-id',
+        GA4_PROPERTY_ID: '123456789',
+        GSC_SITE_URL: 'sc-domain:trendkhabar.com',
+      });
+      assert.equal(health.authMode, 'none');
+      assert.equal(health.oauthConfigured, false);
+      assert.equal(health.ga4Status, 'invalid_credentials');
+      assert.equal(health.gscStatus, 'invalid_credentials');
+      assert.match(health.oauthError || '', /GOOGLE_OAUTH_CLIENT_SECRET/);
+    });
+
+    await runTest('OAuth 2.0 does NOT authorize Firestore write fallback (strict separation from DATASTORE_SCOPE)', async () => {
+      const seenUrls: string[] = [];
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        seenUrls.push(url);
+        if (url.includes('googletagmanager.com/gtm.js')) {
+          return new Response('', { status: 404 });
+        }
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return makeJsonResponse({ access_token: 'ya29.oauth-only-token', expires_in: 3600 });
+        }
+        if (url.includes('analyticsdata.googleapis.com')) {
+          return makeJsonResponse({ rows: [{ metricValues: [{ value: '1' }] }] });
+        }
+        if (url.includes('webmasters/v3/sites/')) {
+          return makeJsonResponse({ permissionLevel: 'siteFullUser' });
+        }
+        return new Response('{}', { status: 200 });
+      };
+      // Without verified Firebase ID token and without legacy service account JSON,
+      // loadCachedSeoReport must NOT call Firestore using OAuth analytics/webmasters token.
+      const report = await loadCachedSeoReport({
+        env: {
+          GOOGLE_OAUTH_CLIENT_ID: 'mock-id',
+          GOOGLE_OAUTH_CLIENT_SECRET: 'mock-secret',
+          GOOGLE_OAUTH_REFRESH_TOKEN: '1//mock-refresh',
+          GA4_PROPERTY_ID: '123456789',
+          GSC_SITE_URL: 'sc-domain:trendkhabar.com',
+        },
+      });
+      assert.equal(report.health.authMode, 'oauth');
+      assert.equal(
+        seenUrls.some((u) => u.includes('firestore.googleapis.com')),
+        false,
+        'OAuth analytics/webmasters token must never be sent to Firestore REST API',
+      );
     });
   } finally {
     globalThis.fetch = origFetch;
