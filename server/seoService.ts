@@ -1800,13 +1800,14 @@ export function buildNewsSitemapXml(
   return buildNewsSitemapResult(baseUrl, snap, nowMs).xml;
 }
 
-function inferRssEnclosureMimeType(imageUrl: string): string {
+function inferRssImageMimeType(imageUrl: string): string | undefined {
   const cleanPath = imageUrl.split('?')[0].split('#')[0].toLowerCase();
+  if (cleanPath.endsWith('.jpg') || cleanPath.endsWith('.jpeg')) return 'image/jpeg';
   if (cleanPath.endsWith('.png')) return 'image/png';
   if (cleanPath.endsWith('.webp')) return 'image/webp';
   if (cleanPath.endsWith('.gif')) return 'image/gif';
   if (cleanPath.endsWith('.avif')) return 'image/avif';
-  return 'image/jpeg';
+  return undefined;
 }
 
 export function buildRssXml(baseUrl: string, snap: PublicCatalogSnapshot): string {
@@ -1848,8 +1849,10 @@ export function buildRssXml(baseUrl: string, snap: PublicCatalogSnapshot): strin
       const hasValidFeaturedImg = Boolean(rawFeatured && !/^(?:data|blob):/i.test(rawFeatured));
       const resolvedImg = hasValidFeaturedImg ? resolvePublicImageUrl(rawFeatured, normalizedBase) : '';
       const isHttpImg = /^https?:\/\//i.test(resolvedImg);
-      const enclosure = isHttpImg
-        ? `\n      <enclosure url="${escapeXml(resolvedImg)}" length="0" type="${inferRssEnclosureMimeType(resolvedImg)}" />`
+      const inferredMime = isHttpImg ? inferRssImageMimeType(resolvedImg) : undefined;
+      const typeAttr = inferredMime ? ` type="${inferredMime}"` : '';
+      const mediaTag = isHttpImg
+        ? `\n      <media:content url="${escapeXml(resolvedImg)}" medium="image"${typeAttr} />`
         : '';
 
       return [
@@ -1860,7 +1863,7 @@ export function buildRssXml(baseUrl: string, snap: PublicCatalogSnapshot): strin
         `      <pubDate>${pubDate}</pubDate>`,
         `      <dc:creator>${escapeXml(normalizeNewsText(author.name) || 'Editorial Desk')}</dc:creator>`,
         `      <category>${escapeXml(categoryName)}</category>`,
-        `      <description>${escapeXml(cleanExcerpt)}</description>${enclosure}`,
+        `      <description>${escapeXml(cleanExcerpt)}</description>${mediaTag}`,
         '    </item>',
       ].join('\n');
     })
@@ -1868,7 +1871,7 @@ export function buildRssXml(baseUrl: string, snap: PublicCatalogSnapshot): strin
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/">',
+    '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:media="http://search.yahoo.com/mrss/">',
     '  <channel>',
     `    <title>${escapeXml(siteName)}</title>`,
     `    <link>${escapeXml(normalizedBase)}</link>`,

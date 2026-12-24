@@ -788,6 +788,10 @@ app.get('/llms-full.txt', async (req, res) => {
   }
 });
 
+app.get('/feed.xml', (req, res) => {
+  res.redirect(301, `${getBaseUrl(req)}/rss.xml`);
+});
+
 app.get('/rss.xml', async (req, res) => {
   try {
     const snap = await getPublicSeoSnapshot();
@@ -881,6 +885,10 @@ async function startServer() {
       if (CRAWLER_PATHS.has(cleanPath) || cleanPath.startsWith('/api/')) {
         return next();
       }
+      if (/\.(?:xml|txt)$/i.test(cleanPath)) {
+        res.status(404).set('Cache-Control', 'no-store').type('text/plain').send('Not Found');
+        return;
+      }
       try {
         const indexPath = path.resolve(process.cwd(), 'index.html');
         const template = fs.readFileSync(indexPath, 'utf-8');
@@ -931,6 +939,10 @@ async function startServer() {
       const cleanPath = req.originalUrl.split('?')[0];
       if (CRAWLER_PATHS.has(cleanPath) || cleanPath.startsWith('/api/')) {
         return next();
+      }
+      if (/\.(?:xml|txt)$/i.test(cleanPath)) {
+        res.status(404).set('Cache-Control', 'no-store').type('text/plain').send('Not Found');
+        return;
       }
       if (cleanPath.startsWith('/assets/')) {
         res.status(404).type('text/plain').send('Asset not found.');

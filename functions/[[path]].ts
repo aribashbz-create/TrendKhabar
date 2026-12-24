@@ -921,6 +921,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     }
     return response;
   }
+  if (pathname === '/feed.xml') {
+    return Response.redirect(`${baseUrl}/rss.xml`, 301);
+  }
   if (pathname === '/rss.xml') {
     const rssCacheKey = edgeCache ? `${url.origin}/__tk_internal_cache/feed/${edgeGen}/rss.xml` : null;
     if (edgeCache && rssCacheKey) {
@@ -1044,6 +1047,18 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const contentType = assetResponse.headers.get('Content-Type') || '';
   if (!contentType.includes('text/html')) return applySecurityHeaders(assetResponse, pathname);
 
+  if (/\.(?:xml|txt)$/i.test(pathname)) {
+    return applySecurityHeaders(
+      new Response(request.method === 'HEAD' ? null : 'Not Found', {
+        status: 404,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      }),
+      pathname,
+    );
+  }
   const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
   const snapshot = shouldSkipSeoSnapshot(pathname)
     ? null
