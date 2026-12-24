@@ -382,10 +382,16 @@ async function isAuthorizedCronCaller(
 
 async function handleApi(context: PagesContext): Promise<Response> {
   const { request } = context;
-  const env = (await resolveRuntimeEnvMap(context.env)) ?? {};
   const url = new URL(request.url);
   const { pathname } = url;
-  const baseUrl = getBaseUrl(request, env);
+  const needsGoogleEnv =
+    pathname === '/api/seo/invalidate-cache' ||
+    pathname === '/api/cron/seo-sync' ||
+    pathname.startsWith('/api/admin/seo') ||
+    pathname.startsWith('/api/admin/ga4/') ||
+    pathname.startsWith('/api/admin/gsc/');
+  const env = needsGoogleEnv ? (await resolveRuntimeEnvMap(context.env)) ?? {} : {};
+  const baseUrl = getBaseUrl(request, context.env);
 
   if (pathname === '/api/seo/invalidate-cache' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
@@ -762,7 +768,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
 const CANONICAL_ORIGIN = 'https://www.trendkhabar.com';
 
-function getBaseUrl(request: Request, env: RuntimeEnvMap): string {
+function getBaseUrl(request: Request, env: RuntimeEnvBindingMap | RuntimeEnvMap): string {
   const requestUrl = new URL(request.url);
   const hostname = requestUrl.hostname.toLowerCase();
 
@@ -772,7 +778,8 @@ function getBaseUrl(request: Request, env: RuntimeEnvMap): string {
   }
 
   // Keep Cloudflare preview deployments on their own origin unless APP_URL is explicitly set.
-  const configured = (env.APP_URL || '').trim();
+  const rawAppUrl = env.APP_URL;
+  const configured = typeof rawAppUrl === 'string' ? rawAppUrl.trim() : '';
   if (configured) {
     try {
       const parsed = new URL(configured);
@@ -837,8 +844,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   if (pathname === '/api' || pathname.startsWith('/api/')) return handleApi(context);
   if (request.method !== 'GET' && request.method !== 'HEAD') return context.next();
 
-  const resolvedEnv = (await resolveRuntimeEnvMap(context.env)) ?? {};
-  const baseUrl = getBaseUrl(request, resolvedEnv);
+  const baseUrl = getBaseUrl(request, context.env);
   if (pathname === '/robots.txt') {
     const body = buildRobotsTxt(baseUrl);
     return new Response(request.method === 'HEAD' ? null : body, {
@@ -1076,7 +1082,22 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       : '';
     let html = inMemoryHtmlKey ? getCachedSsrHtml(inMemoryHtmlKey) : null;
     if (!html) {
-      html = await injectSeoIntoHtml(rawHtml, `${pathname}${url.search}`, baseUrl, snapshot, !exists, resolvedEnv);
+      const rawGa4MeasurementId = context.env.GA4_MEASUREMENT_ID;
+      const ga4MeasurementId = typeof rawGa4MeasurementId === 'string'
+        ? rawGa4MeasurementId.trim()
+        : rawGa4MeasurementId && typeof rawGa4MeasurementId === 'object' && !Array.isArray(rawGa4MeasurementId) && typeof rawGa4MeasurementId.get === 'function'
+          ? (await rawGa4MeasurementId.get().catch(() => '')).trim()
+          : '';
+      const rawAppUrl = context.env.APP_URL;
+      const appUrl = typeof rawAppUrl === 'string' ? rawAppUrl.trim() : undefined;
+      html = await injectSeoIntoHtml(
+        rawHtml,
+        `${pathname}${url.search}`,
+        baseUrl,
+        snapshot,
+        !exists,
+        { GA4_MEASUREMENT_ID: ga4MeasurementId, APP_URL: appUrl },
+      );
       if (inMemoryHtmlKey && html) {
         setCachedSsrHtml(inMemoryHtmlKey, html);
       }

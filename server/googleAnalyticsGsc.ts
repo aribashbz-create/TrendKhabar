@@ -95,12 +95,11 @@ export async function resolveRuntimeEnvMap(
 ): Promise<RuntimeEnvMap | undefined> {
   if (env === undefined) return undefined;
   const resolved: RuntimeEnvMap = {};
-  const keys = new Set<string>([...GOOGLE_RUNTIME_ENV_KEYS, ...Object.keys(env)]);
-  for (const key of keys) {
+  for (const key of GOOGLE_RUNTIME_ENV_KEYS) {
     const raw = (env as Record<string, RuntimeEnvValue>)[key];
     if (typeof raw === 'string') {
       resolved[key] = raw.trim();
-    } else if (raw && typeof raw === 'object' && typeof raw.get === 'function') {
+    } else if (raw && typeof raw === 'object' && !Array.isArray(raw) && typeof raw.get === 'function') {
       try {
         const secretVal = await raw.get();
         resolved[key] = typeof secretVal === 'string' ? secretVal.trim() : '';
@@ -2468,7 +2467,7 @@ export async function runFullSeoSync(opts: {
         message: traffic.message,
         data: traffic as unknown as Record<string, unknown>,
       },
-      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: opts.env },
+      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: resolvedEnv },
     ),
     writeSeoReportDocToFirestore(
       'search',
@@ -2479,7 +2478,7 @@ export async function runFullSeoSync(opts: {
         message: search.message,
         data: search as unknown as Record<string, unknown>,
       },
-      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: opts.env },
+      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: resolvedEnv },
     ),
     writeSeoReportDocToFirestore(
       'indexing',
@@ -2490,7 +2489,7 @@ export async function runFullSeoSync(opts: {
         message: inspectionRes.message,
         data: inspectionRes as unknown as Record<string, unknown>,
       },
-      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: opts.env },
+      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: resolvedEnv },
     ),
     writeSeoReportDocToFirestore(
       'sitemaps',
@@ -2501,7 +2500,7 @@ export async function runFullSeoSync(opts: {
         message: sitemapsRes.message,
         data: report.sitemaps as unknown as Record<string, unknown>,
       },
-      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: opts.env },
+      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: resolvedEnv },
     ),
     writeSeoReportDocToFirestore(
       'summary',
@@ -2517,7 +2516,7 @@ export async function runFullSeoSync(opts: {
         message: `Health + 28d summary synced at ${new Date(nowMs).toISOString()}`,
         data: { health, syncedAtMs: nowMs },
       },
-      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: opts.env },
+      { adminBearerHeader: opts.adminBearerHeader, adminBearerIsVerified: opts.adminBearerIsVerified, env: resolvedEnv },
     ),
   ]);
 

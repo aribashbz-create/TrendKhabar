@@ -25,9 +25,11 @@ import {
   loadCachedSeoReport,
   parseServiceAccountJson,
   resolveGoogleEnvConfig,
+  resolveRuntimeEnvMap,
   submitSitemapsToGsc,
   validateAndImportServiceAccountKey,
 } from '../server/googleAnalyticsGsc.ts';
+import { resetSeoSnapshotStateForTesting } from '../server/seoService.ts';
 import { onRequest } from '../functions/[[path]].ts';
 import firebaseConfig from '../firebase-applet-config.json';
 import { classifyGscSubmissionFailure } from '../src/lib/indexingClient.ts';
@@ -1207,6 +1209,271 @@ async function main() {
       } finally {
         if (prevClientId === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_ID;
         else process.env.GOOGLE_OAUTH_CLIENT_ID = prevClientId;
+      }
+    });
+
+    await runTest('resolveRuntimeEnvMap reads native string Pages secrets directly and never invokes .get() on non-Google or array bindings', async () => {
+      let kvGetCalls = 0;
+      let secretStoreGetCalls = 0;
+      const mixedEnv = {
+        GOOGLE_OAUTH_CLIENT_ID: '  native-pages-client-id  ',
+        GOOGLE_OAUTH_CLIENT_SECRET: {
+          get: async () => {
+            secretStoreGetCalls += 1;
+            return '  secrets-store-secret  ';
+          },
+        },
+        GOOGLE_OAUTH_REFRESH_TOKEN: ['not-a-secrets-store-binding'] as unknown as string,
+        GA4_PROPERTY_ID: '570769384',
+        GA4_MEASUREMENT_ID: ' G-RL62MVDJCM ',
+        GSC_SITE_URL: 'sc-domain:trendkhabar.com',
+        APP_URL: 'https://www.trendkhabar.com',
+        CRON_SECRET: `  ${sentinelCronSecret}  `,
+        // Simulate a Cloudflare KV namespace or other non-Google binding that exposes .get(key)
+        TRENDKHABAR_KV: {
+          get: async () => {
+            kvGetCalls += 1;
+            throw new Error('Non-Google binding .get() must never be called');
+          },
+        },
+      };
+
+      const resolved = await resolveRuntimeEnvMap(mixedEnv as unknown as Record<string, string | { get: () => Promise<string> }>);
+      assert.ok(resolved);
+      assert.equal(resolved.GOOGLE_OAUTH_CLIENT_ID, 'native-pages-client-id');
+      assert.equal(resolved.GOOGLE_OAUTH_CLIENT_SECRET, 'secrets-store-secret');
+      assert.equal(resolved.GOOGLE_OAUTH_REFRESH_TOKEN, undefined);
+      assert.equal(resolved.GA4_PROPERTY_ID, '570769384');
+      assert.equal(resolved.GA4_MEASUREMENT_ID, 'G-RL62MVDJCM');
+      assert.equal(resolved.CRON_SECRET, sentinelCronSecret);
+      assert.equal(secretStoreGetCalls, 1);
+      assert.equal(kvGetCalls, 0);
+      assert.equal('TRENDKHABAR_KV' in resolved, false);
+
+      // Verify array binding is ignored safely even with a custom .get property attached
+      const arrayWithGet = Object.assign(['ignored'], {
+        get: async () => {
+          throw new Error('Array binding .get() must never be called');
+        },
+      });
+      const arrayResolved = await resolveRuntimeEnvMap({
+        GOOGLE_OAUTH_CLIENT_ID: arrayWithGet as unknown as string,
+      });
+      assert.ok(arrayResolved);
+      assert.equal(arrayResolved.GOOGLE_OAUTH_CLIENT_ID, undefined);
+    });
+
+    await runTest('Native string OAuth secrets take priority over GOOGLE_SERVICE_ACCOUNT_JSON', async () => {
+      const tokenGrants: string[] = [];
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        if (url.includes('googletagmanager.com/gtm.js')) {
+          return new Response('', { status: 404 });
+        }
+        if (url.includes('oauth2.googleapis.com/token')) {
+          const params = new URLSearchParams(String(init?.body || ''));
+          tokenGrants.push(params.get('grant_type') || '');
+          return makeJsonResponse({ access_token: 'ya29.native-oauth-priority', expires_in: 3600 });
+        }
+        if (url.includes('analyticsdata.googleapis.com')) {
+          return makeJsonResponse({ rows: [{ metricValues: [{ value: '8' }] }] });
+        }
+        if (url.includes('webmasters/v3/sites/')) {
+          return makeJsonResponse({ permissionLevel: 'siteFullUser' });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+
+      const health = await checkGoogleConnectionsHealth({
+        GOOGLE_OAUTH_CLIENT_ID: 'native-string-client-id',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'native-string-client-secret',
+        GOOGLE_OAUTH_REFRESH_TOKEN: '1//native-string-refresh-token',
+        GOOGLE_SERVICE_ACCOUNT_JSON: saFixture.json,
+        GA4_PROPERTY_ID: '570769384',
+        GA4_MEASUREMENT_ID: 'G-RL62MVDJCM',
+        GSC_SITE_URL: 'sc-domain:trendkhabar.com',
+        APP_URL: 'https://www.trendkhabar.com',
+      });
+      assert.equal(health.authMode, 'oauth');
+      assert.equal(health.oauthConfigured, true);
+      assert.equal(health.oauthValid, true);
+      assert.equal(health.ga4Status, 'connected');
+      assert.equal(health.gscStatus, 'connected');
+      assert.deepEqual(tokenGrants, ['refresh_token']);
+    });
+
+    await runTest('Production routes (/, /post/:slug, /robots.txt, /sitemap.xml, /news-sitemap.xml) remain healthy and never read Google secret bindings', async () => {
+      resetSeoSnapshotStateForTesting();
+      const articleSlug = 'regression-audit-published-story';
+      const articleTitle = 'Regression Audit Verified Published Story';
+      const pubMs = Date.now() - 2 * 3_600_000;
+      const shellHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Trend Khabar</title>
+    <meta name="description" content="Default description" />
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>`;
+
+      let secretGetterCalls = 0;
+      const trapSecret = {
+        get: async () => {
+          secretGetterCalls += 1;
+          throw new Error('Google secret binding must not be accessed on public/SEO routes');
+        },
+      };
+      const publicRouteEnv = {
+        GOOGLE_OAUTH_CLIENT_ID: trapSecret,
+        GOOGLE_OAUTH_CLIENT_SECRET: trapSecret,
+        GOOGLE_OAUTH_REFRESH_TOKEN: trapSecret,
+        GOOGLE_SERVICE_ACCOUNT_JSON: trapSecret,
+        CRON_SECRET: trapSecret,
+        GA4_MEASUREMENT_ID: 'G-RL62MVDJCM',
+        APP_URL: 'https://www.trendkhabar.com',
+      };
+
+      const prevCaches = (globalThis as { caches?: unknown }).caches;
+      const edgeStore = new Map<string, Response>();
+      (globalThis as { caches?: unknown }).caches = {
+        default: {
+          match: async (req: Request | string) => {
+            const hit = edgeStore.get(typeof req === 'string' ? req : req.url);
+            return hit ? hit.clone() : undefined;
+          },
+          put: async (req: Request | string, res: Response) => {
+            edgeStore.set(typeof req === 'string' ? req : req.url, res.clone());
+          },
+          delete: async (req: Request | string) => edgeStore.delete(typeof req === 'string' ? req : req.url),
+        },
+      };
+
+      try {
+        globalThis.fetch = async (input, init) => {
+          const url = String(input);
+          if (url.includes('firestore.googleapis.com') && url.includes('/documents/settings/site')) {
+            return makeJsonResponse({
+              fields: {
+                siteName: { stringValue: 'Trend Khabar' },
+                defaultAuthorName: { stringValue: 'Tariq Mahmood' },
+              },
+            });
+          }
+          if (url.includes('firestore.googleapis.com') && url.includes(':runQuery')) {
+            const body = init?.body ? JSON.parse(String(init.body)) : {};
+            const col = body?.structuredQuery?.from?.[0]?.collectionId;
+            if (col === 'posts') {
+              return makeJsonResponse([
+                {
+                  document: {
+                    name: `projects/${firebaseConfig.projectId}/databases/testdb/documents/posts/${articleSlug}`,
+                    fields: {
+                      title: { stringValue: articleTitle },
+                      slug: { stringValue: articleSlug },
+                      excerpt: { stringValue: 'Regression audit published story excerpt.' },
+                      content: { stringValue: '<p>Verified regression audit reporting body.</p>' },
+                      status: { stringValue: 'published' },
+                      categorySlug: { stringValue: 'world' },
+                      categoryName: { stringValue: 'World' },
+                      featuredImage: {
+                        stringValue: 'https://firebasestorage.googleapis.com/v0/b/focused-theorem-b6t0w.firebasestorage.app/o/article-images%2Fphoto-1.webp?alt=media&token=abc-123',
+                      },
+                      featuredImageAlt: { stringValue: 'Regression story image' },
+                      authorName: { stringValue: 'Tariq Mahmood' },
+                      isTrending: { booleanValue: true },
+                      publishedAtMs: { integerValue: String(pubMs) },
+                      updatedAtMs: { integerValue: String(pubMs) },
+                    },
+                  },
+                },
+              ]);
+            }
+            if (col === 'categories') {
+              return makeJsonResponse([
+                {
+                  document: {
+                    name: `projects/${firebaseConfig.projectId}/databases/testdb/documents/categories/world`,
+                    fields: {
+                      name: { stringValue: 'World' },
+                      slug: { stringValue: 'world' },
+                      description: { stringValue: 'World news coverage.' },
+                      displayOrder: { integerValue: '1' },
+                    },
+                  },
+                },
+              ]);
+            }
+            return makeJsonResponse([]);
+          }
+          throw new Error(`Unexpected fetch on public/SEO route: ${url}`);
+        };
+
+        const runRoute = (path: string) =>
+          onRequest({
+            request: new Request(`https://www.trendkhabar.com${path}`, { method: 'GET' }),
+            env: publicRouteEnv as unknown as Record<string, string | { get: () => Promise<string> }>,
+            next: async () =>
+              new Response(shellHtml, {
+                status: 200,
+                headers: { 'Content-Type': 'text/html; charset=utf-8' },
+              }),
+          });
+
+        // Homepage
+        const homeRes = await runRoute('/');
+        assert.equal(homeRes.status, 200);
+        const homeHtml = await homeRes.text();
+        assert.match(homeHtml, /<link rel="canonical" href="https:\/\/www\.trendkhabar\.com\/"/);
+        assert.match(homeHtml, /Regression Audit Verified Published Story/);
+
+        // Published article
+        const articleRes = await runRoute(`/post/${articleSlug}`);
+        assert.equal(articleRes.status, 200);
+        const articleHtml = await articleRes.text();
+        assert.match(articleHtml, new RegExp(articleTitle));
+        assert.match(
+          articleHtml,
+          new RegExp(`<link rel="canonical" href="https://www\\.trendkhabar\\.com/post/${articleSlug}"`),
+        );
+        assert.match(articleHtml, /"@type":"NewsArticle"/);
+
+        // /robots.txt
+        const robotsRes = await runRoute('/robots.txt');
+        assert.equal(robotsRes.status, 200);
+        assert.match(robotsRes.headers.get('Content-Type') || '', /text\/plain/);
+        assert.match(robotsRes.headers.get('Cache-Control') || '', /no-store/);
+        const robotsTxt = await robotsRes.text();
+        assert.match(robotsTxt, /Sitemap:\s*https:\/\/www\.trendkhabar\.com\/sitemap\.xml/i);
+
+        // /sitemap.xml
+        const sitemapRes = await runRoute('/sitemap.xml');
+        assert.equal(sitemapRes.status, 200);
+        assert.match(sitemapRes.headers.get('Content-Type') || '', /application\/xml/);
+        const sitemapXml = await sitemapRes.text();
+        assert.match(sitemapXml, /<urlset[\s>]/);
+        assert.match(sitemapXml, /<loc>https:\/\/www\.trendkhabar\.com\/<\/loc>/);
+        assert.match(sitemapXml, new RegExp(`<loc>https://www\\.trendkhabar\\.com/post/${articleSlug}</loc>`));
+
+        // /news-sitemap.xml
+        const newsSitemapRes = await runRoute('/news-sitemap.xml');
+        assert.equal(newsSitemapRes.status, 200);
+        assert.match(newsSitemapRes.headers.get('Content-Type') || '', /application\/xml/);
+        const newsSitemapXml = await newsSitemapRes.text();
+        assert.match(newsSitemapXml, /<urlset[\s>]/);
+        assert.match(newsSitemapXml, /<news:news>/);
+        assert.match(newsSitemapXml, new RegExp(`<loc>https://www\\.trendkhabar\\.com/post/${articleSlug}</loc>`));
+
+        assert.equal(secretGetterCalls, 0, 'Public and SEO routes must never invoke Google secret bindings');
+      } finally {
+        resetSeoSnapshotStateForTesting();
+        if (prevCaches === undefined) {
+          delete (globalThis as { caches?: unknown }).caches;
+        } else {
+          (globalThis as { caches?: unknown }).caches = prevCaches;
+        }
       }
     });
   } finally {
