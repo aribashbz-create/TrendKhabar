@@ -17,23 +17,30 @@ const pendingStates = (globalStore.__tkGoogleOAuthPendingStates ??= new Map());
 
 export const OAUTH_STATE_COOKIE_NAME = 'tk_google_oauth_state';
 
-export function getAppUrl(): string {
-  const raw = process.env['APP_URL'] || 'http://localhost:3000';
+export function getAppUrl(env?: Record<string, string | undefined>): string {
+  const fromEnv = env !== undefined ? env['APP_URL'] : process.env['APP_URL'];
+  const raw = (typeof fromEnv === 'string' && fromEnv.trim()) || 'http://localhost:3000';
   return raw.replace(/\/+$/, '');
 }
 
-export function getGoogleOAuthRedirectUri(callbackPath = '/auth/callback'): string {
-  return `${getAppUrl()}${callbackPath}`;
+export function getGoogleOAuthRedirectUri(
+  callbackPath = '/auth/callback',
+  env?: Record<string, string | undefined>,
+): string {
+  return `${getAppUrl(env)}${callbackPath}`;
 }
 
-export function getExpectedOrigin(): string {
-  return new URL(getAppUrl()).origin;
+export function getExpectedOrigin(env?: Record<string, string | undefined>): string {
+  return new URL(getAppUrl(env)).origin;
 }
 
-export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
+export function isAllowedRequestOrigin(
+  originHeader: string | undefined,
+  env?: Record<string, string | undefined>,
+): boolean {
   if (!originHeader) return false;
   try {
-    return originHeader === getExpectedOrigin();
+    return originHeader === getExpectedOrigin(env);
   } catch {
     return false;
   }

@@ -39,6 +39,7 @@ import {
   fetchGa4TrafficSnapshot,
   generatePkcePair,
   loadCachedSeoReport,
+  resolveGoogleEnvConfig,
   runFullSeoSync,
   submitSitemapsToGsc,
 } from './server/googleAnalyticsGsc.ts';
@@ -213,8 +214,8 @@ app.get('/api/admin/google-oauth/url', async (req, res) => {
     res.status(401).json({ error: 'Authorized publisher session required.' });
     return;
   }
-  const clientId = (process.env['GOOGLE_OAUTH_CLIENT_ID'] || '').trim();
-  if (!clientId) {
+  const cfg = resolveGoogleEnvConfig(process.env);
+  if (!cfg.oauthClientId) {
     res.status(500).json({ error: 'GOOGLE_OAUTH_CLIENT_ID is not configured on the server.' });
     return;
   }
@@ -226,8 +227,8 @@ app.get('/api/admin/google-oauth/url', async (req, res) => {
       maxAge: 10 * 60 * 1000,
     });
     const url = buildGoogleOAuthAuthorizationUrl({
-      clientId,
-      redirectUri: getGoogleOAuthRedirectUri('/auth/callback'),
+      clientId: cfg.oauthClientId,
+      redirectUri: getGoogleOAuthRedirectUri('/auth/callback', process.env),
       state,
       codeChallenge: pkce.codeChallenge,
       scopes: GOOGLE_OAUTH_SCOPES,
@@ -256,9 +257,8 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     return;
   }
 
-  const clientId = (process.env['GOOGLE_OAUTH_CLIENT_ID'] || '').trim();
-  const clientSecret = (process.env['GOOGLE_OAUTH_CLIENT_SECRET'] || '').trim();
-  if (!clientId || !clientSecret) {
+  const cfg = resolveGoogleEnvConfig(process.env);
+  if (!cfg.oauthClientId || !cfg.oauthClientSecret) {
     res
       .status(500)
       .type('html')
@@ -268,10 +268,10 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
 
   try {
     const exchanged = await exchangeGoogleOAuthCode({
-      clientId,
-      clientSecret,
+      clientId: cfg.oauthClientId,
+      clientSecret: cfg.oauthClientSecret,
       code,
-      redirectUri: getGoogleOAuthRedirectUri('/auth/callback'),
+      redirectUri: getGoogleOAuthRedirectUri('/auth/callback', process.env),
       codeVerifier: pending.codeVerifier,
     });
     if (!exchanged.refreshToken) {

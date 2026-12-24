@@ -143,7 +143,7 @@ export function classifyGscSubmissionFailure(entry: SitemapSubmissionLogEntry | 
     };
   }
   if (
-    /oauth authentication failed|authentication error|permission denied|invalid_grant|not valid json|missing a valid|private_key/i.test(
+    /oauth authentication failed|service account authentication failed|authentication error|permission denied|invalid_grant|account not found|not valid json|missing a valid|private_key/i.test(
       firstError,
     )
   ) {

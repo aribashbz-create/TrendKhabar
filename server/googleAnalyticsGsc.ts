@@ -26,7 +26,25 @@ const PUBLIC_SITE_REFERER = 'https://www.trendkhabar.com/';
 const CANONICAL_ORIGIN = 'https://www.trendkhabar.com';
 const GA4_PROPERTY_ID_RE = /^\d+$/;
 
+export type RuntimeEnvValue =
+  | string
+  | { get?: () => Promise<string> }
+  | undefined;
+
 export type RuntimeEnvMap = Record<string, string | undefined>;
+export type RuntimeEnvBindingMap = Record<string, RuntimeEnvValue>;
+
+export const GOOGLE_RUNTIME_ENV_KEYS = [
+  'GOOGLE_OAUTH_CLIENT_ID',
+  'GOOGLE_OAUTH_CLIENT_SECRET',
+  'GOOGLE_OAUTH_REFRESH_TOKEN',
+  'GOOGLE_SERVICE_ACCOUNT_JSON',
+  'GA4_PROPERTY_ID',
+  'GA4_MEASUREMENT_ID',
+  'GSC_SITE_URL',
+  'CRON_SECRET',
+  'APP_URL',
+] as const;
 
 export interface ResolvedGoogleSecrets {
   oauthClientId: string;
@@ -67,14 +85,44 @@ export interface GtmDetectionResult {
 }
 
 /**
+ * Resolves a runtime env binding object (including Cloudflare Pages `context.env`,
+ * Proxy-backed env objects, or Cloudflare Secrets Store bindings exposing `.get()`).
+ * Preserves `undefined` when omitted so Node callers explicitly opt in or out of
+ * `process.env` without Cloudflare ever silently falling back to `process.env`.
+ */
+export async function resolveRuntimeEnvMap(
+  env?: RuntimeEnvBindingMap | RuntimeEnvMap,
+): Promise<RuntimeEnvMap | undefined> {
+  if (env === undefined) return undefined;
+  const resolved: RuntimeEnvMap = {};
+  const keys = new Set<string>([...GOOGLE_RUNTIME_ENV_KEYS, ...Object.keys(env)]);
+  for (const key of keys) {
+    const raw = (env as Record<string, RuntimeEnvValue>)[key];
+    if (typeof raw === 'string') {
+      resolved[key] = raw.trim();
+    } else if (raw && typeof raw === 'object' && typeof raw.get === 'function') {
+      try {
+        const secretVal = await raw.get();
+        resolved[key] = typeof secretVal === 'string' ? secretVal.trim() : '';
+      } catch {
+        resolved[key] = '';
+      }
+    } else if (raw === undefined) {
+      resolved[key] = undefined;
+    }
+  }
+  return resolved;
+}
+
+/**
  * Reads a runtime variable from the explicit binding map (Cloudflare Pages `context.env`
  * or Node `process.env` when explicitly passed). Only falls back to `process.env` when
  * `env` is omitted (`undefined`) so Cloudflare Pages Functions never silently mask missing
  * Production bindings with `process.env`.
  */
-function readRuntimeVar(env: RuntimeEnvMap | undefined, key: string): string {
+function readRuntimeVar(env: RuntimeEnvBindingMap | RuntimeEnvMap | undefined, key: string): string {
   if (env !== undefined) {
-    const fromEnv = env[key];
+    const fromEnv = (env as Record<string, RuntimeEnvValue>)[key];
     return typeof fromEnv === 'string' ? fromEnv.trim() : '';
   }
   if (typeof process !== 'undefined' && process.env && typeof process.env[key] === 'string') {
@@ -380,6 +428,22 @@ export async function exchangeGoogleOAuthCode(params: {
   };
 }
 
+function oauthTokenCacheKey(creds: GoogleOAuthCredentials): string {
+  return `oauth|${creds.clientId.trim()}|${keyFingerprint(creds.clientSecret.trim())}|${keyFingerprint(creds.refreshToken.trim())}`;
+}
+
+function evictOAuthAccessTokenCache(creds: GoogleOAuthCredentials): void {
+  tokenCache.delete(oauthTokenCacheKey(creds));
+}
+
+function serviceAccountTokenCacheKey(sa: ParsedServiceAccount, scope: string): string {
+  return `${sa.clientEmail}|${scope}|${keyFingerprint(sa.privateKeyPem)}`;
+}
+
+function evictServiceAccountAccessTokenCache(sa: ParsedServiceAccount, scope: string): void {
+  tokenCache.delete(serviceAccountTokenCacheKey(sa, scope));
+}
+
 export async function getGoogleOAuthRefreshAccessToken(
   creds: GoogleOAuthCredentials,
 ): Promise<string> {
@@ -393,7 +457,7 @@ export async function getGoogleOAuthRefreshAccessToken(
     );
   }
 
-  const cacheKey = `oauth|${clientId}|${keyFingerprint(refreshToken)}`;
+  const cacheKey = oauthTokenCacheKey(creds);
   const cached = tokenCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAtMs - 120_000) {
     return cached.accessToken;
@@ -421,12 +485,19 @@ export async function getGoogleOAuthRefreshAccessToken(
   }
 
   if (!res.ok) {
+    tokenCache.delete(cacheKey);
     const errText = await res.text().catch(() => '');
     const parsedErr = parseGoogleApiError(res.status, errText);
     const kind = res.status === 429 || res.status >= 500 ? 'api_unavailable' : 'invalid_credentials';
-    const hint = /invalid_grant/i.test(errText) || /invalid_grant/i.test(parsedErr)
-      ? ' Refresh token is expired or revoked — re-run scripts/google-oauth-setup.ts and update GOOGLE_OAUTH_REFRESH_TOKEN.'
-      : '';
+    const combinedErr = `${errText} ${parsedErr}`;
+    let hint = '';
+    if (/invalid_grant/i.test(combinedErr)) {
+      hint = ' Refresh token is expired, revoked, or issued for a different Google account/OAuth client — confirm the OAuth consent screen is In production, re-run scripts/google-oauth-setup.ts with the current GOOGLE_OAUTH_CLIENT_ID & GOOGLE_OAUTH_CLIENT_SECRET, and update GOOGLE_OAUTH_REFRESH_TOKEN.';
+    } else if (/unauthorized_client/i.test(combinedErr)) {
+      hint = ' GOOGLE_OAUTH_REFRESH_TOKEN does not match the configured GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET.';
+    } else if (/invalid_client/i.test(combinedErr)) {
+      hint = ' GOOGLE_OAUTH_CLIENT_ID or GOOGLE_OAUTH_CLIENT_SECRET was rejected by Google.';
+    }
     throw new GoogleOAuthError(
       `Google OAuth token refresh failed (${res.status}): ${parsedErr}${hint}`,
       kind,
@@ -583,7 +654,7 @@ export async function getGoogleAccessToken(
   sa: ParsedServiceAccount,
   scope: string,
 ): Promise<string> {
-  const cacheKey = `${sa.clientEmail}|${scope}|${keyFingerprint(sa.privateKeyPem)}`;
+  const cacheKey = serviceAccountTokenCacheKey(sa, scope);
   const cached = tokenCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAtMs - 120_000) {
     return cached.accessToken;
@@ -619,10 +690,14 @@ export async function getGoogleAccessToken(
   }
 
   if (!res.ok) {
+    tokenCache.delete(cacheKey);
     const errText = await res.text().catch(() => '');
     const parsedErr = parseGoogleApiError(res.status, errText);
     const kind = res.status === 429 || res.status >= 500 ? 'api_unavailable' : 'invalid_credentials';
-    throw new GoogleOAuthError(`Google OAuth token exchange failed (${res.status}): ${parsedErr}`, kind, res.status);
+    const hint = /invalid_grant/i.test(`${errText} ${parsedErr}`)
+      ? ' Service account credentials in GOOGLE_SERVICE_ACCOUNT_JSON were rejected (account deleted, disabled, or key revoked). Configure Google OAuth 2.0 secrets or update GOOGLE_SERVICE_ACCOUNT_JSON.'
+      : '';
+    throw new GoogleOAuthError(`Google Service Account token exchange failed (${res.status}): ${parsedErr}${hint}`, kind, res.status);
   }
 
   const tokenData = (await res.json()) as { access_token?: string; expires_in?: number };
@@ -870,11 +945,12 @@ export async function checkGtmContainerForGa4(
 // CONNECTION HEALTH DIAGNOSTICS
 // ============================================================================
 export async function checkGoogleConnectionsHealth(
-  env?: RuntimeEnvMap,
+  env?: RuntimeEnvBindingMap | RuntimeEnvMap,
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null,
 ): Promise<GoogleIntegrationHealth> {
-  const cfg = resolveGoogleEnvConfig(env, settingsFallback);
-  const envDiagnostics = getEnvPresenceDiagnostics(env);
+  const resolvedEnv = await resolveRuntimeEnvMap(env);
+  const cfg = resolveGoogleEnvConfig(resolvedEnv, settingsFallback);
+  const envDiagnostics = getEnvPresenceDiagnostics(resolvedEnv);
   const gtmCheck = await checkGtmContainerForGa4(GTM_CONTAINER_ID, cfg.ga4MeasurementId);
   const effectiveMeasurementId =
     cfg.ga4MeasurementId || gtmCheck.detectedMeasurementIds[0] || '';
@@ -890,6 +966,8 @@ export async function checkGoogleConnectionsHealth(
   let gscPermissionLevel: string | null = null;
   let oauthValid = resolvedAuth.oauthValid;
   let oauthError = resolvedAuth.oauthError;
+  let serviceAccountValid = Boolean(resolvedAuth.sa);
+  let serviceAccountError = resolvedAuth.saError;
 
   if (!resolvedAuth.auth) {
     const missingOrInvalid: ConnectionStatusKind = resolvedAuth.status || 'unconfigured';
@@ -901,10 +979,28 @@ export async function checkGoogleConnectionsHealth(
     const activeAuth = resolvedAuth.auth;
     const actorLabel =
       activeAuth.mode === 'oauth' ? 'Connected Google OAuth account' : `Service account ${activeAuth.sa.clientEmail}`;
+
+    // Verify a real OAuth token refresh upfront before reporting oauthValid=true,
+    // even if GA4_PROPERTY_ID or GSC_SITE_URL validation skips an API check below.
+    let upfrontOAuthFailure: { status: 'invalid_credentials' | 'api_unavailable' | 'error'; message: string } | null = null;
+    if (activeAuth.mode === 'oauth') {
+      try {
+        await getAccessTokenForAuth(activeAuth, GA4_SCOPE);
+      } catch (err) {
+        const classified = classifyThrownGoogleError(err, 'Unable to refresh Google OAuth access token.');
+        upfrontOAuthFailure = classified;
+        oauthValid = false;
+        oauthError = classified.message;
+      }
+    }
+
     // Check GA4
     if (!ga4PropCheck.valid) {
       ga4Status = ga4PropCheck.status;
       ga4Message = ga4PropCheck.message;
+    } else if (upfrontOAuthFailure) {
+      ga4Status = upfrontOAuthFailure.status;
+      ga4Message = upfrontOAuthFailure.message;
     } else {
       try {
         const token = await getAccessTokenForAuth(activeAuth, GA4_SCOPE);
@@ -928,15 +1024,29 @@ export async function checkGoogleConnectionsHealth(
           const classified = classifyGoogleHttpFailure(res.status, apiErr, 'ga4', activeAuth, cfg.ga4PropertyId);
           ga4Status = classified.status;
           ga4Message = classified.message;
+          if (res.status === 401) {
+            if (activeAuth.mode === 'oauth') {
+              evictOAuthAccessTokenCache(activeAuth.oauth);
+              oauthValid = false;
+              oauthError = classified.message;
+            } else {
+              evictServiceAccountAccessTokenCache(activeAuth.sa, GA4_SCOPE);
+              serviceAccountValid = false;
+              serviceAccountError = classified.message;
+            }
+          }
           console.error('[TrendKhabar GA4 Health]', res.status, apiErr);
         }
       } catch (err) {
         const classified = classifyThrownGoogleError(err, 'Unable to reach GA4 Data API.');
         ga4Status = classified.status;
         ga4Message = classified.message;
-        if (activeAuth.mode === 'oauth' && classified.status === 'invalid_credentials') {
+        if (activeAuth.mode === 'oauth') {
           oauthValid = false;
           oauthError = classified.message;
+        } else if (classified.status === 'invalid_credentials') {
+          serviceAccountValid = false;
+          serviceAccountError = classified.message;
         }
         console.error('[TrendKhabar GA4 Health]', ga4Message);
       }
@@ -946,6 +1056,9 @@ export async function checkGoogleConnectionsHealth(
     if (!cfg.gscSiteUrl) {
       gscStatus = 'unconfigured';
       gscMessage = 'GSC_SITE_URL is not set (e.g., sc-domain:trendkhabar.com or https://www.trendkhabar.com/).';
+    } else if (upfrontOAuthFailure) {
+      gscStatus = upfrontOAuthFailure.status;
+      gscMessage = upfrontOAuthFailure.message;
     } else {
       try {
         const token = await getAccessTokenForAuth(activeAuth, GSC_SCOPE);
@@ -971,15 +1084,29 @@ export async function checkGoogleConnectionsHealth(
           const classified = classifyGoogleHttpFailure(res.status, apiErr, 'gsc', activeAuth, cfg.gscSiteUrl);
           gscStatus = classified.status;
           gscMessage = classified.message;
+          if (res.status === 401) {
+            if (activeAuth.mode === 'oauth') {
+              evictOAuthAccessTokenCache(activeAuth.oauth);
+              oauthValid = false;
+              oauthError = classified.message;
+            } else {
+              evictServiceAccountAccessTokenCache(activeAuth.sa, GSC_SCOPE);
+              serviceAccountValid = false;
+              serviceAccountError = classified.message;
+            }
+          }
           console.error('[TrendKhabar GSC Health]', res.status, apiErr);
         }
       } catch (err) {
         const classified = classifyThrownGoogleError(err, 'Unable to reach Search Console API.');
         gscStatus = classified.status;
         gscMessage = classified.message;
-        if (activeAuth.mode === 'oauth' && classified.status === 'invalid_credentials') {
+        if (activeAuth.mode === 'oauth') {
           oauthValid = false;
           oauthError = classified.message;
+        } else if (classified.status === 'invalid_credentials') {
+          serviceAccountValid = false;
+          serviceAccountError = classified.message;
         }
         console.error('[TrendKhabar GSC Health]', gscMessage);
       }
@@ -992,10 +1119,10 @@ export async function checkGoogleConnectionsHealth(
     oauthValid,
     oauthError,
     serviceAccountConfigured,
-    serviceAccountValid: Boolean(resolvedAuth.sa),
+    serviceAccountValid,
     serviceAccountEmail: resolvedAuth.sa?.clientEmail || null,
     serviceAccountProjectId: resolvedAuth.sa?.projectId || null,
-    serviceAccountError: resolvedAuth.saError,
+    serviceAccountError,
     ga4PropertyId: cfg.ga4PropertyId,
     ga4PropertyIdValid: ga4PropCheck.valid,
     ga4MeasurementId: effectiveMeasurementId,
@@ -1030,10 +1157,11 @@ interface Ga4RunReportResponse {
 }
 
 export async function fetchGa4RealtimeSnapshot(
-  env?: RuntimeEnvMap,
+  env?: RuntimeEnvBindingMap | RuntimeEnvMap,
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null,
 ): Promise<Ga4RealtimeSnapshot> {
-  const cfg = resolveGoogleEnvConfig(env, settingsFallback);
+  const resolvedEnv = await resolveRuntimeEnvMap(env);
+  const cfg = resolveGoogleEnvConfig(resolvedEnv, settingsFallback);
   const nowMs = Date.now();
   const resolvedAuth = await resolveGoogleAuth(cfg);
   if (!resolvedAuth.auth) {
@@ -1188,10 +1316,11 @@ export async function fetchGa4RealtimeSnapshot(
 }
 
 export async function fetchGa4TrafficSnapshot(
-  env?: RuntimeEnvMap,
+  env?: RuntimeEnvBindingMap | RuntimeEnvMap,
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null,
 ): Promise<Ga4TrafficSnapshot> {
-  const cfg = resolveGoogleEnvConfig(env, settingsFallback);
+  const resolvedEnv = await resolveRuntimeEnvMap(env);
+  const cfg = resolveGoogleEnvConfig(resolvedEnv, settingsFallback);
   const nowMs = Date.now();
   const emptyPeriods = {
     today: { views: 0, users: 0, sessions: 0 },
@@ -1431,10 +1560,11 @@ function formatUtcYmd(ms: number): string {
 export async function submitSitemapsToGsc(
   baseUrl: string,
   trigger: string,
-  env?: RuntimeEnvMap,
+  env?: RuntimeEnvBindingMap | RuntimeEnvMap,
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null,
 ): Promise<SitemapSubmissionLogEntry> {
-  const cfg = resolveGoogleEnvConfig(env, settingsFallback);
+  const resolvedEnv = await resolveRuntimeEnvMap(env);
+  const cfg = resolveGoogleEnvConfig(resolvedEnv, settingsFallback);
   const origin = (baseUrl || CANONICAL_ORIGIN).replace(/\/+$/, '');
   const feedUrls = [`${origin}/sitemap.xml`, `${origin}/news-sitemap.xml`];
   const timestampMs = Date.now();
@@ -1459,11 +1589,12 @@ export async function submitSitemapsToGsc(
   } catch (err) {
     const statusCode = err instanceof GoogleOAuthError ? err.statusCode : 0;
     const isUnavailable = !(err instanceof GoogleOAuthError) || err.kind === 'api_unavailable';
-    const rawMsg = err instanceof Error ? err.message : 'Google OAuth token exchange failed.';
+    const rawMsg = err instanceof Error ? err.message : 'Google token exchange failed.';
+    const authLabel = auth.mode === 'oauth' ? 'Google OAuth' : 'Google Service Account';
     const reason = isUnavailable
-      ? `Google OAuth temporarily unavailable: ${rawMsg}`
-      : `Google OAuth authentication failed: ${rawMsg}`;
-    console.error(`[TrendKhabar GSC Sitemap Submit] OAuth failed (${trigger}): ${reason}`);
+      ? `${authLabel} temporarily unavailable: ${rawMsg}`
+      : `${authLabel} authentication failed: ${rawMsg}`;
+    console.error(`[TrendKhabar GSC Sitemap Submit] Auth failed (${trigger}): ${reason}`);
     return {
       timestampMs,
       trigger,
@@ -1529,10 +1660,11 @@ interface GscQueryRow {
 }
 
 export async function fetchGscSearchAnalyticsSnapshot(
-  env?: RuntimeEnvMap,
+  env?: RuntimeEnvBindingMap | RuntimeEnvMap,
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null,
 ): Promise<GscSearchAnalyticsSnapshot> {
-  const cfg = resolveGoogleEnvConfig(env, settingsFallback);
+  const resolvedEnv = await resolveRuntimeEnvMap(env);
+  const cfg = resolveGoogleEnvConfig(resolvedEnv, settingsFallback);
   const nowMs = Date.now();
   const emptyTotals = { clicks: 0, impressions: 0, ctr: 0, position: 0 };
 
@@ -1707,10 +1839,11 @@ export async function fetchGscSearchAnalyticsSnapshot(
 }
 
 export async function fetchGscSitemapsStatus(
-  env?: RuntimeEnvMap,
+  env?: RuntimeEnvBindingMap | RuntimeEnvMap,
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null,
 ): Promise<{ status: GscSearchAnalyticsSnapshot['status']; message: string; items: GscSitemapInfo[]; syncedAtMs: number }> {
-  const cfg = resolveGoogleEnvConfig(env, settingsFallback);
+  const resolvedEnv = await resolveRuntimeEnvMap(env);
+  const cfg = resolveGoogleEnvConfig(resolvedEnv, settingsFallback);
   const nowMs = Date.now();
   const resolvedAuth = await resolveGoogleAuth(cfg);
   if (!resolvedAuth.auth || !cfg.gscSiteUrl) {
@@ -1823,10 +1956,11 @@ function classifyInspectionResult(
 export async function inspectRecentArticlesInGsc(
   articles: Array<{ slug: string; title: string; publishedAtMs: number }>,
   baseUrl: string,
-  env?: RuntimeEnvMap,
+  env?: RuntimeEnvBindingMap | RuntimeEnvMap,
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null,
 ): Promise<{ status: GscSearchAnalyticsSnapshot['status']; message: string; items: ArticleInspectionItem[]; syncedAtMs: number }> {
-  const cfg = resolveGoogleEnvConfig(env, settingsFallback);
+  const resolvedEnv = await resolveRuntimeEnvMap(env);
+  const cfg = resolveGoogleEnvConfig(resolvedEnv, settingsFallback);
   const nowMs = Date.now();
 
   const resolvedAuth = await resolveGoogleAuth(cfg);
@@ -2154,13 +2288,13 @@ interface FirestoreAuthOptions {
    * forwarded to the Firestore REST API.
    */
   adminBearerIsVerified?: boolean;
-  env?: RuntimeEnvMap;
+  env?: RuntimeEnvBindingMap | RuntimeEnvMap;
 }
 
 async function resolveFirestoreWriteAuth(
   adminBearerHeader?: string,
   adminBearerIsVerified = false,
-  env?: RuntimeEnvMap,
+  env?: RuntimeEnvBindingMap | RuntimeEnvMap,
 ): Promise<string | null> {
   const verifiedFirebaseIdToken =
     adminBearerIsVerified && adminBearerHeader?.startsWith('Bearer ')
@@ -2169,7 +2303,8 @@ async function resolveFirestoreWriteAuth(
   if (verifiedFirebaseIdToken) {
     return verifiedFirebaseIdToken;
   }
-  const cfg = resolveGoogleEnvConfig(env);
+  const resolvedEnv = await resolveRuntimeEnvMap(env);
+  const cfg = resolveGoogleEnvConfig(resolvedEnv);
   if (!cfg.serviceAccountRaw) return null;
   try {
     const sa = parseServiceAccountJson(cfg.serviceAccountRaw);
@@ -2283,21 +2418,22 @@ export async function runFullSeoSync(opts: {
   baseUrl: string;
   articles: Array<{ slug: string; title: string; publishedAtMs: number }>;
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null;
-  env?: RuntimeEnvMap;
+  env?: RuntimeEnvBindingMap | RuntimeEnvMap;
   adminBearerHeader?: string;
   adminBearerIsVerified?: boolean;
 }): Promise<SeoDashboardReport> {
   const nowMs = Date.now();
+  const resolvedEnv = await resolveRuntimeEnvMap(opts.env);
   const [health, traffic, search, sitemapsRes, inspectionRes, subLogsDoc] = await Promise.all([
-    checkGoogleConnectionsHealth(opts.env, opts.settingsFallback),
-    fetchGa4TrafficSnapshot(opts.env, opts.settingsFallback),
-    fetchGscSearchAnalyticsSnapshot(opts.env, opts.settingsFallback),
-    fetchGscSitemapsStatus(opts.env, opts.settingsFallback),
-    inspectRecentArticlesInGsc(opts.articles, opts.baseUrl, opts.env, opts.settingsFallback),
+    checkGoogleConnectionsHealth(resolvedEnv, opts.settingsFallback),
+    fetchGa4TrafficSnapshot(resolvedEnv, opts.settingsFallback),
+    fetchGscSearchAnalyticsSnapshot(resolvedEnv, opts.settingsFallback),
+    fetchGscSitemapsStatus(resolvedEnv, opts.settingsFallback),
+    inspectRecentArticlesInGsc(opts.articles, opts.baseUrl, resolvedEnv, opts.settingsFallback),
     readSeoReportDocFromFirestore('submission-log', {
       adminBearerHeader: opts.adminBearerHeader,
       adminBearerIsVerified: opts.adminBearerIsVerified,
-      env: opts.env,
+      env: resolvedEnv,
     }),
   ]);
 
@@ -2394,24 +2530,39 @@ function mapConnectionToReportStatus(status: ConnectionStatusKind): ReportSectio
 }
 
 export async function loadCachedSeoReport(opts: {
-  env?: RuntimeEnvMap;
+  env?: RuntimeEnvBindingMap | RuntimeEnvMap;
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null;
   adminBearerHeader?: string;
   adminBearerIsVerified?: boolean;
 }): Promise<SeoDashboardReport> {
-  const health = await checkGoogleConnectionsHealth(opts.env, opts.settingsFallback);
+  const resolvedEnv = await resolveRuntimeEnvMap(opts.env);
+  const scopedOpts = { ...opts, env: resolvedEnv };
+  const health = await checkGoogleConnectionsHealth(resolvedEnv, opts.settingsFallback);
   const [trafficDoc, searchDoc, indexingDoc, sitemapsDoc, subLogDoc] = await Promise.all([
-    readSeoReportDocFromFirestore('traffic', opts),
-    readSeoReportDocFromFirestore('search', opts),
-    readSeoReportDocFromFirestore('indexing', opts),
-    readSeoReportDocFromFirestore('sitemaps', opts),
-    readSeoReportDocFromFirestore('submission-log', opts),
+    readSeoReportDocFromFirestore('traffic', scopedOpts),
+    readSeoReportDocFromFirestore('search', scopedOpts),
+    readSeoReportDocFromFirestore('indexing', scopedOpts),
+    readSeoReportDocFromFirestore('sitemaps', scopedOpts),
+    readSeoReportDocFromFirestore('submission-log', scopedOpts),
   ]);
 
   const mem = getInMemorySeoReport();
 
+  const pickFreshSection = <T extends { status?: string }>(
+    doc: Record<string, unknown> | null,
+    memSection: T | undefined,
+    fallback: T,
+  ): T => {
+    const candidate = (doc as unknown as T | null) || memSection;
+    if (candidate && candidate.status === 'ok') {
+      return candidate;
+    }
+    // Never let stale Firestore error docs override current live health status.
+    return fallback;
+  };
+
   const trafficFallbackStatus = mapConnectionToReportStatus(health.ga4Status);
-  const traffic = (trafficDoc as unknown as Ga4TrafficSnapshot | null) || mem?.traffic || {
+  const traffic = pickFreshSection<Ga4TrafficSnapshot>(trafficDoc, mem?.traffic, {
     status: trafficFallbackStatus,
     message:
       health.ga4Status === 'connected'
@@ -2427,10 +2578,10 @@ export async function loadCachedSeoReport(opts: {
     countries: [],
     devices: [],
     syncedAtMs: 0,
-  };
+  });
 
   const gscFallbackStatus = mapConnectionToReportStatus(health.gscStatus);
-  const search = (searchDoc as unknown as GscSearchAnalyticsSnapshot | null) || mem?.search || {
+  const search = pickFreshSection<GscSearchAnalyticsSnapshot>(searchDoc, mem?.search, {
     status: gscFallbackStatus,
     message:
       health.gscStatus === 'connected'
@@ -2443,9 +2594,9 @@ export async function loadCachedSeoReport(opts: {
     countries: [],
     devices: [],
     syncedAtMs: 0,
-  };
+  });
 
-  const indexing = (indexingDoc as unknown as SeoDashboardReport['indexing'] | null) || mem?.indexing || {
+  const indexing = pickFreshSection<SeoDashboardReport['indexing']>(indexingDoc, mem?.indexing, {
     status: gscFallbackStatus,
     message:
       health.gscStatus === 'connected'
@@ -2453,13 +2604,13 @@ export async function loadCachedSeoReport(opts: {
         : health.gscMessage,
     items: [],
     syncedAtMs: 0,
-  };
+  });
 
   const storedSubs = Array.isArray(subLogDoc?.entries)
     ? (subLogDoc.entries as SitemapSubmissionLogEntry[])
     : getInMemorySubmissionLogs();
 
-  const sitemaps = (sitemapsDoc as unknown as SeoDashboardReport['sitemaps'] | null) || mem?.sitemaps || {
+  const sitemaps = pickFreshSection<SeoDashboardReport['sitemaps']>(sitemapsDoc, mem?.sitemaps, {
     status: gscFallbackStatus,
     message:
       health.gscStatus === 'connected'
@@ -2468,7 +2619,7 @@ export async function loadCachedSeoReport(opts: {
     items: [],
     recentSubmissions: storedSubs,
     syncedAtMs: 0,
-  };
+  });
 
   const syncedAtMs = Math.max(
     traffic.status === 'ok' ? traffic.syncedAtMs || 0 : 0,

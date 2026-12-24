@@ -28,6 +28,8 @@ import {
   submitSitemapsToGsc,
   validateAndImportServiceAccountKey,
 } from '../server/googleAnalyticsGsc.ts';
+import { onRequest } from '../functions/[[path]].ts';
+import firebaseConfig from '../firebase-applet-config.json';
 import { classifyGscSubmissionFailure } from '../src/lib/indexingClient.ts';
 
 function arrayBufferToPem(buf: ArrayBuffer, label: string): string {
@@ -928,6 +930,284 @@ async function main() {
         false,
         'OAuth analytics/webmasters token must never be sent to Firestore REST API',
       );
+    });
+
+    await runTest('All 3 OAuth secrets override legacy Service Account and fail honestly without silent fallback', async () => {
+      const brokenOAuthEnv = {
+        GOOGLE_OAUTH_CLIENT_ID: 'mock-oauth-client-id',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'mock-oauth-client-secret',
+        GOOGLE_OAUTH_REFRESH_TOKEN: '1//revoked-refresh-token',
+        GOOGLE_SERVICE_ACCOUNT_JSON: saFixture.json,
+        GA4_PROPERTY_ID: '570769384',
+        GSC_SITE_URL: 'sc-domain:trendkhabar.com',
+      };
+      let tokenCalls = 0;
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('googletagmanager.com/gtm.js')) {
+          return new Response('', { status: 404 });
+        }
+        if (url.includes('oauth2.googleapis.com/token')) {
+          tokenCalls += 1;
+          return makeJsonResponse({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }, 400);
+        }
+        throw new Error(`Should not call GA4/GSC/SA when OAuth refresh fails: ${url}`);
+      };
+
+      const health = await checkGoogleConnectionsHealth(brokenOAuthEnv);
+      assert.equal(health.authMode, 'oauth');
+      assert.equal(health.oauthConfigured, true);
+      assert.equal(health.oauthValid, false);
+      assert.equal(health.ga4Status, 'invalid_credentials');
+      assert.equal(health.gscStatus, 'invalid_credentials');
+      assert.match(health.oauthError || '', /Google OAuth token refresh failed \(400\)/);
+      assert.equal(tokenCalls, 1, 'Expected single upfront OAuth refresh check without redundant retries in health');
+    });
+
+    await runTest('Service account invalid_grant: account not found sets serviceAccountValid=false with clear Service Account message', async () => {
+      const partialOAuthWithBrokenSaEnv = {
+        GOOGLE_OAUTH_REFRESH_TOKEN: '1//orphan-refresh-token',
+        GOOGLE_SERVICE_ACCOUNT_JSON: saFixture.json,
+        GA4_PROPERTY_ID: '570769384',
+        GSC_SITE_URL: 'sc-domain:trendkhabar.com',
+      };
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('googletagmanager.com/gtm.js')) {
+          return new Response('', { status: 404 });
+        }
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return makeJsonResponse({ error: 'invalid_grant', error_description: 'Invalid grant: account not found' }, 400);
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+
+      const health = await checkGoogleConnectionsHealth(partialOAuthWithBrokenSaEnv);
+      assert.equal(health.authMode, 'service_account');
+      assert.equal(health.oauthConfigured, false);
+      assert.equal(health.oauthValid, false);
+      assert.match(health.oauthError || '', /GOOGLE_OAUTH_CLIENT_ID/);
+      assert.match(health.oauthError || '', /GOOGLE_OAUTH_CLIENT_SECRET/);
+      assert.equal(health.serviceAccountValid, false);
+      assert.match(health.serviceAccountError || '', /Google Service Account token exchange failed \(400\)/);
+      assert.match(health.serviceAccountError || '', /account not found/i);
+      assert.equal(health.ga4Status, 'invalid_credentials');
+      assert.equal(health.gscStatus, 'invalid_credentials');
+    });
+
+    await runTest('OAuth token cache respects clientSecret changes and evicts stale tokens on 401', async () => {
+      let seenSecrets: string[] = [];
+      let failWith401 = false;
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        if (url.includes('googletagmanager.com/gtm.js')) {
+          return new Response('', { status: 404 });
+        }
+        if (url.includes('oauth2.googleapis.com/token')) {
+          const params = new URLSearchParams(String(init?.body || ''));
+          const secret = params.get('client_secret') || '';
+          seenSecrets.push(secret);
+          return makeJsonResponse({ access_token: `ya29.token-for-${secret}`, expires_in: 3600 });
+        }
+        if (url.includes('analyticsdata.googleapis.com')) {
+          if (failWith401) {
+            return makeJsonResponse({ error: { message: 'Invalid Credentials' } }, 401);
+          }
+          return makeJsonResponse({ rows: [{ metricValues: [{ value: '3' }] }] });
+        }
+        if (url.includes('webmasters/v3/sites/')) {
+          if (failWith401) {
+            return makeJsonResponse({ error: { message: 'Invalid Credentials' } }, 401);
+          }
+          return makeJsonResponse({ permissionLevel: 'siteFullUser' });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+
+      const env1 = {
+        GOOGLE_OAUTH_CLIENT_ID: 'client-id-rotate',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'secret-v1',
+        GOOGLE_OAUTH_REFRESH_TOKEN: '1//refresh-rotate',
+        GA4_PROPERTY_ID: '570769384',
+        GSC_SITE_URL: 'sc-domain:trendkhabar.com',
+      };
+      const env2 = {
+        ...env1,
+        GOOGLE_OAUTH_CLIENT_SECRET: 'secret-v2',
+      };
+
+      const h1 = await checkGoogleConnectionsHealth(env1);
+      assert.equal(h1.oauthValid, true);
+      const h2 = await checkGoogleConnectionsHealth(env2);
+      assert.equal(h2.oauthValid, true);
+      assert.deepEqual(seenSecrets, ['secret-v1', 'secret-v2']);
+
+      // Subsequent 401 must mark oauthValid=false and evict cached token
+      failWith401 = true;
+      const h3 = await checkGoogleConnectionsHealth(env2);
+      assert.equal(h3.oauthValid, false);
+      assert.equal(h3.ga4Status, 'invalid_credentials');
+      assert.equal(h3.gscStatus, 'invalid_credentials');
+
+      failWith401 = false;
+      seenSecrets = [];
+      const h4 = await checkGoogleConnectionsHealth(env2);
+      assert.equal(h4.oauthValid, true);
+      assert.deepEqual(seenSecrets, ['secret-v2'], 'Expected evicted OAuth token to refresh after 401');
+    });
+
+    await runTest('loadCachedSeoReport replaces stale Firestore error docs with live health status', async () => {
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('googletagmanager.com/gtm.js')) {
+          return new Response('', { status: 404 });
+        }
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return makeJsonResponse({ access_token: 'ya29.fresh-oauth-token', expires_in: 3600 });
+        }
+        if (url.includes('analyticsdata.googleapis.com')) {
+          return makeJsonResponse({ rows: [{ metricValues: [{ value: '5' }] }] });
+        }
+        if (url.includes('webmasters/v3/sites/')) {
+          return makeJsonResponse({ permissionLevel: 'siteFullUser' });
+        }
+        if (url.includes('firestore.googleapis.com')) {
+          return makeJsonResponse({
+            fields: {
+              data: {
+                mapValue: {
+                  fields: {
+                    status: { stringValue: 'invalid_credentials' },
+                    message: { stringValue: 'Google OAuth token exchange failed (400): invalid_grant: account not found' },
+                  },
+                },
+              },
+            },
+          });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+
+      const report = await loadCachedSeoReport({
+        adminBearerHeader: 'Bearer mock-verified-admin-token',
+        adminBearerIsVerified: true,
+        env: {
+          GOOGLE_OAUTH_CLIENT_ID: 'mock-id',
+          GOOGLE_OAUTH_CLIENT_SECRET: 'mock-secret',
+          GOOGLE_OAUTH_REFRESH_TOKEN: '1//mock-refresh',
+          GA4_PROPERTY_ID: '570769384',
+          GSC_SITE_URL: 'sc-domain:trendkhabar.com',
+        },
+      });
+      assert.equal(report.health.ga4Status, 'connected');
+      assert.equal(report.health.gscStatus, 'connected');
+      assert.equal(report.traffic.status, 'not_synced');
+      assert.equal(report.search.status, 'not_synced');
+      assert.equal(report.indexing.status, 'not_synced');
+      assert.equal(report.sitemaps.status, 'not_synced');
+      assert.doesNotMatch(report.traffic.message, /account not found/i);
+    });
+
+    await runTest('Cloudflare Pages onRequest forwards context.env (including Secrets Store .get() bindings) to /api/admin/seo/health without process.env fallback', async () => {
+      const adminKeys = await crypto.subtle.generateKey(
+        {
+          name: 'RSASSA-PKCS1-v1_5',
+          modulusLength: 2048,
+          publicExponent: new Uint8Array([1, 0, 1]),
+          hash: 'SHA-256',
+        },
+        true,
+        ['sign', 'verify'],
+      );
+      const publicJwk = (await crypto.subtle.exportKey('jwk', adminKeys.publicKey)) as JsonWebKey & { kid?: string };
+      publicJwk.kid = 'test-admin-kid';
+      const nowSec = Math.floor(Date.now() / 1000);
+      const toB64Url = (obj: unknown) =>
+        btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const headerB64 = toB64Url({ alg: 'RS256', typ: 'JWT', kid: 'test-admin-kid' });
+      const payloadB64 = toB64Url({
+        aud: firebaseConfig.projectId,
+        iss: `https://securetoken.google.com/${firebaseConfig.projectId}`,
+        sub: '7FQlZKTEnKUhwy4xnqveyflAJx32',
+        email: 'aribashbz@gmail.com',
+        email_verified: true,
+        iat: nowSec - 10,
+        exp: nowSec + 3600,
+      });
+      const sigBuf = await crypto.subtle.sign(
+        'RSASSA-PKCS1-v1_5',
+        adminKeys.privateKey,
+        new TextEncoder().encode(`${headerB64}.${payloadB64}`),
+      );
+      let sigBin = '';
+      for (const b of new Uint8Array(sigBuf)) sigBin += String.fromCharCode(b);
+      const sigB64 = btoa(sigBin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const adminJwt = `${headerB64}.${payloadB64}.${sigB64}`;
+
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes('securetoken@system.gserviceaccount.com')) {
+          return makeJsonResponse({ keys: [publicJwk] });
+        }
+        if (url.includes('googletagmanager.com/gtm.js')) {
+          return new Response('', { status: 404 });
+        }
+        if (url.includes('firestore.googleapis.com')) {
+          return new Response('Not found', { status: 404 });
+        }
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return makeJsonResponse({ access_token: 'ya29.cf-pages-oauth-token', expires_in: 3600 });
+        }
+        if (url.includes('analyticsdata.googleapis.com')) {
+          return makeJsonResponse({ rows: [{ metricValues: [{ value: '12' }] }] });
+        }
+        if (url.includes('webmasters/v3/sites/')) {
+          return makeJsonResponse({ permissionLevel: 'siteOwner' });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      };
+
+      const prevClientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
+      try {
+        process.env.GOOGLE_OAUTH_CLIENT_ID = 'should-not-leak-from-process-env';
+        const cfRes = await onRequest({
+          request: new Request('https://www.trendkhabar.com/api/admin/seo/health', {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${adminJwt}` },
+          }),
+          env: {
+            GOOGLE_OAUTH_CLIENT_ID: { get: async () => 'cf-secrets-store-client-id' },
+            GOOGLE_OAUTH_CLIENT_SECRET: { get: async () => 'cf-secrets-store-client-secret' },
+            GOOGLE_OAUTH_REFRESH_TOKEN: '1//cf-pages-refresh-token',
+            GA4_PROPERTY_ID: '570769384',
+            GA4_MEASUREMENT_ID: 'G-RL62MVDJCM',
+            GSC_SITE_URL: 'sc-domain:trendkhabar.com',
+            APP_URL: 'https://www.trendkhabar.com',
+            CRON_SECRET: sentinelCronSecret,
+          },
+          next: async () => new Response('Not found', { status: 404 }),
+        });
+        assert.equal(cfRes.status, 200);
+        const body = (await cfRes.json()) as {
+          authMode?: string;
+          oauthConfigured?: boolean;
+          oauthValid?: boolean;
+          ga4Status?: string;
+          gscStatus?: string;
+          envDiagnostics?: Record<string, boolean>;
+        };
+        assert.equal(body.authMode, 'oauth');
+        assert.equal(body.oauthConfigured, true);
+        assert.equal(body.oauthValid, true);
+        assert.equal(body.ga4Status, 'connected');
+        assert.equal(body.gscStatus, 'connected');
+        assert.equal(body.envDiagnostics?.GOOGLE_OAUTH_CLIENT_ID, true);
+        assert.equal(body.envDiagnostics?.GOOGLE_OAUTH_CLIENT_SECRET, true);
+        assert.equal(body.envDiagnostics?.GOOGLE_OAUTH_REFRESH_TOKEN, true);
+      } finally {
+        if (prevClientId === undefined) delete process.env.GOOGLE_OAUTH_CLIENT_ID;
+        else process.env.GOOGLE_OAUTH_CLIENT_ID = prevClientId;
+      }
     });
   } finally {
     globalThis.fetch = origFetch;

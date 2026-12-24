@@ -25,18 +25,21 @@ import {
   verifyAuthorizedFirebaseAdminBearer,
 } from '../server/seoService.ts';
 import {
+  type RuntimeEnvBindingMap,
+  type RuntimeEnvMap,
   appendSitemapSubmissionLog,
   checkGoogleConnectionsHealth,
   fetchGa4RealtimeSnapshot,
   fetchGa4TrafficSnapshot,
   loadCachedSeoReport,
+  resolveRuntimeEnvMap,
   runFullSeoSync,
   submitSitemapsToGsc,
 } from '../server/googleAnalyticsGsc.ts';
 
 type PagesContext = {
   request: Request;
-  env: Record<string, string | undefined>;
+  env: RuntimeEnvBindingMap;
   next: () => Promise<Response>;
   waitUntil?: (promise: Promise<unknown>) => void;
 };
@@ -361,7 +364,7 @@ type CronCaller = 'cron' | 'admin' | null;
 
 async function isAuthorizedCronCaller(
   request: Request,
-  env: Record<string, string | undefined>,
+  env: RuntimeEnvMap,
 ): Promise<CronCaller> {
   const cronSecret = (env.CRON_SECRET || '').trim();
   const authHeader = request.headers.get('Authorization') || '';
@@ -378,7 +381,8 @@ async function isAuthorizedCronCaller(
 }
 
 async function handleApi(context: PagesContext): Promise<Response> {
-  const { request, env } = context;
+  const { request } = context;
+  const env = (await resolveRuntimeEnvMap(context.env)) ?? {};
   const url = new URL(request.url);
   const { pathname } = url;
   const baseUrl = getBaseUrl(request, env);
@@ -758,7 +762,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
 const CANONICAL_ORIGIN = 'https://www.trendkhabar.com';
 
-function getBaseUrl(request: Request, env: Record<string, string | undefined>): string {
+function getBaseUrl(request: Request, env: RuntimeEnvMap): string {
   const requestUrl = new URL(request.url);
   const hostname = requestUrl.hostname.toLowerCase();
 
@@ -833,7 +837,8 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   if (pathname === '/api' || pathname.startsWith('/api/')) return handleApi(context);
   if (request.method !== 'GET' && request.method !== 'HEAD') return context.next();
 
-  const baseUrl = getBaseUrl(request, context.env);
+  const resolvedEnv = (await resolveRuntimeEnvMap(context.env)) ?? {};
+  const baseUrl = getBaseUrl(request, resolvedEnv);
   if (pathname === '/robots.txt') {
     const body = buildRobotsTxt(baseUrl);
     return new Response(request.method === 'HEAD' ? null : body, {
@@ -1071,7 +1076,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       : '';
     let html = inMemoryHtmlKey ? getCachedSsrHtml(inMemoryHtmlKey) : null;
     if (!html) {
-      html = await injectSeoIntoHtml(rawHtml, `${pathname}${url.search}`, baseUrl, snapshot, !exists, context.env);
+      html = await injectSeoIntoHtml(rawHtml, `${pathname}${url.search}`, baseUrl, snapshot, !exists, resolvedEnv);
       if (inMemoryHtmlKey && html) {
         setCachedSsrHtml(inMemoryHtmlKey, html);
       }

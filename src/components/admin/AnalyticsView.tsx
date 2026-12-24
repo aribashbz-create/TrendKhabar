@@ -455,6 +455,16 @@ export function AnalyticsView({
     return articles.reduce((sum, a) => sum + (a.viewsCount || 0), 0);
   }, [articles]);
 
+  const oauthAnyConfigured = useMemo(
+    () =>
+      Boolean(
+        health?.envDiagnostics?.GOOGLE_OAUTH_CLIENT_ID ||
+          health?.envDiagnostics?.GOOGLE_OAUTH_CLIENT_SECRET ||
+          health?.envDiagnostics?.GOOGLE_OAUTH_REFRESH_TOKEN,
+      ),
+    [health],
+  );
+
   const healthIssues = useMemo(() => {
     const issues: string[] = [];
     if (healthError) {
@@ -462,17 +472,20 @@ export function AnalyticsView({
     }
     if (!health) return issues;
     const usingOAuth = health.authMode === 'oauth' || Boolean(health.oauthConfigured);
-    if (usingOAuth) {
+    if (usingOAuth || oauthAnyConfigured) {
       if (health.oauthValid === false) {
-        issues.push(health.oauthError || 'Google OAuth 2.0 credentials are invalid or revoked.');
+        issues.push(health.oauthError || 'Google OAuth 2.0 credentials are invalid or incomplete.');
       }
-    } else if (!health.serviceAccountConfigured) {
-      issues.push(
-        health.oauthError ||
-          'Configure Google OAuth 2.0 secrets (GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, GOOGLE_OAUTH_REFRESH_TOKEN) or legacy GOOGLE_SERVICE_ACCOUNT_JSON.',
-      );
-    } else if (health.serviceAccountValid === false) {
-      issues.push(health.serviceAccountError || 'GOOGLE_SERVICE_ACCOUNT_JSON is invalid.');
+    }
+    if (!usingOAuth) {
+      if (!health.serviceAccountConfigured) {
+        issues.push(
+          health.oauthError ||
+            'Configure Google OAuth 2.0 secrets (GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, GOOGLE_OAUTH_REFRESH_TOKEN) or legacy GOOGLE_SERVICE_ACCOUNT_JSON.',
+        );
+      } else if (health.serviceAccountValid === false) {
+        issues.push(health.serviceAccountError || 'GOOGLE_SERVICE_ACCOUNT_JSON is invalid.');
+      }
     }
     if (health.ga4Status !== 'connected') {
       issues.push(health.ga4Message || 'GA4 property is not connected.');
@@ -481,7 +494,7 @@ export function AnalyticsView({
       issues.push(health.gscMessage || 'Search Console property is not connected.');
     }
     return Array.from(new Set(issues));
-  }, [health, healthError]);
+  }, [health, healthError, oauthAnyConfigured]);
 
   const ga4TrafficOk = report?.traffic.status === 'ok';
   const gscSearchOk = report?.search.status === 'ok';
@@ -648,7 +661,7 @@ export function AnalyticsView({
                 Google Services Connection Health
               </h3>
               <p className="text-xs text-[#6E6E73]">
-                Server-side service account credentials &amp; permissions status.
+                Server-side Google OAuth 2.0 / service account credentials &amp; permissions status.
               </p>
             </div>
           </div>
@@ -676,6 +689,11 @@ export function AnalyticsView({
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#DC2626]">
                   <XCircle className="w-3.5 h-3.5" />
                   <span>OAuth Invalid</span>
+                </span>
+              ) : health?.serviceAccountConfigured && health.serviceAccountValid !== false && oauthAnyConfigured ? (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B45309]">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>OAuth Incomplete (SA Fallback)</span>
                 </span>
               ) : health?.serviceAccountConfigured && health.serviceAccountValid !== false ? (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
