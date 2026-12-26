@@ -8,6 +8,7 @@
  * Run with: npx tsx scripts/performance-caching.test.ts
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import { onRequest } from '../functions/[[path]].ts';
@@ -254,11 +255,20 @@ function makePagesCtx(url: string, opts?: { method?: string; headers?: Record<st
       body: opts?.body,
     }),
     env: opts?.env || {},
-    next: async () =>
-      new Response(SAMPLE_SHELL_HTML, {
+    next: async () => {
+      // Cloudflare Pages serves public/ assets before the SPA fallback.
+      // Mirror the committed security.txt static asset in this test context.
+      if (new URL(url).pathname === '/.well-known/security.txt') {
+        return new Response(readFileSync('public/.well-known/security.txt', 'utf8'), {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
+      }
+      return new Response(SAMPLE_SHELL_HTML, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      }),
+      });
+    },
     waitUntil: () => {},
   };
 }
