@@ -13,6 +13,7 @@ import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import { onRequest } from '../functions/[[path]].ts';
 import {
   FirestoreQuotaError,
+  buildRobotsTxt,
   routeExistsInSnapshot,
   clearUploadedImageCacheForTesting,
   fetchUploadedImageDoc,
@@ -1341,6 +1342,12 @@ async function main() {
       const phpAlias = await onRequest(makePagesCtx('http://www.trendkhabar.com/index.php'));
       assert.equal(phpAlias.status, 301);
       assert.equal(phpAlias.headers.get('Location'), 'https://www.trendkhabar.com/');
+    });
+
+    await runTest('Robots policy excludes Cloudflare utility endpoints but allows image transformations', () => {
+      const robots = buildRobotsTxt();
+      assert.match(robots, /Allow: \/cdn-cgi\/image\//);
+      assert.equal((robots.match(/Disallow: \/cdn-cgi\//g) || []).length, 4);
     });
 
     await runTest('SEO route matching is case-insensitive and supports encoded article/category slugs', () => {
