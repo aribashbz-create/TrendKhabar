@@ -2021,7 +2021,8 @@ export function routeExistsInSnapshot(
   snap: PublicCatalogSnapshot,
 ): boolean {
   const clean = rawPathname.split('?')[0] || '/';
-  const pathname = clean.length > 1 ? clean.replace(/\/+$/, '') : clean || '/';
+  const decodedPath = safeDecodeSegment(clean);
+  const pathname = (decodedPath.length > 1 ? decodedPath.replace(/\/+$/, '') : decodedPath || '/').toLowerCase();
   if (
     [
       '/',
@@ -2044,13 +2045,13 @@ export function routeExistsInSnapshot(
   const articleMatch = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
   if (articleMatch) {
     const slug = safeDecodeSegment(articleMatch[1] || '').toLowerCase();
-    return snap.posts.some((post) => post.slug === slug);
+    return snap.posts.some((post) => post.slug.trim().toLowerCase() === slug);
   }
 
   const categoryMatch = pathname.match(/^\/category\/([^/]+)$/);
   if (categoryMatch) {
     const slug = safeDecodeSegment(categoryMatch[1] || '').toLowerCase();
-    return snap.categories.some((cat) => cat.slug === slug);
+    return snap.categories.some((cat) => cat.slug.trim().toLowerCase() === slug);
   }
 
   const authorMatch = pathname.match(/^\/author\/([^/]+)$/);
