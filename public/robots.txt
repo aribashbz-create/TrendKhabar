@@ -12,6 +12,8 @@ User-agent: Googlebot
 Allow: /
 Allow: /assets/
 Allow: /api/media/
+Allow: /cdn-cgi/image/
+Disallow: /cdn-cgi/
 Disallow: /admin/
 Disallow: /api/
 
