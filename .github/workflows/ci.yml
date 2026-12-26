@@ -38,6 +38,9 @@ jobs:
       - name: Google Analytics and Search Console integration tests
         run: bun run test:google-integrations
 
+      - name: Route, caching, and SEO regression tests
+        run: bun scripts/performance-caching.test.ts
+
       - name: TypeScript check
         run: bun run typecheck
 
