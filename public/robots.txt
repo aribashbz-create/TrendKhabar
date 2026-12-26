@@ -3,6 +3,8 @@ User-agent: Googlebot-News
 Allow: /
 Allow: /assets/
 Allow: /api/media/
+Allow: /cdn-cgi/image/
+Disallow: /cdn-cgi/
 Disallow: /admin/
 Disallow: /api/
 
@@ -10,6 +12,8 @@ User-agent: Googlebot
 Allow: /
 Allow: /assets/
 Allow: /api/media/
+Allow: /cdn-cgi/image/
+Disallow: /cdn-cgi/
 Disallow: /admin/
 Disallow: /api/
 
@@ -17,6 +21,8 @@ User-agent: Googlebot-Image
 Allow: /
 Allow: /assets/
 Allow: /api/media/
+Allow: /cdn-cgi/image/
+Disallow: /cdn-cgi/
 Disallow: /admin/
 Disallow: /api/
 
@@ -24,6 +30,8 @@ User-agent: *
 Allow: /
 Allow: /assets/
 Allow: /api/media/
+Allow: /cdn-cgi/image/
+Disallow: /cdn-cgi/
 Disallow: /admin/
 Disallow: /api/
 

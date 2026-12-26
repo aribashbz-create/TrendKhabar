@@ -81,6 +81,10 @@ app.use((req, res, next) => {
     rawPath !== '/auth/callback/' &&
     !/\.(?:xml|txt)\/$/i.test(rawPath);
   const normalizedPath = hasTrailingSlash ? rawPath.replace(/\/+$/, '') || '/' : rawPath;
+  if ((req.method === 'GET' || req.method === 'HEAD') && /^\/(?:index\.php|home)\/?$/i.test(rawPath)) {
+    res.redirect(301, `${CANONICAL_ORIGIN}/`);
+    return;
+  }
   const isAdminCaseMismatch =
     /^\/admin(?:\/|$)/i.test(normalizedPath) && normalizedPath !== normalizedPath.toLowerCase();
   const canonicalPath = isAdminCaseMismatch ? normalizedPath.toLowerCase() : normalizedPath;

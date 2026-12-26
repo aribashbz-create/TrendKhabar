@@ -8,11 +8,14 @@
  * Run with: npx tsx scripts/performance-caching.test.ts
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import { onRequest } from '../functions/[[path]].ts';
 import {
   FirestoreQuotaError,
+  buildRobotsTxt,
+  routeExistsInSnapshot,
   clearUploadedImageCacheForTesting,
   fetchUploadedImageDoc,
   getCachedSsrHtml,
@@ -252,11 +255,20 @@ function makePagesCtx(url: string, opts?: { method?: string; headers?: Record<st
       body: opts?.body,
     }),
     env: opts?.env || {},
-    next: async () =>
-      new Response(SAMPLE_SHELL_HTML, {
+    next: async () => {
+      // Cloudflare Pages serves public/ assets before the SPA fallback.
+      // Mirror the committed security.txt static asset in this test context.
+      if (new URL(url).pathname === '/.well-known/security.txt') {
+        return new Response(readFileSync('public/.well-known/security.txt', 'utf8'), {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
+      }
+      return new Response(SAMPLE_SHELL_HTML, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      }),
+      });
+    },
     waitUntil: () => {},
   };
 }
@@ -1329,6 +1341,46 @@ async function main() {
         delete (globalThis as { __mockFirestore?: unknown }).__mockFirestore;
         await vite.close();
       }
+    });
+
+
+    await runTest('Legacy homepage aliases redirect to canonical homepage without intermediate /home 404', async () => {
+      const homeAlias = await onRequest(makePagesCtx('https://www.trendkhabar.com/home/'));
+      assert.equal(homeAlias.status, 301);
+      assert.equal(homeAlias.headers.get('Location'), 'https://www.trendkhabar.com/');
+
+      const phpAlias = await onRequest(makePagesCtx('http://www.trendkhabar.com/index.php'));
+      assert.equal(phpAlias.status, 301);
+      assert.equal(phpAlias.headers.get('Location'), 'https://www.trendkhabar.com/');
+    });
+
+    await runTest('Robots policy excludes Cloudflare utility endpoints but allows image transformations', () => {
+      const robots = buildRobotsTxt();
+      assert.match(robots, /Allow: \/cdn-cgi\/image\//);
+      assert.equal((robots.match(/Disallow: \/cdn-cgi\//g) || []).length, 4);
+    });
+
+    await runTest('SEO route matching is case-insensitive and supports encoded article/category slugs', () => {
+      const snapshot = {
+        fetchedAtMs: Date.now(),
+        settings: { defaultAuthorName: 'Tariq Mahmood' },
+        categories: [{ id: 'opinion', slug: 'Opinion', name: 'Opinion', description: '', displayOrder: 1 }],
+        navigation: [],
+        posts: [{
+          id: 'global-markets-recovery',
+          slug: 'Global-Markets-Recovery',
+          title: 'Global Markets Recovery',
+          authorName: 'Tariq Mahmood',
+          authorBio: '',
+          authorPhoto: '',
+        }],
+      } as unknown as Parameters<typeof routeExistsInSnapshot>[1];
+
+      assert.equal(routeExistsInSnapshot('/post/global-markets-recovery', snapshot), true);
+      assert.equal(routeExistsInSnapshot('/post/GLOBAL-MARKETS-RECOVERY?utm_source=gsc', snapshot), true);
+      assert.equal(routeExistsInSnapshot('/category/opinion', snapshot), true);
+      assert.equal(routeExistsInSnapshot('/category/%6fpinion/', snapshot), true);
+      assert.equal(routeExistsInSnapshot('/post/nonexistent-story', snapshot), false);
     });
 
     // 15. Comparable Firestore reads BEFORE vs AFTER measurement scenario
