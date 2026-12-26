@@ -807,6 +807,12 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     url.pathname !== '/auth/callback/' &&
     !/\.(?:xml|txt)$/i.test(pathname);
 
+  // Legacy PHP/WordPress homepage URLs should consolidate to the canonical root.
+  // Email-protection URLs are handled as Cloudflare platform endpoints below.
+  if ((request.method === 'GET' || request.method === 'HEAD') && /^\/(?:index\.php|home)$/i.test(pathname)) {
+    return Response.redirect('https://www.trendkhabar.com/', 301);
+  }
+
   const isAdminCaseMismatch =
     /^\/admin(?:\/|$)/i.test(pathname) && pathname !== pathname.toLowerCase();
   const canonicalPathname = isAdminCaseMismatch ? pathname.toLowerCase() : pathname;
