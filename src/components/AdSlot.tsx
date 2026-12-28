@@ -17,7 +17,7 @@ function isSponsorBannerLiveClient(banner: SponsorBanner, nowMs = Date.now()): b
   return true;
 }
 
-const PLACEHOLDER_SPONSOR_TITLE_RE = /^(?:ad\\s*slot|advertisement\\s*slot|placeholder|reserved)$/i;
+const PLACEHOLDER_SPONSOR_TITLE_RE = /^(?:ad\s*slot|advertisement\s*slot|placeholder|reserved)$/i;
 
 function isUsableSponsorImageUrl(raw: string): boolean {
   const value = raw.trim();
