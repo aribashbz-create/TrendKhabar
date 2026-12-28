@@ -116,7 +116,11 @@ export interface SupabaseSyncOutcome {
 function buildSupabaseApiKeyHeaders(serviceRoleKey: string): Record<string, string> {
   const key = serviceRoleKey.trim();
   if (!key || key.startsWith('sb_publishable_')) {
-    throw new Error('SUPABASE_SERVICE_ROLE_KEY must be a server-side Supabase secret key or legacy service_role key.');
+    throw new SupabaseAdapterError(
+      'unconfigured',
+      'SUPABASE_SERVICE_ROLE_KEY must be a server-side Supabase secret key or legacy service_role key.',
+      503,
+    );
   }
   return key.startsWith('sb_secret_')
     ? { apikey: key }
