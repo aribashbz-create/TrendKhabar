@@ -20,12 +20,13 @@
  *      npx tsx scripts/migrate-firebase-storage-to-supabase.ts --source-manifest=.firebase-storage-manifest.json --dry-run
  *
  *   2. Inventory & dry-run directly from Firebase Storage (read-only):
- *      GOOGLE_SERVICE_ACCOUNT_JSON="$(cat sa.json)" \
+ *      GOOGLE_ACCESS_TOKEN="$(gcloud auth print-access-token)" \
  *        npx tsx scripts/migrate-firebase-storage-to-supabase.ts --source=firebase-storage --dry-run --export-refs=.firestore-export-reviewed.json
+ *      (Alternatively, use GOOGLE_SERVICE_ACCOUNT_JSON for a read-only service account.)
  *
  *   3. Execute live migration (ONLY after verifying Supabase Storage bucket & policies):
  *      SUPABASE_URL="..." SUPABASE_SERVICE_ROLE_KEY="..." SUPABASE_STORAGE_BUCKET="media" \
- *      GOOGLE_SERVICE_ACCOUNT_JSON="$(cat sa.json)" \
+ *      GOOGLE_ACCESS_TOKEN="$(gcloud auth print-access-token)" \
  *        npx tsx scripts/migrate-firebase-storage-to-supabase.ts --source=firebase-storage --execute --bucket-verified --resume
  */
 
@@ -72,6 +73,8 @@ export interface StorageMigrationOptions {
   supabaseServiceRoleKey?: string;
   supabaseBucket?: string;
   serviceAccountJson?: string;
+  /** Existing short-lived OAuth token from an authenticated gcloud session. */
+  accessToken?: string;
   fetchImpl?: typeof fetch;
   logger?: (line: string) => void;
 }
@@ -428,7 +431,7 @@ export async function runFirebaseStorageToSupabaseMigration(
     supabaseServiceKey = options.supabaseServiceRoleKey.trim();
   }
 
-  let accessToken = '';
+  let accessToken = options.accessToken?.trim() || '';
   let objects: FirebaseStorageObjectMeta[] = [];
   if (options.source === 'manifest') {
     if (localManifestOverride) {
@@ -441,10 +444,14 @@ export async function runFirebaseStorageToSupabaseMigration(
       throw new Error('Provide --source-manifest=<path> when using --source=manifest.');
     }
   } else {
-    if (!options.serviceAccountJson) {
-      throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON is required when using --source=firebase-storage.');
+    if (!accessToken) {
+      if (!options.serviceAccountJson) {
+        throw new Error(
+          'Provide GOOGLE_ACCESS_TOKEN from an authenticated gcloud session or GOOGLE_SERVICE_ACCOUNT_JSON for a read-only service account.',
+        );
+      }
+      accessToken = await mintReadonlyStorageToken(options.serviceAccountJson, fetchImpl);
     }
-    accessToken = await mintReadonlyStorageToken(options.serviceAccountJson, fetchImpl);
     objects = await listFirebaseStorageObjectsReadonly(
       firebaseBucket,
       accessToken,
@@ -646,6 +653,7 @@ function parseCliArgs(argv: string[]): StorageMigrationOptions {
     supabaseServiceRoleKey: process.env['SUPABASE_SERVICE_ROLE_KEY'],
     supabaseBucket: process.env['SUPABASE_STORAGE_BUCKET'] || DEFAULT_SUPABASE_BUCKET,
     serviceAccountJson: process.env['GOOGLE_SERVICE_ACCOUNT_JSON'],
+    accessToken: process.env['GOOGLE_ACCESS_TOKEN'],
   };
 }
 
