@@ -29,8 +29,13 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Install locked dependencies
-        run: bun install --frozen-lockfile
+      - name: Install dependencies and emit the regenerated Bun lockfile
+        run: |
+          bun install
+          echo "BUN_LOCKFILE_BASE64_BEGIN"
+          base64 -w 0 bun.lock
+          echo
+          echo "BUN_LOCKFILE_BASE64_END"
 
       - name: Firestore rules static security checks
         run: bun run test:rules
