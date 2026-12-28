@@ -493,9 +493,12 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           ga4_measurement_id: asString(d.ga4MeasurementId),
           gsc_verification_tag: asString(d.gscVerificationTag),
           gsc_site_url: asString(d.gscSiteUrl),
-          default_author_name: asNullableString(d.defaultAuthorName),
-          default_author_bio: asNullableString(d.defaultAuthorBio),
-          default_author_photo: asNullableString(d.defaultAuthorPhoto),
+          // These Supabase columns are NOT NULL with empty-string defaults.
+          // The Firestore settings/site export omits these optional fields, so
+          // explicitly map absent/null source values to empty strings.
+          default_author_name: asString(d.defaultAuthorName),
+          default_author_bio: asString(d.defaultAuthorBio),
+          default_author_photo: asString(d.defaultAuthorPhoto),
           updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.settings.knownSourceFields),
