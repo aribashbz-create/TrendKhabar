@@ -1266,7 +1266,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
   const rawHtml = await assetResponse.text();
   if (!snapshot) {
-    if (pathname.startsWith('/post/')) {
+    if (/^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\//i.test(pathname)) {
       return applySecurityHeaders(
         new Response(request.method === 'HEAD' ? null : buildTemporaryUnavailableHtml(pathname), {
           status: 503,
