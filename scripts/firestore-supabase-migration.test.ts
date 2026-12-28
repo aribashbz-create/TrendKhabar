@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -251,6 +252,78 @@ async function main() {
     const settingsRep = report.collections.find((c) => c.collection === 'settings')!;
     assert.equal(settingsRep.warningCount, 3); // missing optional SEO env keys flagged
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await runTest('Read-only export-only mode writes all collections to a 0600 local JSON backup without Supabase credentials', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(process.cwd(), '.tmp-firestore-export-'));
+    const exportRelativePath = path.relative(process.cwd(), path.join(tmpDir, 'firestore-export.json'));
+    const keyPair = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    let tokenRequests = 0;
+    let firestoreQueries = 0;
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'https://oauth2.googleapis.com/token') {
+        tokenRequests += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ access_token: 'test-readonly-token' }),
+          text: async () => '',
+        } as Response;
+      }
+      assert.ok(url.startsWith('https://firestore.googleapis.com/v1/projects/test-project/'));
+      assert.ok(url.endsWith(':runQuery'));
+      firestoreQueries += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [],
+        text: async () => '',
+      } as Response;
+    }) as typeof fetch;
+
+    try {
+      const report = await runFirestoreToSupabaseMigration({
+        source: 'firestore',
+        exportOnly: true,
+        exportOut: exportRelativePath,
+        dryRun: false,
+        execute: false,
+        schemaVerified: false,
+        resume: false,
+        batchSize: 20,
+        pageSize: 200,
+        maxRetries: 0,
+        retryBaseDelayMs: 1,
+        statePath: path.join(path.basename(tmpDir), 'state.json'),
+        reportPath: '',
+        collections: [...FIRESTORE_COLLECTIONS],
+        serviceAccountJson: JSON.stringify({
+          client_email: 'migration-reader@test-project.iam.gserviceaccount.com',
+          private_key: keyPair.privateKey,
+          token_uri: 'https://oauth2.googleapis.com/token',
+        }),
+        firestoreProjectId: 'test-project',
+        firestoreDatabaseId: '(default)',
+        fetchImpl: mockFetch,
+        logger: () => {},
+      });
+      const absoluteExportPath = path.join(process.cwd(), exportRelativePath);
+      const saved = JSON.parse(fs.readFileSync(absoluteExportPath, 'utf8'));
+      assert.equal(report.mode, 'dry-run');
+      assert.equal(report.totals.importedCount, 0);
+      assert.equal(report.totals.failedCount, 0);
+      assert.equal(tokenRequests, 1);
+      assert.equal(firestoreQueries, FIRESTORE_COLLECTIONS.length);
+      assert.deepEqual(Object.keys(saved), [...FIRESTORE_COLLECTIONS]);
+      assert.equal(fs.statSync(absoluteExportPath).mode & 0o777, 0o600);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   await runTest('Safety gate refuses --execute without --schema-verified', async () => {
