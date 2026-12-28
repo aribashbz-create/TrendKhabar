@@ -372,9 +372,12 @@ async function main() {
       assert.equal(report.totals.sourceCount, 1);
       assert.equal(report.totals.importedCount, 0);
       const exported = JSON.parse(fs.readFileSync(outputPath, 'utf8')) as LocalExportData;
-      assert.equal(exported.posts?.[0]?.id, 'cloud-shell-export-test');
-      assert.equal(exported.posts?.[0]?.data.title, 'Cloud Shell Export Test');
-      assert.equal(exported.posts?.[0]?.createTime, '2026-12-28T08:00:00.000Z');
+      const exportedPost = exported.posts?.[0] as
+        | { id: string; data: Record<string, unknown>; createTime?: string }
+        | undefined;
+      assert.equal(exportedPost?.id, 'cloud-shell-export-test');
+      assert.equal(exportedPost?.data.title, 'Cloud Shell Export Test');
+      assert.equal(exportedPost?.createTime, '2026-12-28T08:00:00.000Z');
     } finally {
       if (fs.existsSync(outputPath)) fs.rmSync(outputPath);
     }
