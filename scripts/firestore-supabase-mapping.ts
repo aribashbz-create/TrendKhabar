@@ -666,7 +666,6 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
       const d = doc.data;
       return {
         row: {
-          id: doc.id,
           uid: asString(d.uid, doc.id),
           email: asString(d.email),
           display_name: asString(d.displayName),
