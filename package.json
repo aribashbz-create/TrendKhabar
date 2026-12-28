@@ -12,7 +12,9 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test:rules": "bun firestore.rules.test.ts",
-    "test:google-integrations": "tsx scripts/google-integrations.test.ts"
+    "test:google-integrations": "tsx scripts/google-integrations.test.ts",
+    "test:supabase-migration": "tsx scripts/firestore-supabase-migration.test.ts",
+    "migrate:supabase": "tsx scripts/migrate-firestore-to-supabase.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",

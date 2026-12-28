@@ -7,3 +7,8 @@ coverage/
 .env*
 !.env.example
 .google-oauth-credentials.local.json
+.supabase-migration-state.json
+.supabase-migration-report.json
+.supabase-credentials.local.json
+.firestore-export*.json
+
