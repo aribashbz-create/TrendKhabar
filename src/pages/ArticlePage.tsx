@@ -36,6 +36,8 @@ export function ArticlePage({
   const [trendingFallback, setTrendingFallback] = useState<Article[]>([]);
   const [loading, setLoading] = useState(ssrArticle === undefined);
   const [notFound, setNotFound] = useState(ssrArticle === null);
+  const [loadError, setLoadError] = useState('');
+  const [retryCount, setRetryCount] = useState(0);
   const [copied, setCopied] = useState(false);
   const [authUser, setAuthUser] = useState<PublicAuthUser | null>(null);
   const [bookmarked, setBookmarked] = useState(false);
@@ -80,7 +82,13 @@ export function ArticlePage({
   }, [authUser, data?.article?.slug, runtime]);
 
   useEffect(() => {
-    if (!runtime.getArticleBySlug) return;
+    if (!runtime.getArticleBySlug) {
+      if (ssrArticle === undefined) {
+        setLoading(false);
+        setLoadError('The story service is not ready. Please retry in a moment.');
+      }
+      return;
+    }
     let active = true;
     const hasMatchingSsr =
       ssrData?.route.kind === 'article' && ssrData.route.slug === slug && ssrData.route.data !== undefined;
@@ -111,6 +119,7 @@ export function ArticlePage({
 
     setLoading(true);
     setNotFound(false);
+    setLoadError('');
 
     Promise.all([
       runtime.getArticleBySlug(slug),
@@ -151,7 +160,13 @@ export function ArticlePage({
         }
       })
       .catch(() => {
-        if (active && !hasMatchingSsr) setNotFound(true);
+        if (active && !hasMatchingSsr) {
+          // A failed Firestore/network request is not proof that the article is missing.
+          // Keep transient service failures out of the public 404 state.
+          setData(null);
+          setNotFound(false);
+          setLoadError('We could not load this story right now. Check your connection and try again.');
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -159,7 +174,7 @@ export function ArticlePage({
     return () => {
       active = false;
     };
-  }, [slug, runtime, ssrData]);
+  }, [slug, runtime, ssrData, retryCount]);
 
   useEffect(() => {
     if (!data?.article) return;
@@ -233,6 +248,43 @@ export function ArticlePage({
         </div>
         <div className="lg:col-span-4 space-y-6">
           <div className="h-72 bg-black/5 rounded-3xl animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    const unavailableSeo = buildNotFoundSeo('article', slug, bootstrap?.settings, ssrData?.origin);
+    return (
+      <div className="max-w-2xl mx-auto px-4 py-24 text-center" aria-live="polite">
+        <SeoHead seo={unavailableSeo} />
+        <p className="text-xs font-bold uppercase tracking-widest text-[#F62970] mb-3">
+          Temporary Service Issue
+        </p>
+        <h1 className="font-headline text-[36px] font-black text-[#17152B] mb-3">
+          Story Temporarily Unavailable
+        </h1>
+        <p className="text-[17px] text-[#777489] mb-7">
+          The story could not be retrieved. This is not a missing-page result; please retry shortly.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setLoadError('');
+              setLoading(true);
+              setRetryCount((count) => count + 1);
+            }}
+            className="aurora-cta-btn inline-block px-7 py-3.5 rounded-full text-xs font-bold uppercase tracking-wider"
+          >
+            Try Again
+          </button>
+          <Link
+            to="/"
+            className="inline-block px-7 py-3.5 rounded-full text-xs font-bold uppercase tracking-wider border border-black/10 text-[#17152B]"
+          >
+            Return to Front Page
+          </Link>
         </div>
       </div>
     );
