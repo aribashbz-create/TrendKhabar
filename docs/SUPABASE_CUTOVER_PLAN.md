@@ -23,13 +23,47 @@
 
 Use the connected platform secret manager or authorized runtime bindings only. Do not ask for secrets in chat and do not commit them. The application can generate non-secret IDs, slugs, timestamps, and a random CRON_SECRET automatically, but it cannot manufacture Google OAuth authorization or cloud-provider credentials. If the connected environment has no authorized secret-manager access, stop at that gate and report only the names of missing secret bindings. Do not invent values or claim the automation is live.
 
-## Current blockers verified on 2026-12-28
+## Phase-1 import completed and verified — 2026-12-28
 
-- Supabase project schema exists (18 public tables); all 18 were empty at last inspection.
-- RLS is enabled on all 18 tables. A restrictive deny-by-default policy is now installed for anon/authenticated roles on every table; verified Firebase-authenticated server routes must use server-side Supabase credentials.
-- The repo contains a Firestore -> Supabase migration utility and Firebase Storage migration utility, but the reviewed export file was not found in the conversation or Library files.
-- No Supabase Edge Functions are deployed. Cloudflare cron and Google OAuth/GSC automation require authorized runtime bindings before they can run against production.
-- No Firestore or Storage data has been claimed as migrated. Source Firebase data must remain untouched until reconciliation is complete.
+The reviewed Firestore export's non-post collections were copied into Supabase PostgreSQL through the connected Supabase database tool in idempotent batches. The source Firebase data was not changed.
+
+| Supabase table | Source documents | Verified destination rows |
+|---|---:|---:|
+| categories | 12 | 12 |
+| tags | 56 | 56 |
+| navigation | 9 | 9 |
+| site_settings | 1 | 1 |
+| media_assets | 23 | 23 |
+| uploaded_images | 22 | 22 |
+| contact_inquiries | 0 | 0 |
+| admin_profiles | 2 | 2 |
+| user_profiles | 3 | 3 |
+| user_bookmarks | 0 | 0 |
+| newsletter_subscribers | 0 | 0 |
+| newsletter_signups | 0 | 0 |
+| sponsors | 1 | 1 |
+| comments | 0 | 0 |
+| active_sessions | 463 | 463 |
+| page_visits | 1,056 | 1,056 |
+| seo_reports | 6 | 6 |
+| **Total phase-1 imported** | **1,654** | **1,654** |
+
+- The other 7 source documents are the already-published `posts`; the Supabase `posts` table remains empty and all seven legacy articles remain in Firebase for phase 1.
+- Migration manifest has 18 rows: 17 collection entries with status `imported` (including the three zero-document collections), plus `posts` marked `retained_in_firestore`. Summed imported_count is 1,654.
+- `firestore_migration_quarantine` currently has 0 rows. This is expected: the reviewed export had zero unmapped fields and zero transform/constraint failures. The quarantine table is ready for any later incompatible records.
+- All 22 uploaded-image base64 payloads were imported; destination decoded sizes match the source declared sizes (0 mismatches). All 22 media `/api/media/{id}` references resolve to an imported uploaded-image row (0 broken references).
+- The original export file SHA-256 is recorded in each manifest detail: `042e6b6348dd0d9fce0f9dfa6586a969601dccfef1ddcc126d87a69de25dc9f3`. Per-collection source/target checksum columns remain null; only the file-level checksum and exact destination row counts are recorded. Do not describe this as per-row checksum reconciliation.
+- RLS is enabled on all 20 public tables (18 application tables plus the quarantine and manifest tables); 20 deny-by-default policies are present for `anon` and `authenticated`. Supabase Security Issues reported no warning findings.
+
+## Remaining cutover gates
+
+- `src/lib/newsStore.ts` `saveAdminPost()` / `deleteAdminPost()` still use Firestore. Supabase-only new article draft/edit/schedule/publish routes are not yet implemented.
+- Public SSR/catalogue/article/sitemap/RSS reads still need the deliberate merge of legacy Firebase published articles with Supabase published articles, Supabase winning on duplicate slug.
+- The supplied JSON export is not a Firebase Storage bucket inventory. A separate read-only bucket inventory, object copy and HTTP 200 verification remain required.
+- Google Search Console OAuth runtime bindings and deployed Cloudflare cron execution have not been verified in this step. Do not claim automatic crawling/indexing is live yet.
+- No Firebase Firestore or Storage data was deleted. Firebase Authentication must remain unchanged.
+- GitHub PR #45 CI run 203 completed successfully for the current PR head; the PR remains draft pending the application cutover work.
+
 ## Verified Firestore export inventory — 2026-12-28
 
 The file `.firestore-export-reviewed.json` was found in the connected Library, materialized and parsed successfully. It is a 9,179,267-byte JSON object with all 18 expected collection keys. Whole-file SHA-256:
@@ -72,9 +106,9 @@ In the authorized AI Studio repository workspace, place the reviewed export at t
 npm run migrate:supabase -- --source-file=.firestore-export-reviewed.json --collections=categories,tags,navigation,settings,media,uploaded_images,contactInquiries,admins,users,bookmarks,subscribers,newsletterSignups,sponsors,comments,activeSessions,pageVisits,seo_reports --dry-run --batch-size=25 --report-file=.supabase-migration-report.json
 ```
 
-Expected source count is 1,654. This is a preflight expectation, not a claim that the script's dry-run or live import has already run. Review every warning, incompatibility and failed row before executing. The live Supabase schema alignment was checked against all 18 public tables on 2026-12-28 and the mapping flag is now marked verified.
+Expected source count is 1,654. The live phase-1 copy has now completed through the connected Supabase database tool, with 1,654/1,654 destination rows verified. The repository CLI was not used for that copy. Use this dry-run command only when validating the CLI/mapping itself; do not assume it has run. The live Supabase schema alignment was checked against all 18 public tables on 2026-12-28 and the mapping flag is now marked verified.
 
-If the dry-run is clean and the authorized runtime already has `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in its secure secret store, execute idempotently/resumably:
+Phase-1 import is already complete. Do not re-run this live command unless a destination reconciliation identifies missing rows. It is idempotent and may be used to repair a verified shortfall only when the secure runtime bindings are present:
 
 ```bash
 npm run migrate:supabase -- --source-file=.firestore-export-reviewed.json --collections=categories,tags,navigation,settings,media,uploaded_images,contactInquiries,admins,users,bookmarks,subscribers,newsletterSignups,sponsors,comments,activeSessions,pageVisits,seo_reports --execute --schema-verified --resume --batch-size=25 --report-file=.supabase-migration-report.json
