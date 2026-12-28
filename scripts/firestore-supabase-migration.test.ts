@@ -152,17 +152,23 @@ function buildSampleExport(): LocalExportData {
 }
 
 async function main() {
-  await runTest('All 18 Firestore collections are mapped with unique tables and bookmarks composite key', () => {
+  await runTest('All 18 Firestore collections map to the exact Supabase tables and conflict keys', () => {
     assert.equal(FIRESTORE_COLLECTIONS.length, 18);
-    const tables = new Set<string>();
-    for (const key of FIRESTORE_COLLECTIONS) {
-      const spec = COLLECTION_MAPPINGS[key];
-      assert.ok(spec.supabaseTable, `Missing table for ${key}`);
-      assert.ok(!tables.has(spec.supabaseTable), `Duplicate table ${spec.supabaseTable}`);
-      tables.add(spec.supabaseTable);
-      assert.ok(spec.conflictColumns.length > 0);
-    }
-    assert.deepEqual(COLLECTION_MAPPINGS.bookmarks.conflictColumns, ['owner_id', 'id']);
+    const expectedTables = [
+      'posts', 'categories', 'tags', 'navigation', 'site_settings', 'media_assets',
+      'uploaded_images', 'contact_inquiries', 'admin_profiles', 'user_profiles',
+      'user_bookmarks', 'newsletter_subscribers', 'newsletter_signups', 'sponsors',
+      'comments', 'active_sessions', 'page_visits', 'seo_reports',
+    ];
+    const actualTables = FIRESTORE_COLLECTIONS.map((key) => COLLECTION_MAPPINGS[key].supabaseTable);
+    assert.deepEqual(actualTables, expectedTables);
+    assert.equal(new Set(actualTables).size, 18);
+    assert.deepEqual(COLLECTION_MAPPINGS.settings.conflictColumns, ['id']);
+    assert.deepEqual(COLLECTION_MAPPINGS.newsletterSignups.conflictColumns, ['email_hash']);
+    assert.deepEqual(COLLECTION_MAPPINGS.admins.conflictColumns, ['uid']);
+    assert.deepEqual(COLLECTION_MAPPINGS.users.conflictColumns, ['uid']);
+    assert.deepEqual(COLLECTION_MAPPINGS.bookmarks.conflictColumns, ['user_id', 'id']);
+    assert.deepEqual(COLLECTION_MAPPINGS.activeSessions.conflictColumns, ['session_id']);
   });
 
   await runTest('decodeFirestoreValue and decodeFirestoreDocument preserve nested maps, arrays, ints, and subcollection parent UID', () => {
@@ -410,6 +416,7 @@ async function main() {
     // Owner bookmark access allows matching verified UID
     const bookmarks = await activeAdapter.listUserBookmarks('Bearer user-1', 'user-1');
     assert.equal(bookmarks.length, 1);
+    assert.ok(capturedUrls[capturedUrls.length - 1].includes('/user_bookmarks?'));
     assert.ok(capturedUrls[capturedUrls.length - 1].includes('owner_id=eq.user-1'));
   });
 
