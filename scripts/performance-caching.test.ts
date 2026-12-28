@@ -863,9 +863,10 @@ async function main() {
                   id: 'sp-placeholder',
                   title: 'AD SLOT',
                   placement: 'leaderboard',
-                  imageUrl: '',
-                  altText: '',
-                  targetUrl: '',
+                  // A valid creative and destination ensure the placeholder-title rule is tested directly.
+                  imageUrl: storageUrl,
+                  altText: 'Placeholder creative',
+                  targetUrl: 'https://example.com',
                   badgeText: 'Sponsored',
                   isActive: true,
                 },
