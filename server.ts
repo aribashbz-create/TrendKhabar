@@ -16,6 +16,7 @@ import {
   buildRssXml,
   buildSitemapXml,
   buildTemporaryUnavailableHtml,
+  clearDeletedSlug,
   createNewsletterSignupDoc,
   createPendingCommentDoc,
   fetchUploadedImageDoc,
@@ -26,9 +27,11 @@ import {
   injectFallbackCanonicalIntoHtml,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
+  markSlugDeleted,
   resolveRouteHttpStatus,
   routeExistsInSnapshot,
   setCachedSsrHtml,
+  snapshotToArticles,
   verifyAuthorizedFirebaseAdminBearer,
 } from './server/seoService.ts';
 import {
@@ -64,10 +67,21 @@ import {
 import {
   ADMIN_READABLE_TABLES,
   SupabaseAdapterError,
+  addCutoverMediaAsset,
   createSupabaseParallelAdapter,
+  deleteCutoverMediaAsset,
+  deleteCutoverPost,
+  getCutoverUploadedImageById,
+  incrementCutoverArticleView,
+  listCutoverMediaAssets,
+  listCutoverPosts,
   resolveSupabaseStatusPayload,
+  updateCutoverTrending,
+  uploadCutoverMediaToStorage,
+  upsertCutoverPost,
   verifyFirebaseIdTokenFromHeader,
   type AdminReadableSupabaseTable,
+  type CutoverPostSaveInput,
 } from './server/supabaseAdapter.ts';
 
 const app = express();
@@ -121,7 +135,7 @@ app.use((req, res, next) => {
   }
   next();
 });
-app.use('/api', express.json({ limit: '256kb' }));
+app.use('/api', express.json({ limit: '4mb' }));
 
 function isTrustedRequest(req: express.Request): boolean {
   const requestedWith = String(req.headers['x-requested-with'] || '');
@@ -192,7 +206,7 @@ app.post('/api/seo/invalidate-cache', async (req, res) => {
   const shouldSubmitGsc = Boolean(req.query['submitGsc'] === '1' || req.body?.submitGsc);
   if (shouldSubmitGsc) {
     try {
-      const snap = await getPublicSeoSnapshot().catch(() => null);
+      const snap = await getPublicSeoSnapshot(undefined, { env: process.env }).catch(() => null);
       const trigger = typeof req.body?.trigger === 'string' ? req.body.trigger : 'cms-update';
       const entry = await submitSitemapsToGsc(getBaseUrl(req), trigger, process.env, snap?.settings);
       await appendSitemapSubmissionLog(entry, {
@@ -356,7 +370,7 @@ app.post('/api/admin/seo-reports/sync', async (req, res) => {
     return;
   }
   try {
-    const snap = await getPublicSeoSnapshot();
+    const snap = await getPublicSeoSnapshot(undefined, { env: process.env });
     const report = await runFullSeoSync({
       baseUrl: getBaseUrl(req),
       articles: snap.posts,
@@ -410,7 +424,7 @@ app.post('/api/admin/gsc/submit-sitemaps', async (req, res) => {
   }
   try {
     invalidateSeoSnapshotCache();
-    const snap = await getPublicSeoSnapshot().catch(() => null);
+    const snap = await getPublicSeoSnapshot(undefined, { env: process.env }).catch(() => null);
     const trigger = typeof req.body?.trigger === 'string' ? req.body.trigger : 'manual';
     const entry = await submitSitemapsToGsc(getBaseUrl(req), trigger, process.env, snap?.settings);
     await appendSitemapSubmissionLog(entry, {
@@ -487,7 +501,7 @@ app.post('/api/admin/seo/health-check', async (req, res) => {
   try {
     invalidateSeoSnapshotCache();
     const baseUrl = getBaseUrl(req);
-    const snap = await getPublicSeoSnapshot();
+    const snap = await getPublicSeoSnapshot(undefined, { env: process.env });
     const sitemapHealth = auditXmlSitemapsAndRobots(baseUrl, snap);
     const current = await loadWorkflowTelemetry({
       adminBearerHeader: req.headers.authorization,
@@ -534,6 +548,7 @@ app.post('/api/admin/seo/retry-tasks', async (req, res) => {
 let inFlightExpressCronSync: Promise<{
   ok: true;
   syncedAtMs: number;
+  promotedScheduledCount: number;
   articlesInspected: number;
   sitemapSubmission: { status: string; skippedDuplicate: boolean; message: string };
   sitemapHealth: Awaited<ReturnType<typeof runScheduledSeoMaintenance>>['sitemapHealth'];
@@ -579,6 +594,7 @@ app.all('/api/cron/seo-sync', async (req, res) => {
     return {
       ok: true as const,
       syncedAtMs: result.syncedAtMs,
+      promotedScheduledCount: result.promotedScheduledCount,
       articlesInspected: result.articlesInspected,
       sitemapSubmission: result.sitemapSubmission,
       sitemapHealth: result.sitemapHealth,
@@ -804,6 +820,328 @@ app.get('/api/user/supabase/bookmarks', async (req, res) => {
   }
 });
 
+app.get('/api/public/posts', async (_req, res) => {
+  try {
+    const snap = await getPublicSeoSnapshot(undefined, { env: process.env });
+    const articles = snapshotToArticles(snap, Date.now(), false);
+    res
+      .status(200)
+      .set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120')
+      .json({ articles, generatedAtMs: snap.fetchedAtMs });
+  } catch (err) {
+    if (err instanceof FirestoreQuotaError) {
+      res
+        .status(503)
+        .set({ 'Cache-Control': 'no-store', 'Retry-After': String(getSeoQuotaRetryAfterSeconds()) })
+        .json({ error: 'Public catalog temporarily unavailable.' });
+      return;
+    }
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to load public articles.' });
+  }
+});
+
+app.post('/api/public/posts/:slug/view', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  const slug = String(req.params['slug'] || '').trim().toLowerCase();
+  if (!/^[a-z0-9-]+$/.test(slug)) {
+    res.status(400).json({ error: 'Invalid article slug.' });
+    return;
+  }
+  try {
+    const result = await incrementCutoverArticleView(slug, { env: process.env });
+    if (!result.updated) {
+      res.status(404).json({ ok: false, error: 'Article not found in Supabase.' });
+      return;
+    }
+    res.json({ ok: true, backend: 'supabase', viewsCount: result.viewsCount });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to record article view.' });
+  }
+});
+
+app.get('/api/public/posts/:slug', async (req, res) => {
+  const slug = String(req.params['slug'] || '').trim().toLowerCase();
+  if (!/^[a-z0-9-]+$/.test(slug)) {
+    res.status(400).json({ error: 'Invalid article slug.' });
+    return;
+  }
+  try {
+    const snap = await getPublicSeoSnapshot(undefined, { env: process.env });
+    const articles = snapshotToArticles(snap, Date.now(), true);
+    const article = articles.find((a) => a.slug.toLowerCase() === slug);
+    if (!article) {
+      res.status(404).json({ error: 'Article not found.' });
+      return;
+    }
+    res
+      .status(200)
+      .set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120')
+      .json({ article });
+  } catch (err) {
+    if (err instanceof FirestoreQuotaError) {
+      res
+        .status(503)
+        .set({ 'Cache-Control': 'no-store', 'Retry-After': String(getSeoQuotaRetryAfterSeconds()) })
+        .json({ error: 'Article temporarily unavailable.' });
+      return;
+    }
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to load article.' });
+  }
+});
+
+app.get('/api/admin/posts', async (req, res) => {
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  const rawLimit = Number(req.query.limit || 500);
+  try {
+    const result = await listCutoverPosts({
+      env: process.env,
+      status: 'all',
+      limit: Number.isFinite(rawLimit) ? rawLimit : 500,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ configured: result.configured, rows: result.rows });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to load Supabase posts.' });
+  }
+});
+
+app.post('/api/admin/posts', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  try {
+    const saved = await upsertCutoverPost({
+      env: process.env,
+      authHeader: req.headers.authorization,
+      payload: (req.body || {}) as CutoverPostSaveInput,
+    });
+    clearDeletedSlug(saved.slug);
+    invalidateSeoSnapshotCache();
+    res.json({ ok: true, id: saved.id, slug: saved.slug, row: saved.row });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to save article in Supabase.' });
+  }
+});
+
+app.post('/api/admin/posts/:id/trending', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  const body = (req.body || {}) as {
+    action?: unknown;
+    days?: unknown;
+    existingPostFallback?: CutoverPostSaveInput;
+  };
+  const action =
+    body.action === 'activate' || body.action === 'extend' || body.action === 'remove'
+      ? body.action
+      : 'activate';
+  try {
+    const updated = await updateCutoverTrending({
+      env: process.env,
+      authHeader: req.headers.authorization,
+      idOrSlug: String(req.params['id'] || ''),
+      action,
+      days: typeof body.days === 'number' ? body.days : undefined,
+      existingPostFallback: body.existingPostFallback,
+    });
+    invalidateSeoSnapshotCache();
+    res.json({ ok: true, ...updated });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to update trending status.' });
+  }
+});
+
+app.delete('/api/admin/posts/:id', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  try {
+    const result = await deleteCutoverPost({
+      env: process.env,
+      authHeader: req.headers.authorization,
+      idOrSlug: String(req.params['id'] || ''),
+    });
+    if (result.slug) {
+      markSlugDeleted(result.slug);
+    }
+    invalidateSeoSnapshotCache();
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to delete article from Supabase.' });
+  }
+});
+
+app.get('/api/admin/media', async (req, res) => {
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  const rawLimit = Number(req.query.limit || 250);
+  try {
+    const rows = await listCutoverMediaAssets({
+      env: process.env,
+      authHeader: req.headers.authorization,
+      limit: Number.isFinite(rawLimit) ? rawLimit : 250,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ rows });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to load Supabase media assets.' });
+  }
+});
+
+app.post('/api/admin/media', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  const body = (req.body || {}) as {
+    id?: string;
+    filename?: string;
+    mimeType?: string;
+    url?: string;
+    altText?: string;
+    caption?: string;
+  };
+  try {
+    const created = await addCutoverMediaAsset({
+      env: process.env,
+      authHeader: req.headers.authorization,
+      input: {
+        id: typeof body.id === 'string' ? body.id : undefined,
+        filename: typeof body.filename === 'string' ? body.filename : 'image.jpg',
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : 'image/jpeg',
+        url: typeof body.url === 'string' ? body.url : '',
+        altText: typeof body.altText === 'string' ? body.altText : '',
+        caption: typeof body.caption === 'string' ? body.caption : '',
+      },
+    });
+    res.status(201).json({ ok: true, ...created });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to save media asset.' });
+  }
+});
+
+app.post('/api/admin/media/upload', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  const body = (req.body || {}) as {
+    filename?: unknown;
+    mimeType?: unknown;
+    dataBase64?: unknown;
+    altText?: unknown;
+    caption?: unknown;
+    recordInMediaLibrary?: unknown;
+  };
+  try {
+    const uploaded = await uploadCutoverMediaToStorage({
+      env: process.env,
+      authHeader: req.headers.authorization,
+      filename: typeof body.filename === 'string' ? body.filename : 'image.webp',
+      mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
+      dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : '',
+      altText: typeof body.altText === 'string' ? body.altText : undefined,
+      caption: typeof body.caption === 'string' ? body.caption : undefined,
+      recordInMediaLibrary: body.recordInMediaLibrary !== false,
+    });
+    res.status(201).json({ ok: true, ...uploaded });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to upload image to Supabase Storage.' });
+  }
+});
+
+app.delete('/api/admin/media/:id', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  const imageUrlParam = typeof req.query['imageUrl'] === 'string' ? req.query['imageUrl'] : undefined;
+  const bodyImageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl : undefined;
+  try {
+    const deleted = await deleteCutoverMediaAsset({
+      env: process.env,
+      authHeader: req.headers.authorization,
+      mediaId: String(req.params['id'] || ''),
+      imageUrl: bodyImageUrl || imageUrlParam,
+    });
+    res.json({ ok: true, ...deleted });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to delete Supabase media asset.' });
+  }
+});
+
 app.get('/api/media/:id', async (req, res) => {
   const imageId = String(req.params['id'] || '').trim().toLowerCase();
   if (!/^[a-z0-9-]+$/.test(imageId) || imageId.length > 128) {
@@ -816,12 +1154,9 @@ app.get('/api/media/:id', async (req, res) => {
     return;
   }
   try {
-    const supabaseStatus = await resolveSupabaseStatusPayload(process.env);
     let docData: { mimeType: string; dataBase64: string } | null = null;
-    if (supabaseStatus.activeBackend === 'supabase-parallel') {
-      const adapter = createSupabaseParallelAdapter({ env: process.env });
-      docData = await adapter.getUploadedImageById(imageId);
-    } else {
+    docData = await getCutoverUploadedImageById(imageId, { env: process.env }).catch(() => null);
+    if (!docData) {
       docData = await fetchUploadedImageDoc(imageId);
     }
     if (!docData) {
@@ -896,7 +1231,7 @@ app.get('/robots.txt', (req, res) => {
 
 app.get('/sitemap.xml', async (req, res) => {
   try {
-    const snap = await getPublicSeoSnapshot();
+    const snap = await getPublicSeoSnapshot(undefined, { env: process.env });
     res
       .status(200)
       .set({
@@ -915,7 +1250,7 @@ app.get('/sitemap.xml', async (req, res) => {
 
 app.get(/^\/sitemap-([1-9]\d*)\.xml$/, async (req, res) => {
   try {
-    const snap = await getPublicSeoSnapshot();
+    const snap = await getPublicSeoSnapshot(undefined, { env: process.env });
     const page = Number(req.path.match(/^\/sitemap-(\d+)\.xml$/)?.[1] || '1') - 1;
     res
       .status(200)
@@ -935,7 +1270,7 @@ app.get(/^\/sitemap-([1-9]\d*)\.xml$/, async (req, res) => {
 
 app.get('/news-sitemap.xml', async (req, res) => {
   try {
-    const snap = await getPublicSeoSnapshot();
+    const snap = await getPublicSeoSnapshot(undefined, { env: process.env });
     const { xml, stats } = buildNewsSitemapResult(getBaseUrl(req), snap);
     const headers: Record<string, string> = {
       'Content-Type': 'application/xml; charset=utf-8',
@@ -965,7 +1300,7 @@ app.get('/news-sitemap.xml', async (req, res) => {
 
 app.get('/llms.txt', async (req, res) => {
   try {
-    const snap = await getPublicSeoSnapshot();
+    const snap = await getPublicSeoSnapshot(undefined, { env: process.env });
     res
       .status(200)
       .set({
@@ -984,7 +1319,7 @@ app.get('/llms.txt', async (req, res) => {
 
 app.get('/llms-full.txt', async (req, res) => {
   try {
-    const snap = await getPublicSeoSnapshot();
+    const snap = await getPublicSeoSnapshot(undefined, { env: process.env });
     res
       .status(200)
       .set({
@@ -1007,7 +1342,7 @@ app.get('/feed.xml', (req, res) => {
 
 app.get('/rss.xml', async (req, res) => {
   try {
-    const snap = await getPublicSeoSnapshot();
+    const snap = await getPublicSeoSnapshot(undefined, { env: process.env });
     res
       .status(200)
       .set({
@@ -1108,7 +1443,7 @@ async function startServer() {
         const skipSnapshot = shouldSkipSeoSnapshot(cleanPath);
         const [transformed, snap] = await Promise.all([
           vite.transformIndexHtml(req.originalUrl, template),
-          skipSnapshot ? Promise.resolve(null) : getPublicSeoSnapshot().catch(() => null),
+          skipSnapshot ? Promise.resolve(null) : getPublicSeoSnapshot(undefined, { env: process.env }).catch(() => null),
         ]);
         if (cleanPath.toLowerCase() === '/author/admin') {
           const targetAuthorSlug = authorToSlug(snap?.settings.defaultAuthorName || '');
@@ -1175,7 +1510,7 @@ async function startServer() {
         const rawHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
         const snap = shouldSkipSeoSnapshot(cleanPath)
           ? null
-          : await getPublicSeoSnapshot().catch(() => null);
+          : await getPublicSeoSnapshot(undefined, { env: process.env }).catch(() => null);
         if (cleanPath.toLowerCase() === '/author/admin') {
           const targetAuthorSlug = authorToSlug(snap?.settings.defaultAuthorName || '');
           const qsIndex = req.originalUrl.indexOf('?');

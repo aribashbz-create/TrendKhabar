@@ -186,7 +186,27 @@ export function AnalyticsView({
     );
   }, [articles]);
 
-  const rows = liveRows ?? fallbackRows;
+  const rows = useMemo<ArticleViewRow[]>(() => {
+    if (!liveRows) return fallbackRows;
+    const byId = new Map<string, ArticleViewRow>();
+    for (const row of fallbackRows) {
+      byId.set(row.id.toLowerCase(), row);
+    }
+    for (const live of liveRows) {
+      const key = live.id.toLowerCase();
+      const existing = byId.get(key);
+      if (existing) {
+        byId.set(key, {
+          id: existing.id,
+          title: existing.title || live.title,
+          viewsCount: Math.max(existing.viewsCount, live.viewsCount),
+        });
+      } else {
+        byId.set(key, live);
+      }
+    }
+    return sortRows(Array.from(byId.values()));
+  }, [liveRows, fallbackRows]);
   const publishedArticles = useMemo(
     () =>
       articles

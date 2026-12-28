@@ -8,6 +8,7 @@ import {
   normalizeAssetUrl,
 } from '../../lib/newsStore.ts';
 import {
+  deleteUploadedAdminImage,
   getAdminImageUploadErrorMessage,
   uploadAdminImageFile,
 } from '../../lib/mediaStorage.ts';
@@ -161,7 +162,6 @@ export function MediaLibraryView({
     try {
       await deleteAdminMediaAsset(id);
       if (item) {
-        const { deleteUploadedAdminImage } = await import('../../lib/mediaStorage.ts');
         await deleteUploadedAdminImage(item.url).catch(() => {
           setError('Media entry was removed, but its underlying file could not be deleted.');
         });
@@ -285,7 +285,7 @@ export function MediaLibraryView({
         </div>
       ) : error && items.length === 0 ? (
         <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center text-[15px] text-[#6E6E73]">
-          Data unavailable — Unable to load saved photos from Firestore.
+          Data unavailable — Unable to load saved photos.
         </div>
       ) : filteredItems.length === 0 ? (
         <div className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-2xl p-10 text-center text-[15px] text-[#6E6E73]">

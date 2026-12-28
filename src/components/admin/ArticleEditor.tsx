@@ -571,6 +571,7 @@ export function ArticleEditor({
             seoTitle: seoTitle.trim(),
             seoDescription: seoDescription.trim(),
             readingTimeMinutes: liveReadMinutes,
+            viewsCount: initialArticle?.viewsCount || 0,
             publishedAtMs: initialArticle?.publishedAtMs || Date.now(),
             updatedAt: new Date().toISOString(),
           },
@@ -714,7 +715,7 @@ export function ArticleEditor({
         <div className="bg-[#EFF6FF] border border-[#BFDBFE] rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-sm text-[#1E3A8A]">
           <span>
             Unsaved local draft recovered from {new Date(recoveredDraftTs).toLocaleString()}.
-            It will clear automatically once you save to Cloud Firestore.
+            It will clear automatically once you save your article.
           </span>
           <button
             type="button"

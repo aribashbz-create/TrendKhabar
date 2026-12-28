@@ -38,7 +38,7 @@ async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string,
  * rejects the cached token. The server-side UID, email, signature and
  * email-verification checks remain authoritative and unchanged.
  */
-async function fetchWithAdminAuth(
+export async function fetchWithAdminAuth(
   input: RequestInfo | URL,
   init: RequestInit = {},
 ): Promise<Response> {

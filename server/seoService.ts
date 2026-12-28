@@ -7,6 +7,10 @@ import {
   resolveGoogleEnvConfig,
   type RuntimeEnvMap,
 } from './googleAnalyticsGsc.ts';
+import {
+  listCutoverPosts,
+  type SupabaseEnvMap,
+} from './supabaseAdapter.ts';
 import { renderPublicAppHtml } from '../src/entry-server.tsx';
 import {
   buildArticleSeo,
@@ -1151,8 +1155,108 @@ export function getEmptyFallbackSeoSnapshot(): PublicCatalogSnapshot {
   };
 }
 
+export function mapSupabaseRowToFirestorePost(
+  row: Record<string, unknown>,
+): FirestorePost | null {
+  const rawSlug = typeof row.slug === 'string' ? row.slug : typeof row.id === 'string' ? row.id : '';
+  const slug = rawSlug.trim().toLowerCase();
+  if (!slug || !VALID_POST_SLUG_RE.test(slug)) return null;
+
+  const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : 'published';
+  const status: 'draft' | 'published' | 'scheduled' =
+    rawStatus === 'draft' || rawStatus === 'scheduled' ? rawStatus : 'published';
+
+  const nowIso = new Date().toISOString();
+  const createdAtIso =
+    typeof row.created_at === 'string' && Number.isFinite(Date.parse(row.created_at))
+      ? new Date(Date.parse(row.created_at)).toISOString()
+      : nowIso;
+  const updatedAtIso =
+    typeof row.updated_at === 'string' && Number.isFinite(Date.parse(row.updated_at))
+      ? new Date(Date.parse(row.updated_at)).toISOString()
+      : createdAtIso;
+
+  const rawPublishedMs = Number(row.published_at_ms);
+  const publishedAtMs = Number.isFinite(rawPublishedMs) && rawPublishedMs > 0 ? Math.floor(rawPublishedMs) : 0;
+  const publishedAtIso = publishedAtMs > 0 ? new Date(publishedAtMs).toISOString() : createdAtIso;
+  const content = typeof row.content === 'string' ? row.content : '';
+  const rawReadTime = Math.floor(Number(row.reading_time_minutes || 0));
+
+  const tagSlugs = Array.isArray(row.tag_slugs)
+    ? row.tag_slugs.map((v) => String(v || '').trim()).filter(Boolean)
+    : [];
+  const tagNames = Array.isArray(row.tag_names)
+    ? row.tag_names.map((v) => String(v || '').trim()).filter(Boolean)
+    : [];
+
+  return {
+    id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : slug,
+    title: normalizeSingleSpaces(typeof row.title === 'string' ? row.title : ''),
+    slug,
+    excerpt: normalizeSingleSpaces(typeof row.excerpt === 'string' ? row.excerpt : ''),
+    content,
+    featuredImage: (typeof row.featured_image === 'string' ? row.featured_image : '').trim(),
+    featuredImageAlt: normalizeSingleSpaces(typeof row.featured_image_alt === 'string' ? row.featured_image_alt : ''),
+    categorySlug: (typeof row.category_slug === 'string' ? row.category_slug : '').trim().toLowerCase(),
+    categoryName: normalizeSingleSpaces(typeof row.category_name === 'string' ? row.category_name : ''),
+    tagSlugs,
+    tagNames,
+    authorName: normalizeSingleSpaces(typeof row.author_name === 'string' ? row.author_name : ''),
+    authorBio: normalizeSingleSpaces(typeof row.author_bio === 'string' ? row.author_bio : ''),
+    authorPhoto: '',
+    seoTitle: normalizeSingleSpaces(typeof row.seo_title === 'string' ? row.seo_title : ''),
+    seoDescription: normalizeSingleSpaces(typeof row.seo_description === 'string' ? row.seo_description : ''),
+    publishedAtMs,
+    createdAtIso,
+    updatedAtIso,
+    publishedAtIso,
+    isBreaking: Boolean(row.is_breaking),
+    isTrending: Boolean(row.is_trending),
+    isFeatured: Boolean(row.is_featured),
+    editorsChoice: Boolean(row.editors_choice),
+    viewsCount: Math.max(0, Math.floor(Number(row.views_count || 0))),
+    readingTimeMinutes: rawReadTime > 0 ? rawReadTime : estimateReadingTimeMinutes(content),
+    trendingStartedAtMs: Math.max(0, Math.floor(Number(row.trending_started_at_ms || 0))),
+    trendingExpiresAtMs: Math.max(0, Math.floor(Number(row.trending_expires_at_ms || 0))),
+    status,
+  };
+}
+
+export function mergeLegacyAndSupabasePosts(
+  legacyPosts: FirestorePost[],
+  supabaseRows: Record<string, unknown>[],
+): FirestorePost[] {
+  const bySlug = new Map<string, FirestorePost>();
+  for (const post of legacyPosts) {
+    const slug = (post.slug || '').trim().toLowerCase();
+    if (!slug || !VALID_POST_SLUG_RE.test(slug)) continue;
+    bySlug.set(slug, post);
+  }
+
+  for (const row of supabaseRows) {
+    const mapped = mapSupabaseRowToFirestorePost(row);
+    if (!mapped) continue;
+    // Supabase state overrides any legacy Firebase document with the same slug,
+    // including suppressing legacy published copies when unpublished/drafted/scheduled in Supabase.
+    bySlug.set(mapped.slug, mapped);
+  }
+
+  const merged = Array.from(bySlug.values()).filter((post) => {
+    const status = typeof post.status === 'string' ? post.status.trim().toLowerCase() : '';
+    return (!status || status === 'published') && !isSlugDeleted(post.slug);
+  });
+
+  merged.sort(
+    (a, b) =>
+      (b.publishedAtMs || Date.parse(b.createdAtIso) || 0) -
+      (a.publishedAtMs || Date.parse(a.createdAtIso) || 0),
+  );
+  return merged;
+}
+
 export async function getPublicSeoSnapshot(
   sharedCache?: SharedSnapshotCacheAdapter,
+  options?: { env?: SupabaseEnvMap },
 ): Promise<PublicCatalogSnapshot> {
   const now = Date.now();
   if (isSnapshotFresh(cachedSnapshot, now)) {
@@ -1189,7 +1293,7 @@ export async function getPublicSeoSnapshot(
       }
     }
 
-    const fresh = await loadPublicSeoSnapshotFromFirestore();
+    const fresh = await loadPublicSeoSnapshotFromFirestore(options?.env);
     if (sharedCache && !fresh.degraded) {
       await sharedCache.put(fresh).catch(() => {});
     }
@@ -1200,12 +1304,14 @@ export async function getPublicSeoSnapshot(
   return inFlightSnapshot;
 }
 
-async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapshot> {
+async function loadPublicSeoSnapshotFromFirestore(
+  supabaseEnv?: SupabaseEnvMap,
+): Promise<PublicCatalogSnapshot> {
   const { projectId, apiKey, firestoreDatabaseId } = getFirebaseConfig();
   const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents`;
   const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
 
-  const [settingsRes, categoriesRes, navigationRes, sponsorsRes, postRowsResult] = await Promise.allSettled([
+  const [settingsRes, categoriesRes, navigationRes, sponsorsRes, postRowsResult, supabasePostsRes] = await Promise.allSettled([
     fetchWithTimeout(`${base}/settings/site${keyParam}`, {
       headers: { Referer: PUBLIC_SITE_REFERER },
     }),
@@ -1256,9 +1362,14 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
       }),
     }),
     fetchPublishedPostPages(base, keyParam, projectId, firestoreDatabaseId),
+    listCutoverPosts({ env: supabaseEnv, status: 'all', limit: 1000 }),
   ]);
 
-  if (postRowsResult.status === 'rejected') {
+  const supabaseAvailable =
+    supabasePostsRes.status === 'fulfilled' && supabasePostsRes.value.configured;
+  const supabaseRows = supabaseAvailable ? supabasePostsRes.value.rows : [];
+
+  if (postRowsResult.status === 'rejected' && !supabaseAvailable) {
     const reason = postRowsResult.reason;
     const stale = cachedSnapshot || lastKnownGoodSnapshot;
     if (isQuotaError(reason)) {
@@ -1377,7 +1488,7 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
     navigation = DEFAULT_NAVIGATION_SEED.map((n) => ({ ...n }));
   }
 
-  const posts: FirestorePost[] = [];
+  const legacyPosts: FirestorePost[] = [];
   if (postRowsResult.status === 'fulfilled') {
     const rows = postRowsResult.value;
     const nowIso = new Date().toISOString();
@@ -1402,7 +1513,7 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
       const publishedAtIso = publishedAtMs > 0 ? new Date(publishedAtMs).toISOString() : createdAtIso;
       const content = readStr(f, 'content', '');
       const readTimeRaw = Math.floor(readNum(f, 'readingTimeMinutes', 0));
-      posts.push({
+      legacyPosts.push({
         id: slug,
         title: normalizeSingleSpaces(readStr(f, 'title', '')),
         slug,
@@ -1434,12 +1545,17 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
         status: 'published',
       });
     }
-    posts.sort(
-      (a, b) =>
-        (b.publishedAtMs || Date.parse(b.createdAtIso) || 0) -
-        (a.publishedAtMs || Date.parse(a.createdAtIso) || 0),
-    );
+  } else if (priorGood?.posts?.length) {
+    auxiliaryFailureCount += 1;
+    legacyPosts.push(...priorGood.posts);
+  } else {
+    auxiliaryFailureCount += 1;
   }
+
+  if (supabasePostsRes.status === 'rejected') {
+    auxiliaryFailureCount += 1;
+  }
+  const posts = mergeLegacyAndSupabasePosts(legacyPosts, supabaseRows);
 
   let sponsors: SponsorBanner[] = [];
   let sponsorsLoaded = false;
@@ -2352,12 +2468,13 @@ function toPublicArticle(
 export function snapshotToArticles(
   snap: PublicCatalogSnapshot,
   nowMs = Date.now(),
+  includeBodyHtml = true,
 ): Article[] {
   const catMap = new Map<string, Category>();
   for (const cat of snap.categories) {
     catMap.set(cat.slug, toPublicCategory(cat));
   }
-  return snap.posts.map((post) => toPublicArticle(post, catMap, nowMs, snap.settings));
+  return snap.posts.map((post) => toPublicArticle(post, catMap, nowMs, snap.settings, includeBodyHtml));
 }
 
 function buildBootstrapFromSnapshot(

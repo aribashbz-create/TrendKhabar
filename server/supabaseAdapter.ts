@@ -17,6 +17,17 @@
  */
 
 import firebaseConfig from '../firebase-applet-config.json';
+import {
+  DEFAULT_PUBLIC_AUTHOR,
+  PUBLIC_EDITORIAL_EMAIL,
+  cleanArticleBodyHtml,
+  cleanImageCaption,
+  estimateReadingTimeMinutes,
+  isGenericAdminAuthor,
+  normalizeSingleSpaces,
+  normalizeTagList,
+  stripHtmlToPlainText,
+} from '../src/lib/sharedUtils.ts';
 import { verifyAuthorizedFirebaseAdminBearer } from './seoService.ts';
 
 export type SupabaseEnvBinding =
@@ -1157,4 +1168,989 @@ export async function syncSeoReportToSupabase(options: {
       message: err instanceof Error ? err.message : 'Supabase seo_reports write error.',
     };
   }
+}
+
+// ============================================================================
+// SUPABASE CUTOVER SERVER OPERATIONS
+// Active whenever SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY are configured,
+// while keeping Firebase Auth and legacy published Firebase posts intact.
+// ============================================================================
+
+const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function sanitizeSlugInput(input: string, maxLen = 128): string {
+  const cleaned = input
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, maxLen)
+    .replace(/-+$/g, '');
+  return cleaned || `dispatch-${Date.now()}`;
+}
+
+function assertValidCutoverId(id: string): string {
+  const clean = id.trim();
+  if (!clean || clean.length > 128 || !ID_RE.test(clean)) {
+    throw new SupabaseAdapterError('invalid_input', 'Invalid identifier.', 400);
+  }
+  return clean;
+}
+
+function assertValidCutoverSlug(slug: string, maxLen = 128): string {
+  const clean = slug.trim().toLowerCase();
+  if (!clean || clean.length > maxLen || !SLUG_RE.test(clean)) {
+    throw new SupabaseAdapterError('invalid_input', 'Invalid article slug.', 400);
+  }
+  return clean;
+}
+
+function buildSafeStorageFilename(rawName: string): string {
+  return (
+    rawName
+      .normalize('NFKD')
+      .replace(/[^a-zA-Z0-9._-]/g, '-')
+      .replace(/-+/g, '-')
+      .slice(-140) || 'image.webp'
+  );
+}
+
+function decodeBase64ToBytes(rawBase64: string): Uint8Array {
+  const clean = rawBase64.replace(/\s+/g, '');
+  if (!clean) {
+    throw new SupabaseAdapterError('invalid_input', 'Image payload is empty.', 400);
+  }
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export async function listCutoverPosts(options: {
+  env?: SupabaseEnvMap;
+  status?: 'published' | 'all';
+  limit?: number;
+  fetchImpl?: typeof fetch;
+} = {}): Promise<{ configured: boolean; rows: Record<string, unknown>[] }> {
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) {
+    return { configured: false, rows: [] };
+  }
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const maxRows = Math.min(1000, Math.max(1, Math.trunc(options.limit ?? 1000)));
+  const params = new URLSearchParams({
+    select: '*',
+    order: options.status === 'published' ? 'published_at_ms.desc' : 'updated_at.desc',
+    limit: String(maxRows),
+  });
+  if (options.status === 'published') {
+    params.set('status', 'eq.published');
+  }
+  const url = `${cfg.supabaseUrl}/rest/v1/posts?${params.toString()}`;
+  const res = await fetchImpl(url, {
+    method: 'GET',
+    headers: {
+      ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
+      Accept: 'application/json',
+    },
+  });
+  if (!res.ok) {
+    throw new SupabaseAdapterError(
+      'upstream_error',
+      `Supabase posts query failed (HTTP ${res.status}).`,
+      502,
+    );
+  }
+  const data = (await res.json().catch(() => [])) as unknown;
+  return {
+    configured: true,
+    rows: Array.isArray(data) ? (data as Record<string, unknown>[]) : [],
+  };
+}
+
+export async function listCutoverScheduledDuePosts(options: {
+  env?: SupabaseEnvMap;
+  nowMs?: number;
+  limit?: number;
+  fetchImpl?: typeof fetch;
+} = {}): Promise<Record<string, unknown>[]> {
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) return [];
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const nowMs = Math.trunc(options.nowMs ?? Date.now());
+  const maxRows = Math.min(200, Math.max(1, Math.trunc(options.limit ?? 50)));
+  const params = new URLSearchParams({
+    select: '*',
+    status: 'eq.scheduled',
+    order: 'scheduled_for_ms.asc',
+    limit: String(maxRows),
+  });
+  params.append('scheduled_for_ms', 'gt.0');
+  params.append('scheduled_for_ms', `lte.${nowMs}`);
+
+  const url = `${cfg.supabaseUrl}/rest/v1/posts?${params.toString()}`;
+  const res = await fetchImpl(url, {
+    method: 'GET',
+    headers: {
+      ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
+      Accept: 'application/json',
+    },
+  });
+  if (!res.ok) {
+    throw new SupabaseAdapterError(
+      'upstream_error',
+      `Supabase scheduled posts query failed (HTTP ${res.status}).`,
+      502,
+    );
+  }
+  const data = (await res.json().catch(() => [])) as unknown;
+  return Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
+}
+
+export async function getCutoverUploadedImageById(
+  imageId: string,
+  options: { env?: SupabaseEnvMap; fetchImpl?: typeof fetch } = {},
+): Promise<UploadedImageRow | null> {
+  const cleanId = assertValidCutoverSlug(imageId, 128);
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) return null;
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const params = new URLSearchParams({
+    select: 'mime_type,data_base64,size_bytes',
+    id: `eq.${cleanId}`,
+    limit: '1',
+  });
+  const res = await fetchImpl(`${cfg.supabaseUrl}/rest/v1/uploaded_images?${params.toString()}`, {
+    method: 'GET',
+    headers: {
+      ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
+      Accept: 'application/json',
+    },
+  });
+  if (!res.ok) return null;
+  const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+  const row = rows[0];
+  if (!row) return null;
+  const mimeType = typeof row.mime_type === 'string' ? row.mime_type : '';
+  const dataBase64 = typeof row.data_base64 === 'string' ? row.data_base64 : '';
+  const sizeBytes = typeof row.size_bytes === 'number' ? row.size_bytes : 0;
+  if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType) || !dataBase64) return null;
+  return { mimeType, dataBase64, sizeBytes };
+}
+
+export interface CutoverPostSaveInput {
+  id?: string;
+  originalId?: string;
+  title: string;
+  slug?: string;
+  excerpt?: string;
+  content?: string;
+  featuredImage?: string;
+  featuredImageAlt?: string;
+  categorySlug?: string;
+  categoryName?: string;
+  tagSlugs?: string[];
+  tagNames?: string[];
+  newTagNames?: string[];
+  authorName?: string;
+  authorBio?: string;
+  authorPhoto?: string;
+  status?: 'draft' | 'published' | 'scheduled';
+  isTrending?: boolean;
+  trendingStartedAt?: string | null;
+  trendingStartedAtMs?: number;
+  trendingExpiresAtMs?: number;
+  isBreaking?: boolean;
+  isFeatured?: boolean;
+  editorsChoice?: boolean;
+  seoTitle?: string;
+  seoDescription?: string;
+  scheduledFor?: string | null;
+  scheduledForMs?: number;
+  publishedAtMs?: number;
+  viewsCount?: number;
+  createdAt?: string | null;
+}
+
+export async function upsertCutoverPost(options: {
+  env?: SupabaseEnvMap;
+  authHeader?: string;
+  verifyAdmin?: (authHeader: string | undefined) => Promise<{ uid: string; email: string } | null>;
+  bypassAdminCheck?: boolean;
+  payload: CutoverPostSaveInput;
+  fetchImpl?: typeof fetch;
+}): Promise<{ id: string; slug: string; row: Record<string, unknown>; status: 'synced' }> {
+  let adminUid = 'system-cron';
+  if (!options.bypassAdminCheck) {
+    const verifyAdminFn = options.verifyAdmin ?? verifyAuthorizedFirebaseAdminBearer;
+    const admin = await verifyAdminFn(options.authHeader);
+    if (!admin) {
+      throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
+    }
+    adminUid = admin.uid;
+  }
+
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) {
+    throw new SupabaseAdapterError(
+      'unconfigured',
+      'Supabase server credentials (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY) are not configured.',
+      503,
+    );
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const payload = options.payload;
+  const cleanTitle = normalizeSingleSpaces(payload.title || '').slice(0, 300);
+  if (!cleanTitle) {
+    throw new SupabaseAdapterError('invalid_input', 'Article title is required.', 400);
+  }
+
+  const cleanSlug = sanitizeSlugInput(payload.slug?.trim() || cleanTitle, 128);
+  const originalId = (payload.originalId || payload.id || '').trim();
+  const status = payload.status === 'published' || payload.status === 'scheduled' ? payload.status : 'draft';
+  const rawContent = String(payload.content || '').trim();
+  const plainBody = stripHtmlToPlainText(rawContent);
+  const wordCount = plainBody ? plainBody.split(/\s+/).filter(Boolean).length : 0;
+  if (status !== 'draft' && wordCount === 0) {
+    throw new SupabaseAdapterError(
+      'invalid_input',
+      'Add readable article text before publishing or scheduling. An image alone is not an article body.',
+      400,
+    );
+  }
+
+  const cleanAlt = (
+    cleanImageCaption(payload.featuredImageAlt) ||
+    String(payload.featuredImageAlt || '').replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()
+  ).slice(0, 300);
+  const cleanContent =
+    cleanArticleBodyHtml(rawContent, cleanTitle, cleanAlt).slice(0, 200_000) || '<p></p>';
+
+  // Check for existing rows matching target slug and/or originalId
+  const headers = buildSupabaseApiKeyHeaders(cfg.serviceRoleKey);
+  const slugLookupRes = await fetchImpl(
+    `${cfg.supabaseUrl}/rest/v1/posts?${new URLSearchParams({
+      select: 'id,slug,views_count,created_at,published_at_ms,trending_started_at_ms,trending_expires_at_ms',
+      slug: `eq.${cleanSlug}`,
+      limit: '1',
+    }).toString()}`,
+    { method: 'GET', headers: { ...headers, Accept: 'application/json' } },
+  );
+  if (!slugLookupRes.ok) {
+    throw new SupabaseAdapterError('upstream_error', `Supabase slug lookup failed (HTTP ${slugLookupRes.status}).`, 502);
+  }
+  const existingBySlugRows = (await slugLookupRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+  const existingBySlug = existingBySlugRows[0] || null;
+
+  let existingOriginal: Record<string, unknown> | null = null;
+  if (originalId && originalId !== cleanSlug && ID_RE.test(originalId)) {
+    const origRes = await fetchImpl(
+      `${cfg.supabaseUrl}/rest/v1/posts?${new URLSearchParams({
+        select: 'id,slug,views_count,created_at,published_at_ms,trending_started_at_ms,trending_expires_at_ms',
+        or: `(id.eq.${originalId},slug.eq.${originalId.toLowerCase()})`,
+        limit: '1',
+      }).toString()}`,
+      { method: 'GET', headers: { ...headers, Accept: 'application/json' } },
+    );
+    if (origRes.ok) {
+      const rows = (await origRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+      existingOriginal = rows[0] || null;
+    }
+  } else if (existingBySlug && originalId && (existingBySlug.id === originalId || existingBySlug.slug === originalId.toLowerCase())) {
+    existingOriginal = existingBySlug;
+  }
+
+  if (existingBySlug) {
+    const existingIdStr = String(existingBySlug.id || '');
+    const existingSlugStr = String(existingBySlug.slug || '').toLowerCase();
+    const editingSameArticle = Boolean(
+      originalId &&
+        (originalId === existingIdStr ||
+          originalId.toLowerCase() === existingSlugStr ||
+          (existingOriginal && String(existingOriginal.id || '') === existingIdStr)),
+    );
+    if (!editingSameArticle) {
+      throw new SupabaseAdapterError('invalid_input', `An article with slug "${cleanSlug}" already exists.`, 409);
+    }
+  }
+
+  // Merge and optionally persist new tags in Supabase `tags`
+  const mergedTags = normalizeTagList(payload.tagNames, payload.tagSlugs);
+  const tagSlugs = mergedTags.map((t) => t.slug);
+  const tagNames = mergedTags.map((t) => t.name);
+  const newTagRows: Array<{ id: string; name: string; slug: string; created_at: string; updated_at: string }> = [];
+  const nowIso = new Date().toISOString();
+
+  for (const extra of normalizeTagList(payload.newTagNames || [], [])) {
+    const tName = extra.name.trim().slice(0, 80);
+    if (!tName) continue;
+    const tSlug = sanitizeSlugInput(tName, 80);
+    if (!tagSlugs.includes(tSlug) && tagSlugs.length < 15) {
+      tagSlugs.push(tSlug);
+      tagNames.push(tName);
+      newTagRows.push({
+        id: tSlug,
+        name: tName,
+        slug: tSlug,
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+    }
+  }
+
+  if (newTagRows.length > 0) {
+    await fetchImpl(`${cfg.supabaseUrl}/rest/v1/tags?on_conflict=id`, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=ignore-duplicates,return=minimal',
+      },
+      body: JSON.stringify(newTagRows),
+    }).catch(() => {});
+  }
+
+  const nowMs = Date.now();
+  const baseRow = existingOriginal || existingBySlug;
+  let trendingStartedAtMs = Math.max(
+    0,
+    toFiniteInt(payload.trendingStartedAtMs ?? baseRow?.trending_started_at_ms, 0),
+  );
+  let trendingExpiresAtMs = Math.max(
+    0,
+    toFiniteInt(payload.trendingExpiresAtMs ?? baseRow?.trending_expires_at_ms, 0),
+  );
+
+  if (payload.isTrending) {
+    if (payload.trendingStartedAt) {
+      const parsed = Date.parse(payload.trendingStartedAt);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        trendingStartedAtMs = parsed;
+        trendingExpiresAtMs = parsed + TEN_DAYS_MS;
+      }
+    } else if (trendingExpiresAtMs <= nowMs) {
+      trendingStartedAtMs = nowMs;
+      trendingExpiresAtMs = nowMs + TEN_DAYS_MS;
+    }
+  } else {
+    trendingStartedAtMs = 0;
+    trendingExpiresAtMs = 0;
+  }
+
+  let scheduledForMs = toFiniteInt(payload.scheduledForMs, 0);
+  if (status === 'scheduled' && payload.scheduledFor && scheduledForMs <= 0) {
+    const parsed = Date.parse(payload.scheduledFor);
+    if (Number.isFinite(parsed) && parsed > 0) scheduledForMs = parsed;
+  }
+  if (status !== 'scheduled') {
+    scheduledForMs = 0;
+  }
+
+  let publishedAtMs = Math.max(
+    0,
+    toFiniteInt(payload.publishedAtMs ?? baseRow?.published_at_ms, 0),
+  );
+  if (status === 'published' && publishedAtMs === 0) {
+    publishedAtMs = nowMs;
+  }
+
+  const existingViews = toFiniteInt(baseRow?.views_count, 0);
+  const viewsCount = Math.max(0, existingViews, toFiniteInt(payload.viewsCount, 0));
+
+  const rawAuthorName = normalizeSingleSpaces(payload.authorName || '').slice(0, 120);
+  const cleanAuthorName = isGenericAdminAuthor(rawAuthorName)
+    ? DEFAULT_PUBLIC_AUTHOR.name
+    : rawAuthorName;
+  const cleanAuthorBio = normalizeSingleSpaces(payload.authorBio || '').slice(0, 1000) || null;
+  const recordId = cleanSlug;
+
+  const row = transformPostToSupabaseRow({
+    id: recordId,
+    title: cleanTitle,
+    slug: cleanSlug,
+    excerpt: String(payload.excerpt || '').trim().slice(0, 500),
+    content: cleanContent,
+    featuredImage: String(payload.featuredImage || '').trim().slice(0, 1000),
+    featuredImageAlt: cleanAlt,
+    categorySlug: String(payload.categorySlug || '').trim().toLowerCase().slice(0, 80),
+    categoryName: String(payload.categoryName || '').trim().slice(0, 80),
+    tagSlugs: tagSlugs.slice(0, 15),
+    tagNames: tagNames.slice(0, 15),
+    authorUid: adminUid,
+    authorName: cleanAuthorName,
+    authorBio: cleanAuthorBio,
+    authorPhoto: null,
+    authorEmail: PUBLIC_EDITORIAL_EMAIL,
+    status,
+    isTrending: Boolean(payload.isTrending),
+    trendingStartedAtMs,
+    trendingExpiresAtMs,
+    isBreaking: Boolean(payload.isBreaking),
+    isFeatured: Boolean(payload.isFeatured),
+    editorsChoice: Boolean(payload.editorsChoice),
+    seoTitle: String(payload.seoTitle || '').trim().slice(0, 160),
+    seoDescription: String(payload.seoDescription || '').trim().slice(0, 320),
+    readingTimeMinutes: estimateReadingTimeMinutes(cleanContent),
+    viewsCount,
+    scheduledForMs,
+    publishedAtMs,
+    createdAt:
+      (typeof baseRow?.created_at === 'string' && baseRow.created_at) ||
+      payload.createdAt ||
+      nowIso,
+    updatedAt: nowIso,
+  });
+
+  const upsertRes = await fetchImpl(`${cfg.supabaseUrl}/rest/v1/posts?on_conflict=id`, {
+    method: 'POST',
+    headers: {
+      ...headers,
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates,return=minimal',
+    },
+    body: JSON.stringify([row]),
+  });
+  if (!upsertRes.ok) {
+    throw new SupabaseAdapterError(
+      'upstream_error',
+      `Supabase post save failed (HTTP ${upsertRes.status}).`,
+      502,
+    );
+  }
+
+  // Clean up previous Supabase record ID when slug changes
+  const oldSupabaseId = existingOriginal ? String(existingOriginal.id || '') : '';
+  if (oldSupabaseId && oldSupabaseId !== recordId && ID_RE.test(oldSupabaseId)) {
+    await fetchImpl(
+      `${cfg.supabaseUrl}/rest/v1/posts?id=eq.${encodeURIComponent(oldSupabaseId)}`,
+      { method: 'DELETE', headers },
+    ).catch(() => {});
+  }
+
+  return { id: recordId, slug: cleanSlug, row, status: 'synced' };
+}
+
+export async function deleteCutoverPost(options: {
+  env?: SupabaseEnvMap;
+  authHeader?: string;
+  verifyAdmin?: (authHeader: string | undefined) => Promise<{ uid: string; email: string } | null>;
+  idOrSlug: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ id: string; slug: string; deletedCount: number }> {
+  const verifyAdminFn = options.verifyAdmin ?? verifyAuthorizedFirebaseAdminBearer;
+  const admin = await verifyAdminFn(options.authHeader);
+  if (!admin) {
+    throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
+  }
+  const cleanId = assertValidCutoverId(options.idOrSlug);
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) {
+    throw new SupabaseAdapterError(
+      'unconfigured',
+      'Supabase server credentials are not configured.',
+      503,
+    );
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const headers = buildSupabaseApiKeyHeaders(cfg.serviceRoleKey);
+  const params = new URLSearchParams({
+    or: `(id.eq.${cleanId},slug.eq.${cleanId.toLowerCase()})`,
+  });
+  const res = await fetchImpl(`${cfg.supabaseUrl}/rest/v1/posts?${params.toString()}`, {
+    method: 'DELETE',
+    headers: {
+      ...headers,
+      Prefer: 'return=representation',
+    },
+  });
+  if (!res.ok && res.status !== 404) {
+    throw new SupabaseAdapterError(
+      'upstream_error',
+      `Supabase post delete failed (HTTP ${res.status}).`,
+      502,
+    );
+  }
+  const deletedRows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+  const deletedSlug = String(deletedRows[0]?.slug || cleanId).trim().toLowerCase();
+  return {
+    id: cleanId,
+    slug: deletedSlug,
+    deletedCount: Array.isArray(deletedRows) ? deletedRows.length : 0,
+  };
+}
+
+export async function updateCutoverTrending(options: {
+  env?: SupabaseEnvMap;
+  authHeader?: string;
+  verifyAdmin?: (authHeader: string | undefined) => Promise<{ uid: string; email: string } | null>;
+  idOrSlug: string;
+  action: 'activate' | 'extend' | 'remove';
+  days?: number;
+  existingPostFallback?: CutoverPostSaveInput;
+  fetchImpl?: typeof fetch;
+}): Promise<{ id: string; slug: string; isTrending: boolean; trendingStartedAtMs: number; trendingExpiresAtMs: number }> {
+  const verifyAdminFn = options.verifyAdmin ?? verifyAuthorizedFirebaseAdminBearer;
+  const admin = await verifyAdminFn(options.authHeader);
+  if (!admin) {
+    throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
+  }
+  const cleanId = assertValidCutoverId(options.idOrSlug);
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) {
+    throw new SupabaseAdapterError(
+      'unconfigured',
+      'Supabase server credentials are not configured.',
+      503,
+    );
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const headers = buildSupabaseApiKeyHeaders(cfg.serviceRoleKey);
+  const lookupUrl = `${cfg.supabaseUrl}/rest/v1/posts?${new URLSearchParams({
+    select: 'id,slug,trending_started_at_ms,trending_expires_at_ms',
+    or: `(id.eq.${cleanId},slug.eq.${cleanId.toLowerCase()})`,
+    limit: '1',
+  }).toString()}`;
+  const lookupRes = await fetchImpl(lookupUrl, {
+    method: 'GET',
+    headers: { ...headers, Accept: 'application/json' },
+  });
+  if (!lookupRes.ok) {
+    throw new SupabaseAdapterError(
+      'upstream_error',
+      `Supabase trending lookup failed (HTTP ${lookupRes.status}).`,
+      502,
+    );
+  }
+  const rows = (await lookupRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+  let existing = rows[0] || null;
+
+  const now = Date.now();
+  const baseStarted = toFiniteInt(existing?.trending_started_at_ms ?? options.existingPostFallback?.trendingStartedAtMs, 0);
+  const baseExpires = toFiniteInt(existing?.trending_expires_at_ms ?? options.existingPostFallback?.trendingExpiresAtMs, 0);
+
+  let isTrending = true;
+  let trendingStartedAtMs = baseStarted || now;
+  let trendingExpiresAtMs = baseExpires || now + TEN_DAYS_MS;
+
+  if (options.action === 'activate') {
+    trendingStartedAtMs = now;
+    trendingExpiresAtMs = now + TEN_DAYS_MS;
+  } else if (options.action === 'extend') {
+    const baseMs = trendingExpiresAtMs > now ? trendingExpiresAtMs : now;
+    trendingExpiresAtMs = baseMs + Math.max(1, toFiniteInt(options.days, 10)) * DAY_MS;
+  } else {
+    isTrending = false;
+    trendingExpiresAtMs = now;
+  }
+
+  if (!existing && options.existingPostFallback) {
+    const saved = await upsertCutoverPost({
+      env: options.env,
+      authHeader: options.authHeader,
+      verifyAdmin: options.verifyAdmin,
+      bypassAdminCheck: true,
+      fetchImpl,
+      payload: {
+        ...options.existingPostFallback,
+        id: cleanId,
+        isTrending,
+        trendingStartedAtMs,
+        trendingExpiresAtMs,
+      },
+    });
+    return {
+      id: saved.id,
+      slug: saved.slug,
+      isTrending,
+      trendingStartedAtMs,
+      trendingExpiresAtMs,
+    };
+  }
+
+  if (!existing) {
+    throw new SupabaseAdapterError('invalid_input', `Article "${cleanId}" was not found in Supabase.`, 404);
+  }
+
+  const targetId = String(existing.id || cleanId);
+  const targetSlug = String(existing.slug || cleanId).toLowerCase();
+  const patchRes = await fetchImpl(
+    `${cfg.supabaseUrl}/rest/v1/posts?id=eq.${encodeURIComponent(targetId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify({
+        is_trending: isTrending,
+        trending_started_at_ms: Math.max(0, Math.floor(trendingStartedAtMs)),
+        trending_expires_at_ms: Math.max(0, Math.floor(trendingExpiresAtMs)),
+        updated_at: new Date(now).toISOString(),
+      }),
+    },
+  );
+  if (!patchRes.ok) {
+    throw new SupabaseAdapterError(
+      'upstream_error',
+      `Supabase trending update failed (HTTP ${patchRes.status}).`,
+      502,
+    );
+  }
+  return {
+    id: targetId,
+    slug: targetSlug,
+    isTrending,
+    trendingStartedAtMs: Math.max(0, Math.floor(trendingStartedAtMs)),
+    trendingExpiresAtMs: Math.max(0, Math.floor(trendingExpiresAtMs)),
+  };
+}
+
+export async function incrementCutoverArticleView(
+  idOrSlug: string,
+  options: { env?: SupabaseEnvMap; fetchImpl?: typeof fetch } = {},
+): Promise<{ updated: boolean; viewsCount?: number }> {
+  const clean = assertValidCutoverId(idOrSlug).toLowerCase();
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) return { updated: false };
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const headers = buildSupabaseApiKeyHeaders(cfg.serviceRoleKey);
+  const lookupRes = await fetchImpl(
+    `${cfg.supabaseUrl}/rest/v1/posts?${new URLSearchParams({
+      select: 'id,views_count,status',
+      or: `(id.eq.${clean},slug.eq.${clean})`,
+      status: 'eq.published',
+      limit: '1',
+    }).toString()}`,
+    { method: 'GET', headers: { ...headers, Accept: 'application/json' } },
+  );
+  if (!lookupRes.ok) return { updated: false };
+  const rows = (await lookupRes.json().catch(() => [])) as Array<Record<string, unknown>>;
+  const row = rows[0];
+  if (!row) return { updated: false };
+
+  const nextViews = Math.max(0, toFiniteInt(row.views_count, 0)) + 1;
+  const patchRes = await fetchImpl(
+    `${cfg.supabaseUrl}/rest/v1/posts?id=eq.${encodeURIComponent(String(row.id || clean))}`,
+    {
+      method: 'PATCH',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify({ views_count: nextViews }),
+    },
+  );
+  return patchRes.ok ? { updated: true, viewsCount: nextViews } : { updated: false };
+}
+
+export async function listCutoverMediaAssets(options: {
+  env?: SupabaseEnvMap;
+  authHeader?: string;
+  verifyAdmin?: (authHeader: string | undefined) => Promise<{ uid: string; email: string } | null>;
+  limit?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<Record<string, unknown>[]> {
+  const verifyAdminFn = options.verifyAdmin ?? verifyAuthorizedFirebaseAdminBearer;
+  const admin = await verifyAdminFn(options.authHeader);
+  if (!admin) {
+    throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
+  }
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) return [];
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const params = new URLSearchParams({
+    select: '*',
+    order: 'created_at.desc',
+    limit: String(Math.min(500, Math.max(1, Math.trunc(options.limit ?? 250)))),
+  });
+  const res = await fetchImpl(`${cfg.supabaseUrl}/rest/v1/media_assets?${params.toString()}`, {
+    method: 'GET',
+    headers: {
+      ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
+      Accept: 'application/json',
+    },
+  });
+  if (!res.ok) {
+    throw new SupabaseAdapterError(
+      'upstream_error',
+      `Supabase media_assets list failed (HTTP ${res.status}).`,
+      502,
+    );
+  }
+  const data = (await res.json().catch(() => [])) as unknown;
+  return Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
+}
+
+export async function addCutoverMediaAsset(options: {
+  env?: SupabaseEnvMap;
+  authHeader?: string;
+  verifyAdmin?: (authHeader: string | undefined) => Promise<{ uid: string; email: string } | null>;
+  bypassAdminCheck?: boolean;
+  ownerUid?: string;
+  input: {
+    id?: string;
+    filename: string;
+    mimeType?: string;
+    url: string;
+    altText: string;
+    caption?: string;
+  };
+  fetchImpl?: typeof fetch;
+}): Promise<{ id: string; row: Record<string, unknown> }> {
+  let ownerUid = options.ownerUid || '';
+  if (!options.bypassAdminCheck) {
+    const verifyAdminFn = options.verifyAdmin ?? verifyAuthorizedFirebaseAdminBearer;
+    const admin = await verifyAdminFn(options.authHeader);
+    if (!admin) {
+      throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
+    }
+    ownerUid = admin.uid;
+  }
+
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) {
+    throw new SupabaseAdapterError(
+      'unconfigured',
+      'Supabase server credentials are not configured.',
+      503,
+    );
+  }
+
+  const cleanUrl = String(options.input.url || '').trim().slice(0, 1000);
+  if (!cleanUrl || !/^(https?:\/\/|\/)/i.test(cleanUrl)) {
+    throw new SupabaseAdapterError('invalid_input', 'Image URL must start with https://, http://, or /.', 400);
+  }
+
+  const rand = Math.random().toString(36).slice(2, 7);
+  const id = options.input.id && ID_RE.test(options.input.id)
+    ? options.input.id
+    : `media-${Date.now()}-${rand}`;
+  const nowIso = new Date().toISOString();
+  const row = {
+    id,
+    filename: String(options.input.filename || 'image.jpg').trim().slice(0, 240) || 'image.jpg',
+    mime_type: String(options.input.mimeType || 'image/jpeg').trim().slice(0, 120) || 'image/jpeg',
+    url: cleanUrl,
+    alt_text: String(options.input.altText || '').trim().slice(0, 300),
+    caption: String(options.input.caption || '').trim().slice(0, 300),
+    owner_uid: ownerUid,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const res = await fetchImpl(`${cfg.supabaseUrl}/rest/v1/media_assets?on_conflict=id`, {
+    method: 'POST',
+    headers: {
+      ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates,return=minimal',
+    },
+    body: JSON.stringify([row]),
+  });
+  if (!res.ok) {
+    throw new SupabaseAdapterError(
+      'upstream_error',
+      `Supabase media_assets write failed (HTTP ${res.status}).`,
+      502,
+    );
+  }
+  return { id, row };
+}
+
+export async function uploadCutoverMediaToStorage(options: {
+  env?: SupabaseEnvMap;
+  authHeader?: string;
+  verifyAdmin?: (authHeader: string | undefined) => Promise<{ uid: string; email: string } | null>;
+  filename: string;
+  mimeType: string;
+  dataBase64: string;
+  altText?: string;
+  caption?: string;
+  recordInMediaLibrary?: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  url: string;
+  mimeType: string;
+  sizeBytes: number;
+  storagePath: string;
+  mediaAssetId?: string;
+}> {
+  const verifyAdminFn = options.verifyAdmin ?? verifyAuthorizedFirebaseAdminBearer;
+  const admin = await verifyAdminFn(options.authHeader);
+  if (!admin) {
+    throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
+  }
+
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) {
+    throw new SupabaseAdapterError(
+      'unconfigured',
+      'Supabase Storage credentials are not configured.',
+      503,
+    );
+  }
+
+  const cleanMime = options.mimeType.trim().toLowerCase();
+  if (!ALLOWED_IMAGE_MIME_TYPES.has(cleanMime)) {
+    throw new SupabaseAdapterError('invalid_input', 'Unsupported image MIME type. Choose JPG, PNG, WebP, or GIF.', 400);
+  }
+
+  const bytes = decodeBase64ToBytes(options.dataBase64);
+  if (bytes.byteLength <= 0 || bytes.byteLength > 8 * 1024 * 1024) {
+    throw new SupabaseAdapterError('invalid_input', 'Image size must be greater than 0 and up to 8 MB.', 400);
+  }
+
+  const safeFilename = buildSafeStorageFilename(options.filename);
+  const rand = Math.random().toString(36).slice(2, 8);
+  const objectPath = `article-images/${Date.now()}-${rand}-${safeFilename}`;
+  const encodedPath = objectPath.split('/').map(encodeURIComponent).join('/');
+  const uploadUrl = `${cfg.supabaseUrl}/storage/v1/object/${encodeURIComponent(cfg.storageBucket)}/${encodedPath}`;
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  const uploadRes = await fetchImpl(uploadUrl, {
+    method: 'POST',
+    headers: {
+      ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
+      'Content-Type': cleanMime,
+      'x-upsert': 'true',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+    },
+    body: bytes as BodyInit,
+  });
+  if (!uploadRes.ok) {
+    throw new SupabaseAdapterError(
+      'upstream_error',
+      `Supabase Storage upload failed (HTTP ${uploadRes.status}).`,
+      502,
+    );
+  }
+
+  const publicUrl = `${cfg.supabaseUrl}/storage/v1/object/public/${encodeURIComponent(cfg.storageBucket)}/${encodedPath}`;
+  let mediaAssetId: string | undefined;
+  if (options.recordInMediaLibrary !== false) {
+    const registered = await addCutoverMediaAsset({
+      env: options.env,
+      bypassAdminCheck: true,
+      ownerUid: admin.uid,
+      fetchImpl,
+      input: {
+        filename: safeFilename,
+        mimeType: cleanMime,
+        url: publicUrl,
+        altText: (options.altText || cleanImageCaption(safeFilename) || safeFilename).slice(0, 300),
+        caption: (options.caption || '').slice(0, 300),
+      },
+    });
+    mediaAssetId = registered.id;
+  }
+
+  return {
+    url: publicUrl,
+    mimeType: cleanMime,
+    sizeBytes: bytes.byteLength,
+    storagePath: objectPath,
+    ...(mediaAssetId ? { mediaAssetId } : {}),
+  };
+}
+
+export async function deleteCutoverMediaAsset(options: {
+  env?: SupabaseEnvMap;
+  authHeader?: string;
+  verifyAdmin?: (authHeader: string | undefined) => Promise<{ uid: string; email: string } | null>;
+  mediaId?: string;
+  imageUrl?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ deletedAssetRow: boolean; deletedStorageObject: boolean }> {
+  const verifyAdminFn = options.verifyAdmin ?? verifyAuthorizedFirebaseAdminBearer;
+  const admin = await verifyAdminFn(options.authHeader);
+  if (!admin) {
+    throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
+  }
+
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) {
+    throw new SupabaseAdapterError(
+      'unconfigured',
+      'Supabase server credentials are not configured.',
+      503,
+    );
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const headers = buildSupabaseApiKeyHeaders(cfg.serviceRoleKey);
+  let targetUrl = (options.imageUrl || '').trim();
+  let deletedAssetRow = false;
+
+  if (options.mediaId && options.mediaId !== 'storage-object') {
+    const cleanId = assertValidCutoverId(options.mediaId);
+    const lookupRes = await fetchImpl(
+      `${cfg.supabaseUrl}/rest/v1/media_assets?select=id,url&id=eq.${encodeURIComponent(cleanId)}&limit=1`,
+      { method: 'GET', headers: { ...headers, Accept: 'application/json' } },
+    );
+    if (lookupRes.ok) {
+      const rows = (await lookupRes.json().catch(() => [])) as Array<{ id?: string; url?: string }>;
+      if (!targetUrl && rows[0]?.url) {
+        targetUrl = rows[0].url;
+      }
+    }
+
+    const delRes = await fetchImpl(
+      `${cfg.supabaseUrl}/rest/v1/media_assets?id=eq.${encodeURIComponent(cleanId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          ...headers,
+          Prefer: 'return=representation',
+        },
+      },
+    );
+    if (delRes.ok) {
+      const deletedRows = (await delRes.json().catch(() => [])) as unknown;
+      deletedAssetRow = Array.isArray(deletedRows) && deletedRows.length > 0;
+    }
+  }
+
+  let deletedStorageObject = false;
+  if (targetUrl) {
+    const prefix = `${cfg.supabaseUrl}/storage/v1/object/public/${encodeURIComponent(cfg.storageBucket)}/`;
+    if (targetUrl.startsWith(prefix)) {
+      const rawObjectPath = targetUrl
+        .slice(prefix.length)
+        .split('?')[0]
+        .split('/')
+        .map(decodeURIComponent)
+        .join('/');
+      if (
+        rawObjectPath &&
+        !rawObjectPath.startsWith('/') &&
+        !rawObjectPath.includes('\\') &&
+        rawObjectPath.split('/').every((s) => s && s !== '.' && s !== '..')
+      ) {
+        const encoded = rawObjectPath.split('/').map(encodeURIComponent).join('/');
+        const storageDelRes = await fetchImpl(
+          `${cfg.supabaseUrl}/storage/v1/object/${encodeURIComponent(cfg.storageBucket)}/${encoded}`,
+          { method: 'DELETE', headers },
+        );
+        if (storageDelRes.ok) {
+          deletedStorageObject = true;
+        }
+      }
+    }
+  }
+
+  return { deletedAssetRow, deletedStorageObject };
 }

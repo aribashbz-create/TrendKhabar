@@ -2,8 +2,6 @@ import type { User } from 'firebase/auth';
 import {
   deleteDoc,
   doc,
-  serverTimestamp,
-  setDoc,
 } from 'firebase/firestore';
 import {
   deleteObject,
@@ -16,9 +14,10 @@ import {
   storage,
   waitForFirebaseAuthReady,
 } from './firebase.ts';
+import { fetchWithAdminAuth } from './indexingClient.ts';
 
 export const MAX_ADMIN_IMAGE_BYTES = 8 * 1024 * 1024;
-const MAX_STORED_IMAGE_BYTES = 650 * 1024; // Fits safely below Firestore's 1 MiB document limit after base64 encoding.
+const MAX_STORED_IMAGE_BYTES = 650 * 1024;
 const MAX_BASE64_LENGTH = 900_000;
 
 const ALLOWED_IMAGE_TYPES = new Set([
@@ -185,12 +184,18 @@ function extractUploadedMediaId(rawUrl: string): string | null {
 export interface UploadedAdminImageResult {
   url: string;
   mimeType: string;
+  mediaAssetId?: string;
 }
 
 export async function uploadAdminImageFile(
   user: User | null,
   file: File,
   onProgress?: (percent: number) => void,
+  options?: {
+    altText?: string;
+    caption?: string;
+    recordInMediaLibrary?: boolean;
+  },
 ): Promise<UploadedAdminImageResult> {
   const readyUser = (await waitForFirebaseAuthReady()) || user || auth.currentUser;
   if (!readyUser || !(await checkIsAuthorizedFirebaseAdmin(readyUser))) {
@@ -214,23 +219,38 @@ export async function uploadAdminImageFile(
     throw new Error('Optimized image exceeds the maximum supported upload size.');
   }
 
-  const suffix = Math.random().toString(36).slice(2, 10).replace(/[^a-z0-9]/g, '0');
-  const imageId = `img-${Date.now()}-${suffix}`;
   const filename = buildSafeFilename(file.name);
-
   onProgress?.(70);
-  await setDoc(doc(db, 'uploaded_images', imageId), {
-    filename,
-    mimeType,
-    sizeBytes: buffer.byteLength,
-    dataBase64,
-    ownerUid: readyUser.uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
+
+  const response = await fetchWithAdminAuth('/api/admin/media/upload', {
+    method: 'POST',
+    body: JSON.stringify({
+      filename,
+      mimeType,
+      dataBase64,
+      altText: options?.altText,
+      caption: options?.caption,
+      recordInMediaLibrary: Boolean(options?.recordInMediaLibrary),
+    }),
   });
+  const payload = (await response.json().catch(() => ({}))) as {
+    url?: string;
+    mimeType?: string;
+    mediaAssetId?: string;
+    error?: string;
+  };
+  if (!response.ok || !payload.url) {
+    throw new Error(
+      payload.error || `Supabase Storage upload failed (HTTP ${response.status}).`,
+    );
+  }
 
   onProgress?.(100);
-  return { url: `/api/media/${imageId}`, mimeType };
+  return {
+    url: payload.url,
+    mimeType: payload.mimeType || mimeType,
+    ...(payload.mediaAssetId ? { mediaAssetId: payload.mediaAssetId } : {}),
+  };
 }
 
 export async function deleteUploadedAdminImage(url: string): Promise<void> {
@@ -239,14 +259,27 @@ export async function deleteUploadedAdminImage(url: string): Promise<void> {
     throw new Error('An authorized, email-verified admin session is required to delete images.');
   }
 
-  const mediaId = extractUploadedMediaId(url);
-  if (mediaId) {
-    await deleteDoc(doc(db, 'uploaded_images', mediaId));
+  const trimmed = url.trim();
+  if (trimmed.includes('/storage/v1/object/public/')) {
+    const res = await fetchWithAdminAuth(
+      `/api/admin/media/storage-object?imageUrl=${encodeURIComponent(trimmed)}`,
+      { method: 'DELETE' },
+    );
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error || `Unable to delete Supabase Storage image (HTTP ${res.status}).`);
+    }
     return;
   }
 
-  if (!url.startsWith('https://firebasestorage.googleapis.com/')) return;
-  const imageRef = ref(storage, url);
+  const mediaId = extractUploadedMediaId(trimmed);
+  if (mediaId) {
+    await deleteDoc(doc(db, 'uploaded_images', mediaId)).catch(() => {});
+    return;
+  }
+
+  if (!trimmed.startsWith('https://firebasestorage.googleapis.com/')) return;
+  const imageRef = ref(storage, trimmed);
   try {
     await deleteObject(imageRef);
   } catch (error) {
@@ -270,7 +303,7 @@ export function getAdminImageUploadErrorMessage(error: unknown): string {
       ? String((error as { code?: unknown }).code || '')
       : '';
   if (code === 'permission-denied') {
-    return 'Upload denied. Please sign in with a verified admin account and ensure latest Firestore rules are deployed.';
+    return 'Upload denied. Please sign in with a verified admin account and retry.';
   }
   if (code === 'resource-exhausted') {
     return 'Upload limit reached for today. Please try again later or paste an image URL.';
@@ -279,7 +312,7 @@ export function getAdminImageUploadErrorMessage(error: unknown): string {
     return 'Image file could not be stored. Try a smaller JPG, PNG, or WebP image.';
   }
   if (code === 'storage/unknown' || code === 'storage/bucket-not-found' || code === 'storage/no-default-bucket') {
-    return 'Storage bucket is unavailable. Refresh the page to use the Firestore image uploader or paste an image URL.';
+    return 'Storage bucket is unavailable. Verify Supabase Storage configuration or paste an image URL.';
   }
   if (code === 'storage/unauthorized') {
     return 'Image upload denied. Sign in with a verified admin account and retry.';

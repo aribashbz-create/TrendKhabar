@@ -1,16 +1,27 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   ADMIN_READABLE_TABLES,
   SUPABASE_TABLES,
   SupabaseAdapterError,
   buildSupabaseApiKeyHeaders,
   createSupabaseParallelAdapter,
+  deleteCutoverMediaAsset,
+  deleteCutoverPost,
+  incrementCutoverArticleView,
   resolveSupabaseStatusPayload,
   syncPostToSupabase,
   syncSeoReportToSupabase,
   transformPostToSupabaseRow,
+  updateCutoverTrending,
+  uploadCutoverMediaToStorage,
+  upsertCutoverPost,
   type AdminReadableSupabaseTable,
 } from '../server/supabaseAdapter.ts';
+import { invalidateSeoSnapshotCache, mergeLegacyAndSupabasePosts } from '../server/seoService.ts';
+import { runScheduledSeoMaintenance } from '../server/seoWorkflow.ts';
+import { onRequest } from '../functions/[[path]].ts';
 import { COLLECTION_MAPPINGS, FIRESTORE_COLLECTIONS } from './firestore-supabase-mapping.ts';
 
 type RoleKind = 'anon' | 'service_role';
@@ -863,9 +874,565 @@ async function runLiveIntegrationSuite(
   });
 }
 
+async function runCutoverIntegrationSuite(): Promise<void> {
+  const SUPA_URL = 'https://cutover-test.supabase.co';
+  const SUPA_KEY = 'sb_secret_cutover_test_key_1234567890';
+  const BUCKET = 'media';
+  const cutoverEnv = {
+    SUPABASE_URL: SUPA_URL,
+    SUPABASE_SERVICE_ROLE_KEY: SUPA_KEY,
+    SUPABASE_STORAGE_BUCKET: BUCKET,
+  };
+  const allowAdmin = async (hdr: string | undefined) =>
+    hdr === 'Bearer admin-ok' ? { uid: 'admin-uid-1', email: 'aribashbz@gmail.com' } : null;
+
+  await runTest('CUTOVER: mergeLegacyAndSupabasePosts deduplicates by slug and suppresses legacy when Supabase overrides with draft/scheduled', async () => {
+    const legacy = [
+      {
+        id: 'legacy-kept',
+        slug: 'legacy-kept',
+        title: 'Legacy Kept Story',
+        excerpt: 'Kept from Firebase.',
+        content: '<p>Legacy body</p>',
+        featuredImage: '/api/media/img-1',
+        featuredImageAlt: 'Legacy alt',
+        categorySlug: 'world',
+        categoryName: 'World',
+        tagSlugs: [],
+        tagNames: [],
+        authorName: 'Newsroom',
+        authorBio: 'Desk',
+        authorPhoto: '',
+        status: 'published' as const,
+        isTrending: false,
+        trendingStartedAtMs: 0,
+        trendingExpiresAtMs: 0,
+        isBreaking: false,
+        isFeatured: false,
+        editorsChoice: false,
+        seoTitle: 'Legacy Kept Story',
+        seoDescription: 'Kept from Firebase.',
+        readingTimeMinutes: 2,
+        viewsCount: 15,
+        scheduledForMs: 0,
+        publishedAtMs: Date.parse('2026-12-20T00:00:00Z'),
+        updatedAtMs: Date.parse('2026-12-20T00:00:00Z'),
+        updatedAtIso: '2026-12-20T00:00:00Z',
+        createdAtIso: '2026-12-20T00:00:00Z',
+        publishedAtIso: '2026-12-20T00:00:00Z',
+      },
+      {
+        id: 'shared-updated',
+        slug: 'shared-updated',
+        title: 'Old Legacy Version',
+        excerpt: 'Old excerpt.',
+        content: '<p>Old body</p>',
+        featuredImage: '',
+        featuredImageAlt: '',
+        categorySlug: 'tech',
+        categoryName: 'Tech',
+        tagSlugs: [],
+        tagNames: [],
+        authorName: 'Newsroom',
+        authorBio: 'Desk',
+        authorPhoto: '',
+        status: 'published' as const,
+        isTrending: false,
+        trendingStartedAtMs: 0,
+        trendingExpiresAtMs: 0,
+        isBreaking: false,
+        isFeatured: false,
+        editorsChoice: false,
+        seoTitle: 'Old',
+        seoDescription: 'Old',
+        readingTimeMinutes: 2,
+        viewsCount: 10,
+        scheduledForMs: 0,
+        publishedAtMs: Date.parse('2026-12-21T00:00:00Z'),
+        updatedAtMs: Date.parse('2026-12-21T00:00:00Z'),
+        updatedAtIso: '2026-12-21T00:00:00Z',
+        createdAtIso: '2026-12-21T00:00:00Z',
+        publishedAtIso: '2026-12-21T00:00:00Z',
+      },
+      {
+        id: 'shared-suppressed',
+        slug: 'shared-suppressed',
+        title: 'Suppressed Legacy Copy',
+        excerpt: 'Should be hidden.',
+        content: '<p>Hidden body</p>',
+        featuredImage: '',
+        featuredImageAlt: '',
+        categorySlug: 'world',
+        categoryName: 'World',
+        tagSlugs: [],
+        tagNames: [],
+        authorName: 'Newsroom',
+        authorBio: 'Desk',
+        authorPhoto: '',
+        status: 'published' as const,
+        isTrending: false,
+        trendingStartedAtMs: 0,
+        trendingExpiresAtMs: 0,
+        isBreaking: false,
+        isFeatured: false,
+        editorsChoice: false,
+        seoTitle: 'Suppressed',
+        seoDescription: 'Suppressed',
+        readingTimeMinutes: 2,
+        viewsCount: 5,
+        scheduledForMs: 0,
+        publishedAtMs: Date.parse('2026-12-22T00:00:00Z'),
+        updatedAtMs: Date.parse('2026-12-22T00:00:00Z'),
+        updatedAtIso: '2026-12-22T00:00:00Z',
+        createdAtIso: '2026-12-22T00:00:00Z',
+        publishedAtIso: '2026-12-22T00:00:00Z',
+      },
+    ];
+    const supaRows: Record<string, unknown>[] = [
+      {
+        id: 'shared-updated',
+        slug: 'SHARED-UPDATED',
+        title: 'Supabase Authoritative Version',
+        content: '<p>Updated in Supabase</p>',
+        status: 'published',
+        published_at_ms: Date.parse('2026-12-25T00:00:00Z'),
+        updated_at: '2026-12-25T00:00:00Z',
+        views_count: 42,
+      },
+      {
+        id: 'shared-suppressed',
+        slug: 'shared-suppressed',
+        title: 'Now Unpublished Draft',
+        content: '<p>Draft only</p>',
+        status: 'draft',
+        updated_at: '2026-12-26T00:00:00Z',
+      },
+      {
+        id: 'supa-only-published',
+        slug: 'supa-only-published',
+        title: 'Supabase Only Story',
+        content: '<p>Fresh from Supabase</p>',
+        status: 'published',
+        published_at_ms: Date.parse('2026-12-27T00:00:00Z'),
+        updated_at: '2026-12-27T00:00:00Z',
+      },
+      {
+        id: 'supa-only-scheduled',
+        slug: 'supa-only-scheduled',
+        title: 'Future Scheduled Story',
+        content: '<p>Not live yet</p>',
+        status: 'scheduled',
+        scheduled_for_ms: Date.now() + 86_400_000,
+      },
+    ];
+    const merged = mergeLegacyAndSupabasePosts(legacy, supaRows);
+    const slugs = merged.map((p) => p.slug);
+    assert.deepEqual(slugs.sort(), ['legacy-kept', 'shared-updated', 'supa-only-published']);
+    const updated = merged.find((p) => p.slug === 'shared-updated');
+    assert.equal(updated?.title, 'Supabase Authoritative Version');
+    assert.equal(updated?.viewsCount, 42);
+  });
+
+  await runTest('CUTOVER: upsert/trending/view/delete post lifecycle and media upload/delete honor auth, return=representation, and storage-object skip', async () => {
+    const posts = new Map<string, Record<string, unknown>>();
+    const mediaAssets = new Map<string, Record<string, unknown>>();
+    const storage = new Map<string, Uint8Array>();
+    const mediaDeleteUrls: string[] = [];
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+      const method = (init?.method || 'GET').toUpperCase();
+      const hdrs = new Headers(init?.headers);
+
+      if (url.pathname.startsWith('/storage/v1/object/')) {
+        const prefix = `/storage/v1/object/${BUCKET}/`;
+        const objPath = url.pathname.startsWith(prefix)
+          ? url.pathname.slice(prefix.length)
+          : '';
+        if (method === 'POST') {
+          const bytes = init?.body instanceof Uint8Array ? init.body : new Uint8Array([1, 2, 3]);
+          storage.set(objPath, bytes);
+          return new Response(JSON.stringify({ Key: `${BUCKET}/${objPath}` }), { status: 200 });
+        }
+        if (method === 'DELETE') {
+          const deleted = storage.delete(objPath);
+          return new Response(JSON.stringify({ deleted }), { status: deleted ? 200 : 404 });
+        }
+      }
+
+      if (url.pathname === '/rest/v1/tags' && method === 'POST') {
+        return new Response('', { status: 201 });
+      }
+
+      if (url.pathname === '/rest/v1/posts') {
+        if (method === 'GET') {
+          const slugEq = url.searchParams.get('slug');
+          const orFilter = url.searchParams.get('or');
+          let rows = Array.from(posts.values());
+          if (slugEq?.startsWith('eq.')) {
+            rows = rows.filter((r) => String(r.slug).toLowerCase() === slugEq.slice(3).toLowerCase());
+          }
+          if (orFilter) {
+            const match = orFilter.match(/^\(id\.eq\.([^,]+),slug\.eq\.([^)]+)\)$/);
+            if (match) {
+              rows = rows.filter((r) => String(r.id) === match[1] || String(r.slug).toLowerCase() === match[2].toLowerCase());
+            }
+          }
+          const statusEq = url.searchParams.get('status');
+          if (statusEq?.startsWith('eq.')) {
+            rows = rows.filter((r) => r.status === statusEq.slice(3));
+          }
+          return new Response(JSON.stringify(rows), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (method === 'POST') {
+          const body = JSON.parse(String(init?.body || '[]')) as Record<string, unknown>[];
+          for (const row of body) posts.set(String(row.id), row);
+          return new Response('', { status: 201 });
+        }
+        if (method === 'PATCH') {
+          const idEq = url.searchParams.get('id')?.slice(3) || '';
+          const existing = posts.get(idEq);
+          if (existing) {
+            posts.set(idEq, { ...existing, ...(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>) });
+          }
+          return new Response(null, { status: 204 });
+        }
+        if (method === 'DELETE') {
+          const orFilter = url.searchParams.get('or') || '';
+          const match = orFilter.match(/^\(id\.eq\.([^,]+),slug\.eq\.([^)]+)\)$/);
+          const deleted: Record<string, unknown>[] = [];
+          for (const [k, v] of Array.from(posts.entries())) {
+            if (
+              match &&
+              (String(v.id) === match[1] || String(v.slug).toLowerCase() === match[2].toLowerCase())
+            ) {
+              deleted.push(v);
+              posts.delete(k);
+            }
+          }
+          return new Response(JSON.stringify(deleted), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+      }
+
+      if (url.pathname === '/rest/v1/media_assets') {
+        if (method === 'GET') {
+          const idEq = url.searchParams.get('id')?.slice(3);
+          const rows = idEq
+            ? Array.from(mediaAssets.values()).filter((r) => r.id === idEq)
+            : Array.from(mediaAssets.values());
+          return new Response(JSON.stringify(rows), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (method === 'POST') {
+          const body = JSON.parse(String(init?.body || '[]')) as Record<string, unknown>[];
+          for (const row of body) mediaAssets.set(String(row.id), row);
+          return new Response('', { status: 201 });
+        }
+        if (method === 'DELETE') {
+          mediaDeleteUrls.push(url.toString());
+          assert.equal(hdrs.get('Prefer'), 'return=representation', 'media_assets DELETE must request return=representation');
+          const idEq = url.searchParams.get('id')?.slice(3) || '';
+          const existing = mediaAssets.get(idEq);
+          const deleted = existing ? [existing] : [];
+          if (existing) mediaAssets.delete(idEq);
+          return new Response(JSON.stringify(deleted), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+      }
+
+      return new Response(JSON.stringify({ message: 'Not found' }), { status: 404 });
+    };
+
+    // Auth denial check
+    await assert.rejects(
+      () =>
+        upsertCutoverPost({
+          env: cutoverEnv,
+          authHeader: 'Bearer bad-token',
+          verifyAdmin: allowAdmin,
+          fetchImpl: mockFetch,
+          payload: { title: 'Denied', content: '<p>Denied</p>', status: 'published' },
+        }),
+      (err: unknown) => err instanceof SupabaseAdapterError && err.status === 401,
+    );
+
+    // Save published post
+    const saved = await upsertCutoverPost({
+      env: cutoverEnv,
+      authHeader: 'Bearer admin-ok',
+      verifyAdmin: allowAdmin,
+      fetchImpl: mockFetch,
+      payload: {
+        title: 'Cutover Test Article',
+        slug: 'cutover-test-article',
+        content: '<p>Hello from Supabase cutover test suite.</p>',
+        status: 'published',
+      },
+    });
+    assert.equal(saved.slug, 'cutover-test-article');
+
+    // Duplicate slug collision when creating a different article
+    await assert.rejects(
+      () =>
+        upsertCutoverPost({
+          env: cutoverEnv,
+          authHeader: 'Bearer admin-ok',
+          verifyAdmin: allowAdmin,
+          fetchImpl: mockFetch,
+          payload: {
+            title: 'Collision Article',
+            slug: 'cutover-test-article',
+            content: '<p>Should collide.</p>',
+            status: 'published',
+          },
+        }),
+      (err: unknown) => err instanceof SupabaseAdapterError && err.status === 409,
+    );
+
+    // Trending activate + extend + remove
+    const trendOn = await updateCutoverTrending({
+      env: cutoverEnv,
+      authHeader: 'Bearer admin-ok',
+      verifyAdmin: allowAdmin,
+      fetchImpl: mockFetch,
+      idOrSlug: 'cutover-test-article',
+      action: 'activate',
+    });
+    assert.equal(trendOn.isTrending, true);
+    const trendOff = await updateCutoverTrending({
+      env: cutoverEnv,
+      authHeader: 'Bearer admin-ok',
+      verifyAdmin: allowAdmin,
+      fetchImpl: mockFetch,
+      idOrSlug: 'cutover-test-article',
+      action: 'remove',
+    });
+    assert.equal(trendOff.isTrending, false);
+
+    // Public view increment
+    const viewRes = await incrementCutoverArticleView('cutover-test-article', { env: cutoverEnv, fetchImpl: mockFetch });
+    assert.equal(viewRes.updated, true);
+    assert.equal(viewRes.viewsCount, 1);
+
+    // Delete post
+    const delRes = await deleteCutoverPost({
+      env: cutoverEnv,
+      authHeader: 'Bearer admin-ok',
+      verifyAdmin: allowAdmin,
+      fetchImpl: mockFetch,
+      idOrSlug: 'cutover-test-article',
+    });
+    assert.equal(delRes.deletedCount, 1);
+
+    // Upload media to storage with recordInMediaLibrary=false
+    const pngBase64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64');
+    const uploaded = await uploadCutoverMediaToStorage({
+      env: cutoverEnv,
+      authHeader: 'Bearer admin-ok',
+      verifyAdmin: allowAdmin,
+      fetchImpl: mockFetch,
+      filename: 'test-photo.png',
+      mimeType: 'image/png',
+      dataBase64: pngBase64,
+      recordInMediaLibrary: false,
+    });
+    assert.equal(uploaded.mediaAssetId, undefined);
+    assert.ok(uploaded.url.startsWith(`${SUPA_URL}/storage/v1/object/public/${BUCKET}/`));
+
+    // Deleting a legacy-only media ID returns deletedAssetRow=false
+    const delLegacy = await deleteCutoverMediaAsset({
+      env: cutoverEnv,
+      authHeader: 'Bearer admin-ok',
+      verifyAdmin: allowAdmin,
+      fetchImpl: mockFetch,
+      mediaId: 'legacy-firestore-only-id',
+    });
+    assert.equal(delLegacy.deletedAssetRow, false);
+
+    // Deleting synthetic 'storage-object' skips media_assets table DELETE and deletes Storage object
+    const deleteCallsBefore = mediaDeleteUrls.length;
+    const delStorageOnly = await deleteCutoverMediaAsset({
+      env: cutoverEnv,
+      authHeader: 'Bearer admin-ok',
+      verifyAdmin: allowAdmin,
+      fetchImpl: mockFetch,
+      mediaId: 'storage-object',
+      imageUrl: uploaded.url,
+    });
+    assert.equal(mediaDeleteUrls.length, deleteCallsBefore);
+    assert.equal(delStorageOnly.deletedAssetRow, false);
+    assert.equal(delStorageOnly.deletedStorageObject, true);
+  });
+
+  await runTest('CUTOVER: runScheduledSeoMaintenance promotes due scheduled posts in Supabase and reports promotedScheduledCount', async () => {
+    const origFetch = globalThis.fetch;
+    const supaPosts: Record<string, unknown>[] = [
+      {
+        id: 'due-scheduled-story',
+        slug: 'due-scheduled-story',
+        title: 'Due Scheduled Story',
+        excerpt: 'Ready to go live.',
+        content: '<p>Full scheduled article body ready for publication.</p>',
+        featured_image: '',
+        featured_image_alt: '',
+        category_slug: 'world',
+        category_name: 'World',
+        tag_slugs: [],
+        tag_names: [],
+        author_name: 'Editorial Desk',
+        status: 'scheduled',
+        scheduled_for_ms: Date.now() - 60_000,
+        published_at_ms: 0,
+        views_count: 7,
+        updated_at: new Date(Date.now() - 120_000).toISOString(),
+        created_at: new Date(Date.now() - 3600_000).toISOString(),
+      },
+    ];
+    let promotedRow: Record<string, unknown> | null = null;
+
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.origin === SUPA_URL && url.pathname === '/rest/v1/posts') {
+        if (method === 'GET') {
+          const statusEq = url.searchParams.get('status');
+          if (statusEq === 'eq.scheduled') {
+            return new Response(JSON.stringify(supaPosts.filter((p) => p.status === 'scheduled')), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          const slugEq = url.searchParams.get('slug');
+          if (slugEq?.startsWith('eq.')) {
+            const matched = supaPosts.filter((p) => p.slug === slugEq.slice(3));
+            return new Response(JSON.stringify(matched), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          }
+          return new Response(JSON.stringify(supaPosts), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (method === 'POST') {
+          const body = JSON.parse(String(init?.body || '[]')) as Record<string, unknown>[];
+          if (body[0]) {
+            promotedRow = body[0];
+            supaPosts[0] = body[0];
+          }
+          return new Response('', { status: 201 });
+        }
+      }
+      if (url.hostname === 'firestore.googleapis.com') {
+        if (method === 'POST' && url.pathname.endsWith(':runQuery')) {
+          return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ documents: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    try {
+      const result = await runScheduledSeoMaintenance({
+        baseUrl: 'https://www.trendkhabar.com',
+        source: 'cutover-cron-test',
+        supabaseEnv: cutoverEnv,
+        env: {},
+        retryBaseDelayMs: 1,
+      });
+      assert.equal(result.promotedScheduledCount, 1);
+      assert.ok(promotedRow, 'Expected scheduled post to be promoted via POST /rest/v1/posts');
+      assert.equal((promotedRow as Record<string, unknown>).status, 'published');
+      assert.equal((promotedRow as Record<string, unknown>).views_count, 7);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  await runTest('CUTOVER: Cloudflare Pages onRequest enforces auth on /api/admin/posts and serves merged /api/public/posts + /sitemap.xml', async () => {
+    invalidateSeoSnapshotCache();
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.origin === SUPA_URL && url.pathname === '/rest/v1/posts') {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'edge-supa-story',
+              slug: 'edge-supa-story',
+              title: 'Edge Merged Supabase Story',
+              excerpt: 'Merged at Cloudflare edge.',
+              content: '<p>Edge body content.</p>',
+              category_slug: 'world',
+              category_name: 'World',
+              status: 'published',
+              published_at_ms: Date.now() - 1000,
+              updated_at: new Date().toISOString(),
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.hostname === 'firestore.googleapis.com') {
+        if (method === 'POST' && url.pathname.endsWith(':runQuery')) {
+          return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ documents: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const makeCtx = (req: Request) => ({
+        request: req,
+        env: cutoverEnv,
+        next: async () => new Response('<html><head></head><body></body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+      });
+
+      const unauthGet = await onRequest(makeCtx(new Request('https://www.trendkhabar.com/api/admin/posts')));
+      assert.equal(unauthGet.status, 401);
+
+      const unauthPost = await onRequest(
+        makeCtx(
+          new Request('https://www.trendkhabar.com/api/admin/posts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+            body: JSON.stringify({ title: 'Blocked', content: '<p>No</p>', status: 'published' }),
+          }),
+        ),
+      );
+      assert.equal(unauthPost.status, 401);
+
+      const publicRes = await onRequest(makeCtx(new Request('https://www.trendkhabar.com/api/public/posts')));
+      assert.equal(publicRes.status, 200);
+      const publicJson = (await publicRes.json()) as { articles: Array<{ slug: string }> };
+      assert.ok(publicJson.articles.some((a) => a.slug === 'edge-supa-story'));
+
+      const sitemapRes = await onRequest(makeCtx(new Request('https://www.trendkhabar.com/sitemap.xml')));
+      assert.equal(sitemapRes.status, 200);
+      const sitemapXml = await sitemapRes.text();
+      assert.ok(sitemapXml.includes('/post/edge-supa-story'));
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  await runTest('CUTOVER SECURITY: CSP img-src allows https://*.supabase.co and dist bundle contains zero service-role key references', async () => {
+    const headersFile = fs.readFileSync(path.resolve('public/_headers'), 'utf8');
+    const fnFile = fs.readFileSync(path.resolve('functions/[[path]].ts'), 'utf8');
+    assert.ok(headersFile.includes('https://*.supabase.co'), 'public/_headers CSP must allow https://*.supabase.co');
+    assert.ok(fnFile.includes('https://*.supabase.co'), 'functions/[[path]].ts CSP must allow https://*.supabase.co');
+
+    const assetsDir = path.resolve('dist/assets');
+    if (fs.existsSync(assetsDir)) {
+      for (const file of fs.readdirSync(assetsDir)) {
+        if (!file.endsWith('.js')) continue;
+        const code = fs.readFileSync(path.join(assetsDir, file), 'utf8');
+        assert.equal(code.includes('SUPABASE_SERVICE_ROLE_KEY'), false, `Client bundle ${file} leaked SUPABASE_SERVICE_ROLE_KEY`);
+        assert.equal(code.includes('VITE_SUPABASE_SERVICE_ROLE_KEY'), false, `Client bundle ${file} leaked VITE_SUPABASE_SERVICE_ROLE_KEY`);
+      }
+    }
+  });
+}
+
 async function main() {
   const requireLive = process.argv.includes('--require-live');
   await runSimulatedIntegrationSuite();
+  await runCutoverIntegrationSuite();
 
   const supabaseUrl = (process.env.SUPABASE_URL || '').trim();
   const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
