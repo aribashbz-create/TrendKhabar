@@ -21,9 +21,24 @@ async function timingSafeSecretMatch(actual: string, expected: string): Promise<
   return crypto.subtle.verify('HMAC', key, expectedSignature, encoder.encode(actual));
 }
 
+export type WorkerSecretBinding = string | { get?: () => Promise<string> } | undefined;
+
 export interface Env {
-  CRON_SECRET?: string;
-  APP_URL?: string;
+  CRON_SECRET?: WorkerSecretBinding;
+  APP_URL?: WorkerSecretBinding;
+}
+
+async function resolveWorkerBinding(value: WorkerSecretBinding): Promise<string> {
+  if (typeof value === 'string') return value.trim();
+  if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.get === 'function') {
+    try {
+      const resolved = await value.get();
+      return typeof resolved === 'string' ? resolved.trim() : '';
+    } catch {
+      return '';
+    }
+  }
+  return '';
 }
 
 export interface CronRetryOptions {
@@ -125,8 +140,8 @@ export function resetWorkerSyncStateForTesting(): void {
 
 export default {
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    const baseUrl = (env.APP_URL || 'https://www.trendkhabar.com').replace(/\/+$/, '');
-    const cronSecret = (env.CRON_SECRET || '').trim();
+    const baseUrl = ((await resolveWorkerBinding(env.APP_URL)) || 'https://www.trendkhabar.com').replace(/\/+$/, '');
+    const cronSecret = await resolveWorkerBinding(env.CRON_SECRET);
     if (!cronSecret) {
       console.error('[TrendKhabar Cron Worker] CRON_SECRET is not configured; scheduled sync skipped.');
       return;
@@ -162,7 +177,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === '/trigger') {
-      const secret = (env.CRON_SECRET || '').trim();
+      const secret = await resolveWorkerBinding(env.CRON_SECRET);
       if (!secret) {
         return new Response(JSON.stringify({ error: 'CRON_SECRET is not configured.' }), {
           status: 401,
@@ -186,7 +201,7 @@ export default {
         });
       }
 
-      const baseUrl = (env.APP_URL || 'https://www.trendkhabar.com').replace(/\/+$/, '');
+      const baseUrl = ((await resolveWorkerBinding(env.APP_URL)) || 'https://www.trendkhabar.com').replace(/\/+$/, '');
       const result = await triggerCronSyncWithRetry(`${baseUrl}/api/cron/seo-sync`, secret, {
         source: 'cloudflare-cron-worker-http-trigger',
         triggeredAt: new Date().toISOString(),
