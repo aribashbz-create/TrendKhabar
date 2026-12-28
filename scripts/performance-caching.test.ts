@@ -16,6 +16,7 @@ import {
   FirestoreQuotaError,
   buildRobotsTxt,
   routeExistsInSnapshot,
+  resolveRouteHttpStatus,
   clearUploadedImageCacheForTesting,
   fetchUploadedImageDoc,
   getCachedSsrHtml,
@@ -32,7 +33,7 @@ import workerDefault, {
 } from '../workers/seo-cron-worker.ts';
 import { EditorialImage } from '../src/components/EditorialImage.tsx';
 import { AdSlot } from '../src/components/AdSlot.tsx';
-import { PublicNewsApp } from '../src/components/PublicNewsApp.tsx';
+import { isArticleRoute, PublicNewsApp } from '../src/components/PublicNewsApp.tsx';
 import { SearchPage } from '../src/pages/SearchPage.tsx';
 import { PublicRuntimeProvider, type PublicRuntimeActions } from '../src/lib/publicRuntime.tsx';
 import { RouterProvider } from '../src/lib/router.tsx';
@@ -539,6 +540,15 @@ async function main() {
       const routesToCheck = [
         '/',
         '/post/ssr-hero-story',
+        '/posts/ssr-hero-story',
+        '/news/ssr-hero-story',
+        '/article/ssr-hero-story',
+        '/articles/ssr-hero-story',
+        '/blog/ssr-hero-story',
+        '/story/ssr-hero-story',
+        '/stories/ssr-hero-story',
+        '/dispatch/ssr-hero-story',
+        '/dispatches/ssr-hero-story',
         '/category/world',
         '/trending',
         '/latest',
@@ -833,6 +843,39 @@ async function main() {
       );
       assert.ok(sponsorHtml.includes('loading="lazy"'));
       assert.ok(sponsorHtml.includes(storageUrl.replace(/&/g, '&amp;')));
+
+      // Empty or placeholder campaigns must not leave visible ad-slot boxes.
+      const placeholderHtml = renderToStaticMarkup(
+        createElement(SsrDataProvider, {
+          value: {
+            pathname: '/',
+            search: '',
+            nowMs: 1_700_000_000_000,
+            origin: 'https://www.trendkhabar.com',
+            route: { kind: 'static', pageKey: 'about' },
+            bootstrap: {
+              settings: {} as BootstrapData['settings'],
+              categories: [],
+              navigation: [],
+              breaking: [],
+              activeSponsors: [
+                {
+                  id: 'sp-placeholder',
+                  title: 'AD SLOT',
+                  placement: 'leaderboard',
+                  imageUrl: '',
+                  altText: '',
+                  targetUrl: '',
+                  badgeText: 'Sponsored',
+                  isActive: true,
+                },
+              ],
+            },
+          },
+          children: createElement(AdSlot, { variant: 'leaderboard' }),
+        }),
+      );
+      assert.equal(placeholderHtml, '', 'Placeholder sponsor entries must not render an empty ad box.');
     });
 
     // 8. Background jobs NOT running on normal public page visits
@@ -1376,11 +1419,28 @@ async function main() {
         }],
       } as unknown as Parameters<typeof routeExistsInSnapshot>[1];
 
-      assert.equal(routeExistsInSnapshot('/post/global-markets-recovery', snapshot), true);
+      const articleAliases = [
+        '/post/global-markets-recovery',
+        '/posts/global-markets-recovery',
+        '/news/global-markets-recovery',
+        '/article/global-markets-recovery',
+        '/articles/global-markets-recovery',
+        '/blog/global-markets-recovery',
+        '/story/global-markets-recovery',
+        '/stories/global-markets-recovery',
+        '/dispatch/global-markets-recovery',
+        '/dispatches/global-markets-recovery',
+      ];
+      for (const articlePath of articleAliases) {
+        assert.equal(routeExistsInSnapshot(articlePath, snapshot), true, `${articlePath} must resolve to the published article`);
+        assert.equal(resolveRouteHttpStatus(articlePath, snapshot), 200, `${articlePath} must return HTTP 200`);
+        assert.equal(isArticleRoute(articlePath), true, `${articlePath} must be routed by the public app`);
+      }
       assert.equal(routeExistsInSnapshot('/post/GLOBAL-MARKETS-RECOVERY?utm_source=gsc', snapshot), true);
       assert.equal(routeExistsInSnapshot('/category/opinion', snapshot), true);
       assert.equal(routeExistsInSnapshot('/category/%6fpinion/', snapshot), true);
       assert.equal(routeExistsInSnapshot('/post/nonexistent-story', snapshot), false);
+      assert.equal(resolveRouteHttpStatus('/post/nonexistent-story', snapshot), 404);
     });
 
     // 15. Comparable Firestore reads BEFORE vs AFTER measurement scenario
