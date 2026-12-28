@@ -357,6 +357,21 @@ function normalizeSupabaseBaseUrl(rawUrl: string): string {
   return parsed.origin;
 }
 
+
+/**
+ * Modern Supabase secret keys are opaque API keys and must be sent via apikey
+ * only. Legacy service_role JWTs continue to use both apikey and Authorization.
+ */
+function buildSupabaseApiKeyHeaders(serviceRoleKey: string): Record<string, string> {
+  const key = serviceRoleKey.trim();
+  if (!key || key.startsWith('sb_publishable_')) {
+    throw new Error('SUPABASE_SERVICE_ROLE_KEY must be a server-side Supabase secret key or legacy service_role key.');
+  }
+  return key.startsWith('sb_secret_')
+    ? { apikey: key }
+    : { apikey: key, Authorization: `Bearer ${key}` };
+}
+
 async function upsertSupabaseBatch(
   baseUrl: string,
   serviceRoleKey: string,
@@ -374,8 +389,7 @@ async function upsertSupabaseBatch(
     {
       method: 'POST',
       headers: {
-        apikey: serviceRoleKey,
-        Authorization: `Bearer ${serviceRoleKey}`,
+        ...buildSupabaseApiKeyHeaders(serviceRoleKey),
         'Content-Type': 'application/json',
         Prefer: 'resolution=merge-duplicates,return=minimal',
       },
@@ -406,8 +420,7 @@ async function fetchSupabaseRowCount(
       {
         method: 'HEAD',
         headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
+          ...buildSupabaseApiKeyHeaders(serviceRoleKey),
           Prefer: 'count=exact',
         },
       },
