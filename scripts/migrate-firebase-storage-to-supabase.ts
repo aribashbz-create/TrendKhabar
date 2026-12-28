@@ -395,6 +395,21 @@ function scanFirestoreReferences(
   return matches;
 }
 
+
+/**
+ * Opaque sb_secret keys are API keys, not JWTs, and must be sent on apikey only.
+ * Legacy service_role JWTs continue to use both apikey and Authorization.
+ */
+function buildSupabaseApiKeyHeaders(serviceRoleKey: string): Record<string, string> {
+  const key = serviceRoleKey.trim();
+  if (!key || key.startsWith('sb_publishable_')) {
+    throw new Error('SUPABASE_SERVICE_ROLE_KEY must be a server-side Supabase secret key or legacy service_role key.');
+  }
+  return key.startsWith('sb_secret_')
+    ? { apikey: key }
+    : { apikey: key, Authorization: `Bearer ${key}` };
+}
+
 export async function runFirebaseStorageToSupabaseMigration(
   options: StorageMigrationOptions,
   localManifestOverride?: FirebaseStorageObjectMeta[],
@@ -529,8 +544,7 @@ export async function runFirebaseStorageToSupabaseMigration(
         {
           method: 'POST',
           headers: {
-            apikey: supabaseServiceKey,
-            Authorization: `Bearer ${supabaseServiceKey}`,
+            ...buildSupabaseApiKeyHeaders(supabaseServiceKey),
             'Content-Type': obj.contentType || 'application/octet-stream',
             'x-upsert': 'true',
             ...(obj.cacheControl ? { 'Cache-Control': obj.cacheControl } : {}),
