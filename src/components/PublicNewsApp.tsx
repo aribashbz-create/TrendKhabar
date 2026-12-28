@@ -18,13 +18,13 @@ function safeDecodeSegment(raw: string): string {
   }
 }
 
+const ARTICLE_ROUTE_PREFIX_RE =
+  /^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\//i;
+const ARTICLE_ROUTE_SLUG_RE =
+  /^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([^/]+)/i;
+
 export function isArticleRoute(pathname: string): boolean {
-  return (
-    pathname.startsWith('/post/') ||
-    pathname.startsWith('/news/') ||
-    pathname.startsWith('/article/') ||
-    pathname.startsWith('/blog/')
-  );
+  return ARTICLE_ROUTE_PREFIX_RE.test(pathname);
 }
 
 export function PublicNewsApp({
@@ -50,9 +50,8 @@ export function PublicNewsApp({
     const slug = safeDecodeSegment(cleanPath.replace('/author/', '').split('/')[0] || '').toLowerCase();
     content = <AuthorPage key={slug} slug={slug} bootstrap={bootstrap} />;
   } else if (isArticleRoute(cleanPath)) {
-    const slug = safeDecodeSegment(
-      cleanPath.replace(/^\/(post|news|article|blog)\//, '').split('/')[0] || '',
-    ).toLowerCase();
+    const slugMatch = cleanPath.match(ARTICLE_ROUTE_SLUG_RE);
+    const slug = safeDecodeSegment(slugMatch?.[1] || '').toLowerCase();
     content = <ArticlePage key={slug} slug={slug} bootstrap={bootstrap} />;
   } else if (cleanPath === '/search') {
     content = <SearchPage bootstrap={bootstrap} />;
