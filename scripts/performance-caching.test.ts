@@ -863,7 +863,7 @@ async function main() {
                   id: 'sp-placeholder',
                   title: 'AD SLOT',
                   placement: 'leaderboard',
-                  // A valid creative and destination ensure the placeholder-title rule is tested directly.
+                  // Valid creative and destination test the placeholder-title rule directly.
                   imageUrl: storageUrl,
                   altText: 'Placeholder creative',
                   targetUrl: 'https://example.com',
