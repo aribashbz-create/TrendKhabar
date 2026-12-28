@@ -2,17 +2,15 @@
  * Canonical 18-collection Firestore -> Supabase PostgreSQL mapping definition.
  *
  * IMPORTANT:
- * PR #36 (`migration/supabase-parallel-schema`) and its SQL migration DDL are
- * not present in this workspace. Table/column names below follow snake_case
- * conventions derived directly from `firebase-blueprint.json` and
- * `firestore.rules`. Verify every table name, column name, constraint, and
- * foreign key against the live Supabase SQL schema before executing a real
- * import (`--execute --schema-verified`).
+ * This mapping is aligned to the applied SQL migration
+ * `20261224074508_trendkhabar_parallel_firestore_schema` and the live
+ * Supabase public schema. Collection table names, row columns, primary keys,
+ * and conflict targets have been checked against the project schema.
  */
 
 export const SCHEMA_ALIGNMENT_STATUS = {
-  verifiedAgainstPr36Sql: false,
-  note: 'PR #36 SQL DDL (branch migration/supabase-parallel-schema) is not present in this workspace. Mapping reflects firebase-blueprint.json + firestore.rules and must be reconciled with actual Supabase column definitions before running --execute.',
+  verifiedAgainstPr36Sql: true,
+  note: 'Verified against migration 20261224074508_trendkhabar_parallel_firestore_schema and the live Supabase public schema on 2026-12-28.',
 } as const;
 
 export const FIRESTORE_COLLECTIONS = [
@@ -284,8 +282,8 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           views_count: asInteger(d.viewsCount, 0),
           scheduled_for_ms: asInteger(d.scheduledForMs),
           published_at_ms: asInteger(d.publishedAtMs),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.posts.knownSourceFields),
         warnings,
@@ -309,8 +307,8 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           slug: asString(d.slug, doc.id),
           description: asString(d.description),
           display_order: asInteger(d.displayOrder),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.categories.knownSourceFields),
         warnings: [],
@@ -332,8 +330,8 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           id: doc.id,
           name: asString(d.name),
           slug: asString(d.slug, doc.id),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.tags.knownSourceFields),
         warnings: [],
@@ -358,8 +356,8 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           location: asString(d.location, 'header'),
           display_order: asInteger(d.displayOrder),
           is_active: asBoolean(d.isActive, true),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.navigation.knownSourceFields),
         warnings: [],
@@ -370,7 +368,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     key: 'settings',
     firestorePath: 'settings',
     isSubcollectionGroup: false,
-    supabaseTable: 'settings',
+    supabaseTable: 'site_settings',
     conflictColumns: ['id'],
     containsPrivateData: false,
     knownSourceFields: [
@@ -385,6 +383,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     transform: (doc) => {
       const d = doc.data;
       const warnings: string[] = [];
+      if (doc.id !== 'site') throw new Error('settings/site is the only supported site_settings document.');
       for (const field of ['ga4MeasurementId', 'gscVerificationTag', 'gscSiteUrl'] as const) {
         if (!(field in d)) {
           warnings.push(`${field} omitted in source doc (blueprint marks required, firestore.rules allows optional)`);
@@ -409,10 +408,10 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           ga4_measurement_id: asString(d.ga4MeasurementId),
           gsc_verification_tag: asString(d.gscVerificationTag),
           gsc_site_url: asString(d.gscSiteUrl),
-          default_author_name: asNullableString(d.defaultAuthorName),
-          default_author_bio: asNullableString(d.defaultAuthorBio),
-          default_author_photo: asNullableString(d.defaultAuthorPhoto),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          default_author_name: asString(d.defaultAuthorName),
+          default_author_bio: asString(d.defaultAuthorBio),
+          default_author_photo: asString(d.defaultAuthorPhoto),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.settings.knownSourceFields),
         warnings,
@@ -423,7 +422,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     key: 'media',
     firestorePath: 'media',
     isSubcollectionGroup: false,
-    supabaseTable: 'media',
+    supabaseTable: 'media_assets',
     conflictColumns: ['id'],
     containsPrivateData: true, // Admin-only list/get in firestore.rules
     knownSourceFields: [
@@ -442,8 +441,8 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           alt_text: asString(d.altText),
           caption: asString(d.caption),
           owner_uid: asString(d.ownerUid),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.media.knownSourceFields),
         warnings: [],
@@ -475,8 +474,8 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           size_bytes: asInteger(d.sizeBytes),
           data_base64: b64,
           owner_uid: asString(d.ownerUid),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.uploaded_images.knownSourceFields),
         warnings,
@@ -504,7 +503,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           subject: asString(d.subject),
           message: asString(d.message),
           sent_via_gmail: asBoolean(d.sentViaGmail),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.contactInquiries.knownSourceFields),
         warnings: [],
@@ -515,7 +514,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     key: 'subscribers',
     firestorePath: 'subscribers',
     isSubcollectionGroup: false,
-    supabaseTable: 'subscribers',
+    supabaseTable: 'newsletter_subscribers',
     conflictColumns: ['id'],
     containsPrivateData: true,
     knownSourceFields: ['ownerId', 'email', 'createdAt'],
@@ -526,7 +525,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           id: doc.id,
           owner_id: asString(d.ownerId, doc.id),
           email: asString(d.email),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.subscribers.knownSourceFields),
         warnings: [],
@@ -538,23 +537,25 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     firestorePath: 'newsletterSignups',
     isSubcollectionGroup: false,
     supabaseTable: 'newsletter_signups',
-    conflictColumns: ['id'],
+    conflictColumns: ['email_hash'],
     containsPrivateData: true,
     knownSourceFields: ['emailHash', 'email', 'source', 'createdAt'],
     transform: (doc) => {
       const d = doc.data;
       const warnings: string[] = [];
       const emailHash = asString(d.emailHash, doc.id);
+      if (!/^[a-f0-9]{64}$/.test(emailHash)) {
+        throw new Error('newsletterSignups email hash must be a 64-character lowercase SHA-256 hex value.');
+      }
       if (emailHash !== doc.id) {
         warnings.push('emailHash differs from document ID');
       }
       return {
         row: {
-          id: doc.id,
           email_hash: emailHash,
           email: asString(d.email),
           source: asString(d.source, 'homepage'),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.newsletterSignups.knownSourceFields),
         warnings,
@@ -591,8 +592,8 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           end_at_ms: asNullableInteger(d.endAtMs),
           priority: asNullableInteger(d.priority),
           notes: asNullableString(d.notes),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.sponsors.knownSourceFields),
         warnings: [],
@@ -619,8 +620,8 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           author_name: asString(d.authorName),
           body: asString(d.body),
           status: asString(d.status, 'pending'),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.comments.knownSourceFields),
         warnings: [],
@@ -631,23 +632,22 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     key: 'admins',
     firestorePath: 'admins',
     isSubcollectionGroup: false,
-    supabaseTable: 'admins',
-    conflictColumns: ['id'],
+    supabaseTable: 'admin_profiles',
+    conflictColumns: ['uid'],
     containsPrivateData: true,
     knownSourceFields: ['uid', 'email', 'fullName', 'title', 'bio', 'photoURL', 'createdAt', 'updatedAt'],
     transform: (doc) => {
       const d = doc.data;
       return {
         row: {
-          id: doc.id,
           uid: asString(d.uid, doc.id),
           email: asString(d.email),
           full_name: asString(d.fullName),
           title: asString(d.title),
           bio: asString(d.bio),
           photo_url: asNullableString(d.photoURL),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.admins.knownSourceFields),
         warnings: [],
@@ -658,20 +658,19 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     key: 'users',
     firestorePath: 'users',
     isSubcollectionGroup: false,
-    supabaseTable: 'users',
-    conflictColumns: ['id'],
+    supabaseTable: 'user_profiles',
+    conflictColumns: ['uid'],
     containsPrivateData: true,
     knownSourceFields: ['uid', 'email', 'displayName', 'createdAt', 'updatedAt'],
     transform: (doc) => {
       const d = doc.data;
       return {
         row: {
-          id: doc.id,
           uid: asString(d.uid, doc.id),
           email: asString(d.email),
           display_name: asString(d.displayName),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.users.knownSourceFields),
         warnings: [],
@@ -682,8 +681,8 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     key: 'bookmarks',
     firestorePath: 'bookmarks',
     isSubcollectionGroup: true,
-    supabaseTable: 'bookmarks',
-    conflictColumns: ['owner_id', 'id'],
+    supabaseTable: 'user_bookmarks',
+    conflictColumns: ['user_id', 'id'],
     containsPrivateData: true,
     knownSourceFields: ['ownerId', 'articleSlug', 'articleTitle', 'categoryName', 'createdAt'],
     transform: (doc) => {
@@ -691,18 +690,20 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
       const warnings: string[] = [];
       const ownerId = asString(d.ownerId, doc.parentUserId || '');
       if (!ownerId) {
-        warnings.push('missing ownerId and parent user path segment');
-      } else if (doc.parentUserId && ownerId !== doc.parentUserId) {
-        warnings.push('ownerId differs from parent users/{uid} path segment');
+        throw new Error('Bookmark owner UID is missing.');
+      }
+      if (doc.parentUserId && ownerId !== doc.parentUserId) {
+        throw new Error('Bookmark owner UID does not match its users/{uid} parent path.');
       }
       return {
         row: {
+          user_id: ownerId,
           id: doc.id,
           owner_id: ownerId,
           article_slug: asString(d.articleSlug, doc.id),
           article_title: asString(d.articleTitle),
           category_name: asString(d.categoryName),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.bookmarks.knownSourceFields),
         warnings,
@@ -714,7 +715,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     firestorePath: 'activeSessions',
     isSubcollectionGroup: false,
     supabaseTable: 'active_sessions',
-    conflictColumns: ['id'],
+    conflictColumns: ['session_id'],
     containsPrivateData: true,
     knownSourceFields: [
       'sessionId', 'path', 'articleSlug', 'articleTitle', 'country', 'countryCode',
@@ -724,8 +725,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
       const d = doc.data;
       return {
         row: {
-          id: doc.id,
-          session_id: asString(d.sessionId, doc.id),
+          session_id: doc.id,
           path: asString(d.path, '/'),
           article_slug: asString(d.articleSlug),
           article_title: asString(d.articleTitle),
@@ -735,8 +735,8 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           source: asString(d.source, 'Direct'),
           device_type: asString(d.deviceType, 'Desktop'),
           last_seen_ms: asInteger(d.lastSeenMs),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.activeSessions.knownSourceFields),
         warnings: [],
@@ -770,8 +770,8 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           device_type: asString(d.deviceType, 'Desktop'),
           dwell_seconds: asInteger(d.dwellSeconds),
           visited_at_ms: asInteger(d.visitedAtMs),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          created_at: (asIsoTimestamp(d.createdAt, doc.createTime) ?? undefined),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.pageVisits.knownSourceFields),
         warnings: [],
@@ -799,7 +799,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           date_range: asString(d.dateRange),
           message: asString(d.message),
           data: asPlainObject(d.data),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+          updated_at: (asIsoTimestamp(d.updatedAt, doc.updateTime) ?? undefined),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.seo_reports.knownSourceFields),
         warnings: [],

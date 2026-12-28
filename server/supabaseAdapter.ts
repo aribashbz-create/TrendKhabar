@@ -6,10 +6,10 @@
  * - Controlled by `ENABLE_SUPABASE_PARALLEL` (strictly defaults to `false`).
  * - Firebase Authentication remains the sole identity provider.
  *   ID tokens are verified server-side via Google's RS256 JWKS endpoint.
- * - Firebase Storage remains the media storage provider.
+ * - Supabase Storage is a separate migration phase; Auth remains with Firebase.
  * - Existing Firestore/Storage rules and live routes remain untouched.
- * - Private tables (admins, users, bookmarks, contact_inquiries, subscribers,
- *   newsletter_signups, active_sessions, page_visits, seo_reports, media,
+ * - Private tables (admin_profiles, user_profiles, user_bookmarks, contact_inquiries, newsletter_subscribers,
+ *   newsletter_signups, active_sessions, page_visits, seo_reports, media_assets,
  *   non-published posts, unapproved comments, inactive sponsors) require
  *   explicit verified Firebase Auth identity and role/ownership checks.
  */
@@ -65,17 +65,17 @@ const TABLE_ALLOWLIST = new Set([
   'categories',
   'tags',
   'navigation',
-  'settings',
-  'media',
+  'site_settings',
+  'media_assets',
   'uploaded_images',
   'contact_inquiries',
-  'subscribers',
+  'admin_profiles',
+  'user_profiles',
+  'user_bookmarks',
+  'newsletter_subscribers',
   'newsletter_signups',
   'sponsors',
   'comments',
-  'admins',
-  'users',
-  'bookmarks',
   'active_sessions',
   'page_visits',
   'seo_reports',
@@ -275,7 +275,7 @@ export interface SupabaseParallelAdapter {
   listUserBookmarks(authHeader: string | undefined, ownerUid: string, limit?: number): Promise<Record<string, unknown>[]>;
   listAdminTable(
     authHeader: string | undefined,
-    table: 'admins' | 'contact_inquiries' | 'subscribers' | 'newsletter_signups' | 'active_sessions' | 'page_visits' | 'seo_reports' | 'media',
+    table: 'admin_profiles' | 'contact_inquiries' | 'newsletter_subscribers' | 'newsletter_signups' | 'active_sessions' | 'page_visits' | 'seo_reports' | 'media_assets' | 'site_settings' | 'user_profiles' | 'user_bookmarks' | 'categories' | 'tags' | 'navigation' | 'uploaded_images' | 'sponsors' | 'comments' | 'posts',
     limit?: number,
   ): Promise<Record<string, unknown>[]>;
 }
@@ -399,7 +399,7 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
         order: 'created_at.desc',
         limit: clampLimit(limit, 100),
       });
-      return queryTable('bookmarks', params);
+      return queryTable('user_bookmarks', params);
     },
 
     async listAdminTable(authHeader, table, limit = 200) {
