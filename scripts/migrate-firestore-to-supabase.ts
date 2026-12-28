@@ -11,14 +11,14 @@
  * - Never prints credentials, emails, message bodies, or base64 payloads in logs.
  *
  * Usage:
- *   Dry-run from local JSON export:
- *     npx tsx scripts/migrate-firestore-to-supabase.ts --source-file=./.firestore-export.json --dry-run
- *
- *   Dry-run from live Firestore (read-only datastore.readonly OAuth scope):
+ *   One-time read-only Firestore export to a private local JSON backup:
  *     GOOGLE_SERVICE_ACCOUNT_JSON="$(cat sa.json)" \
- *       npx tsx scripts/migrate-firestore-to-supabase.ts --source=firestore --dry-run
+ *       npx tsx scripts/migrate-firestore-to-supabase.ts --source=firestore --export-only --export-out=.firestore-export-reviewed.json
  *
- *   Live idempotent upsert (ONLY after verifying PR #36 SQL DDL matches mapping):
+ *   Dry-run from that export:
+ *     npx tsx scripts/migrate-firestore-to-supabase.ts --source=file --source-file=.firestore-export-reviewed.json
+ *
+ *   Live idempotent upsert (ONLY after reviewing the export and dry-run report):
  *     SUPABASE_URL="..." SUPABASE_SERVICE_ROLE_KEY="..." \
  *     GOOGLE_SERVICE_ACCOUNT_JSON="$(cat sa.json)" \
  *       npx tsx scripts/migrate-firestore-to-supabase.ts --source=firestore --execute --schema-verified
@@ -48,6 +48,8 @@ const DEFAULT_REPORT_PATH = '.supabase-migration-report.json';
 export interface MigrationOptions {
   source: 'firestore' | 'file';
   sourceFile?: string;
+  exportOnly?: boolean;
+  exportOut?: string;
   dryRun: boolean;
   execute: boolean;
   schemaVerified: boolean;
@@ -338,6 +340,13 @@ function saveStateFile(statePath: string, state: MigrationStateFile): void {
 function saveReportFile(reportPath: string, report: MigrationReport): void {
   const resolved = resolveSafeLocalPath(reportPath);
   fs.writeFileSync(resolved, JSON.stringify(report, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.chmodSync(resolved, 0o600);
+}
+
+function saveLocalExportFile(exportPath: string, data: LocalExportData): void {
+  const resolved = resolveSafeLocalPath(exportPath);
+  fs.writeFileSync(resolved, JSON.stringify(data), { encoding: 'utf8', mode: 0o600 });
+  fs.chmodSync(resolved, 0o600);
 }
 
 function normalizeSupabaseBaseUrl(rawUrl: string): string {
@@ -421,7 +430,17 @@ export async function runFirestoreToSupabaseMigration(
   const log = options.logger ?? ((line: string) => console.log(line));
   const fetchImpl = options.fetchImpl ?? fetch;
   const startedAtIso = new Date().toISOString();
-  const effectiveDryRun = options.dryRun || !options.execute;
+  const exportOnly = options.exportOnly === true;
+  if (exportOnly && options.execute) {
+    throw new Error('Safety gate blocked export-only mode: do not combine --export-only with --execute.');
+  }
+  if (exportOnly && options.source !== 'firestore') {
+    throw new Error('Export-only mode requires --source=firestore; use --source-file for an existing export.');
+  }
+  if (exportOnly && !options.exportOut) {
+    throw new Error('Provide --export-out=<path> for read-only Firestore export mode.');
+  }
+  const effectiveDryRun = exportOnly || options.dryRun || !options.execute;
 
   if (options.execute && !options.schemaVerified) {
     throw new Error(
@@ -477,6 +496,10 @@ export async function runFirestoreToSupabaseMigration(
           fetchImpl,
         )
       : normalizeExportedDocs(spec, localExport[colKey]);
+
+    if (exportOnly) {
+      localExport[colKey] = sourceDocs;
+    }
 
     const completedSet = new Set(state.collections[colKey]?.completedKeys || []);
     const unmappedSet = new Set<string>();
@@ -615,6 +638,11 @@ export async function runFirestoreToSupabaseMigration(
     },
   );
 
+  if (exportOnly && options.exportOut) {
+    saveLocalExportFile(options.exportOut, localExport);
+    log('[migration] Read-only Firestore export saved with owner-only file permissions.');
+  }
+
   const report: MigrationReport = {
     mode: effectiveDryRun ? 'dry-run' : 'execute',
     startedAtIso,
@@ -645,12 +673,18 @@ function parseCliArgs(argv: string[]): MigrationOptions {
   }
 
   const sourceFile = typeof args.get('source-file') === 'string' ? String(args.get('source-file')) : undefined;
+  const exportOnly = Boolean(args.get('export-only'));
+  const exportOut = typeof args.get('export-out') === 'string'
+    ? String(args.get('export-out'))
+    : (exportOnly ? '.firestore-export-reviewed.json' : undefined);
   const sourceArg = typeof args.get('source') === 'string' ? String(args.get('source')) : (sourceFile ? 'file' : 'firestore');
   if (sourceArg !== 'firestore' && sourceArg !== 'file') {
     throw new Error('--source must be "firestore" or "file".');
   }
 
   const execute = Boolean(args.get('execute'));
+  if (exportOnly && execute) throw new Error('--export-only cannot be combined with --execute.');
+  if (exportOnly && sourceArg !== 'firestore') throw new Error('--export-only requires --source=firestore.');
   const dryRun = execute ? false : true;
   const schemaVerified = Boolean(args.get('schema-verified'));
   const resume = Boolean(args.get('resume'));
@@ -676,6 +710,8 @@ function parseCliArgs(argv: string[]): MigrationOptions {
   return {
     source: sourceArg,
     sourceFile,
+    exportOnly,
+    exportOut,
     dryRun,
     execute,
     schemaVerified,
@@ -703,7 +739,7 @@ if (isDirectExecution) {
     const opts = parseCliArgs(process.argv.slice(2));
     const report = await runFirestoreToSupabaseMigration(opts);
     console.log(
-      `[migration] Done. mode=${report.mode} source=${report.totals.sourceCount} imported=${report.totals.importedCount} failed=${report.totals.failedCount} allReconciled=${report.allReconciled}`,
+      `[migration] Done. mode=${opts.exportOnly ? 'export-only' : report.mode} source=${report.totals.sourceCount} imported=${report.totals.importedCount} failed=${report.totals.failedCount} allReconciled=${report.allReconciled}`,
     );
     if (!report.allReconciled) {
       process.exitCode = 1;
