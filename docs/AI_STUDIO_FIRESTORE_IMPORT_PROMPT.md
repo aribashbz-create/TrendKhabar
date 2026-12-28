@@ -10,6 +10,24 @@ Execute the real work in this repository. Do not only produce a plan or claim su
 - Keep Firebase Authentication and the current admin login exactly as-is. Verify Firebase ID tokens server-side. A Supabase service-role/secret key must remain server-only.
 - Firebase Firestore and Storage are retired only after complete reconciliation and production cutover. Before final removal, the 7 legacy articles must be safely represented in Supabase (same content, slugs, dates, metadata and images) and verified; preserve their published URLs. Until that final migration is explicitly completed, keep their Firebase source copies untouched.
 
+## Phase-1 import status — already completed (2026-12-28)
+
+The non-post Firestore collections were already imported through the connected Supabase database tool. **Do not run the live import command again by default.** Verify the existing migration manifest and destination counts first; the upsert command is a repair path only if a specific table is proven short.
+
+Verified destination counts:
+- categories 12; tags 56; navigation 9; site_settings 1; media_assets 23; uploaded_images 22.
+- admin_profiles 2; user_profiles 3; sponsors 1; active_sessions 463; page_visits 1,056; seo_reports 6.
+- contact_inquiries, user_bookmarks, newsletter_subscribers, newsletter_signups and comments: 0 each (source export was empty).
+- Total: 1,654/1,654 phase-1 records.
+- The Supabase posts table remains 0. The seven existing published posts intentionally remain in Firebase.
+- The migration manifest has 18 rows: 17 `imported` collection entries and one `posts` entry marked `retained_in_firestore`; summed imported_count is 1,654.
+- Quarantine contains 0 records because the export had no unmapped fields or incompatible transforms.
+- All 22 uploaded-image objects were inserted and have matching decoded byte sizes; all media API URL references resolve (0 broken references).
+- Supabase currently has 20 public tables with RLS and 20 deny-by-default policies. Security checks returned no warning findings.
+- Export file SHA-256: `042e6b6348dd0d9fce0f9dfa6586a969601dccfef1ddcc126d87a69de25dc9f3`. This SHA is recorded as a file-level value in manifest details; per-table checksum columns are not populated.
+
+This does **not** complete the application cutover. Focus next on the Supabase-only CMS write path, merging legacy Firebase and new Supabase published reads, sitemap/RSS/SSR parity, Firebase Storage inventory/copy, and verified Cloudflare/GSC automation. Keep Firebase Auth untouched. Do not delete Firestore or Firebase Storage yet.
+
 ## Supplied export: verified facts
 
 The reviewed file is `.firestore-export-reviewed.json` (9,179,267 bytes; SHA-256 `042e6b6348dd0d9fce0f9dfa6586a969601dccfef1ddcc126d87a69de25dc9f3`). It is a JSON object with the 18 collection arrays in `scripts/firestore-supabase-mapping.ts`.
@@ -49,7 +67,7 @@ Important distinction: preflight is not the migration script's dry-run and is no
 1. Confirm `.firestore-export-reviewed.json` exists in the AI Studio workspace root. Validate the SHA-256 above. If missing, stop; do not fetch the live Firestore again unnecessarily and do not pretend the attachment is present.
 2. `scripts/firestore-supabase-mapping.ts` now records `verifiedAgainstLiveSqlDdl: true`. Live Supabase `information_schema` and `pg_constraint` inspection on 2026-12-28 confirmed all 18 mapped tables/columns/types/nullability/defaults/PK/unique/CHECK constraints. Do not revert this flag unless schema has changed.
 3. Preserve all source documents that cannot be fully mapped. Production Supabase now has `public.firestore_migration_quarantine` and `public.firestore_migration_manifest`, created by `supabase/migrations/20261228140000_firestore_migration_preservation_tables.sql`. Both have RLS enabled, restrictive deny policies for `anon`/`authenticated`, and `service_role` privileges; this was verified against the live database. Update `scripts/migrate-firestore-to-supabase.ts` so each record with unmapped fields, incompatible transform, or transform exception is copied idempotently into `firestore_migration_quarantine` using the original raw Firestore document JSON (not only mapped columns), source path/ID/parent, timestamps, checksum, reason, unmapped fields and incompatibility reasons. Write per-collection counts and checksums to `firestore_migration_manifest`. Only count a record as preserved after its quarantine upsert succeeds. Never silently skip, truncate, or drop a field or document. Quarantined means copied/preserved but not yet mapped into the application's table; report that separately and do not claim full application parity until resolved.
-4. Run the existing migration dry-run on every collection except `posts`. Use the exact command below. Expect 1,654 source docs, but use actual report numbers. Every source record must be accounted for as either successfully mapped to the target table or copied to quarantine. The 7 posts are a separate intentional Firestore-retained exception.
+4. Phase-1 live import has already completed and been verified as 1,654/1,654 records. First verify `firestore_migration_manifest` and the target table counts listed above. Do not re-import by default. Run the CLI dry-run only to test the CLI/mapping; if and only if reconciliation shows a specific missing table/record, repair that shortfall idempotently with the existing upsert path. The 7 posts remain in Firestore intentionally.
 5. Resolve every failed or incompatible record; if it cannot be mapped safely, preserve its complete raw payload in quarantine and report it. Do not change source Firebase data. Do not apply broad permissive RLS policies to make API calls work.
 6. If dry-run is clean and secure runtime secrets already exist, run the idempotent live import in resumable batches. Do not put secrets in source control, browser code, `VITE_*`, prompts, output, or logs. Do not ask the user to paste secrets in chat. If secure `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` bindings are absent and no authorized Supabase connector is available to perform the same import, stop and report the missing *binding names only*; never invent values.
 7. After import, verify exact IDs and per-collection destination row counts/checksums against source. Check every uploaded_images row and all 22 `/api/media/{id}` URLs for HTTP 200. Preserve the Google Drive external URL unchanged. Persist a machine-readable reconciliation manifest and final dry-run/import report (exclude PII, emails, message bodies and base64 from logs).
@@ -66,7 +84,7 @@ Important distinction: preflight is not the migration script's dry-run and is no
 npm run migrate:supabase -- --source-file=.firestore-export-reviewed.json --collections=categories,tags,navigation,settings,media,uploaded_images,contactInquiries,admins,users,bookmarks,subscribers,newsletterSignups,sponsors,comments,activeSessions,pageVisits,seo_reports --dry-run --batch-size=25 --report-file=.supabase-migration-report.json
 ```
 
-## Phase-1 live import command (only after clean dry-run + secure secrets)
+## Phase-1 live import command (repair path only; phase 1 already imported)
 
 ```bash
 npm run migrate:supabase -- --source-file=.firestore-export-reviewed.json --collections=categories,tags,navigation,settings,media,uploaded_images,contactInquiries,admins,users,bookmarks,subscribers,newsletterSignups,sponsors,comments,activeSessions,pageVisits,seo_reports --execute --schema-verified --resume --batch-size=25 --report-file=.supabase-migration-report.json
