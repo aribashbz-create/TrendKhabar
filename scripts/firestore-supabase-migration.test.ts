@@ -358,10 +358,16 @@ async function main() {
     let postAttempts = 0;
     const seenUrls: string[] = [];
     const seenPrefers: string[] = [];
+    const seenSupabaseAuthHeaders: Array<{ apikey: string | null; authorization: string | null }> = [];
     try {
       const mockFetch = (async (url: string, init?: RequestInit) => {
         seenUrls.push(`${init?.method || 'GET'} ${url}`);
         const headers = (init?.headers || {}) as Record<string, string>;
+        const authHeaders = new Headers(init?.headers);
+        seenSupabaseAuthHeaders.push({
+          apikey: authHeaders.get('apikey'),
+          authorization: authHeaders.get('Authorization'),
+        });
         if (headers.Prefer) seenPrefers.push(headers.Prefer);
         if (init?.method === 'POST') {
           postAttempts += 1;
@@ -391,7 +397,7 @@ async function main() {
           reportPath: '',
           collections: ['posts'],
           supabaseUrl: 'https://example.supabase.co',
-          supabaseServiceRoleKey: 'test-service-key',
+          supabaseServiceRoleKey: 'sb_secret_unit_test_key',
           fetchImpl: mockFetch,
           logger: () => {},
         },
@@ -402,6 +408,12 @@ async function main() {
       assert.ok(postAttempts >= 3); // 1 failed 503 + 2 successful batches
       assert.ok(seenUrls.some((u) => u.includes('POST https://example.supabase.co/rest/v1/posts?on_conflict=id')));
       assert.ok(seenPrefers.some((p) => p.includes('resolution=merge-duplicates')));
+      assert.ok(
+        seenSupabaseAuthHeaders.every(
+          (h) => h.apikey === 'sb_secret_unit_test_key' && h.authorization === null,
+        ),
+        'new Supabase secret keys must be sent on apikey only',
+      );
 
       // Resume run skips all 3 already-imported records
       const prevPosts = postAttempts;
@@ -420,7 +432,7 @@ async function main() {
           reportPath: '',
           collections: ['posts'],
           supabaseUrl: 'https://example.supabase.co',
-          supabaseServiceRoleKey: 'test-service-key',
+          supabaseServiceRoleKey: 'sb_secret_unit_test_key',
           fetchImpl: mockFetch,
           logger: () => {},
         },
