@@ -254,6 +254,61 @@ async function main() {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  await runTest('Read-only Firestore export accepts an authenticated gcloud access token without service-account JSON', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(process.cwd(), '.tmp-firestore-gcloud-export-'));
+    const exportRelativePath = path.relative(process.cwd(), path.join(tmpDir, 'firestore-export.json'));
+    let firestoreQueries = 0;
+    const authHeaders: string[] = [];
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      assert.ok(url.startsWith('https://firestore.googleapis.com/v1/projects/test-project/'));
+      assert.ok(url.endsWith(':runQuery'));
+      firestoreQueries += 1;
+      authHeaders.push(new Headers(init?.headers).get('Authorization') || '');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [],
+        text: async () => '',
+      } as Response;
+    }) as typeof fetch;
+
+    try {
+      const report = await runFirestoreToSupabaseMigration({
+        source: 'firestore',
+        exportOnly: true,
+        exportOut: exportRelativePath,
+        dryRun: false,
+        execute: false,
+        schemaVerified: false,
+        resume: false,
+        batchSize: 20,
+        pageSize: 200,
+        maxRetries: 0,
+        retryBaseDelayMs: 1,
+        statePath: path.join(path.basename(tmpDir), 'state.json'),
+        reportPath: '',
+        collections: [...FIRESTORE_COLLECTIONS],
+        accessToken: 'gcloud-readonly-access-token',
+        firestoreProjectId: 'test-project',
+        firestoreDatabaseId: '(default)',
+        fetchImpl: mockFetch,
+        logger: () => {},
+      });
+      const absoluteExportPath = path.join(process.cwd(), exportRelativePath);
+      const saved = JSON.parse(fs.readFileSync(absoluteExportPath, 'utf8'));
+      assert.equal(report.mode, 'dry-run');
+      assert.equal(report.totals.importedCount, 0);
+      assert.equal(report.totals.failedCount, 0);
+      assert.equal(firestoreQueries, FIRESTORE_COLLECTIONS.length);
+      assert.ok(authHeaders.every((value) => value === 'Bearer gcloud-readonly-access-token'));
+      assert.deepEqual(Object.keys(saved), [...FIRESTORE_COLLECTIONS]);
+      assert.equal(fs.statSync(absoluteExportPath).mode & 0o777, 0o600);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   await runTest('Read-only export-only mode writes all collections to a 0600 local JSON backup without Supabase credentials', async () => {
     const tmpDir = fs.mkdtempSync(path.join(process.cwd(), '.tmp-firestore-export-'));
     const exportRelativePath = path.relative(process.cwd(), path.join(tmpDir, 'firestore-export.json'));
