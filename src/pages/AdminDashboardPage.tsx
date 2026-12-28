@@ -1898,16 +1898,7 @@ function AdminDashboardContent({
 
           {/* TAB 4: ANALYTICS & SEO */}
           {tab === 'analytics' && (
-            <AnalyticsView
-              articles={articles}
-              categories={categories}
-              onRefreshBootstrap={onRefreshBootstrap}
-              onEditArticle={openEditArticleEditor}
-              hasGoogleAdmin={hasGoogleAdmin}
-              seoReport={seoReport}
-              onSeoReportUpdated={setSeoReport}
-              liveSessions={liveSessionsRaw}
-            />
+            <AnalyticsView articles={articles} />
           )}
 
           {/* TAB 5: SETTINGS */}
