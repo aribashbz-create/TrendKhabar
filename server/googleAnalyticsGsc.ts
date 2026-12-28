@@ -2,6 +2,7 @@ import firebaseConfig from '../firebase-applet-config.json';
 import type {
   ArticleIndexingStatusKind,
   ArticleInspectionItem,
+  ArticleSeoStatusLabel,
   ConnectionStatusKind,
   EnvPresenceDiagnostics,
   Ga4PeriodStats,
@@ -10,9 +11,15 @@ import type {
   GoogleIntegrationHealth,
   GscSearchAnalyticsSnapshot,
   GscSitemapInfo,
+  PublishingWorkflowEvent,
   ReportSectionStatus,
   SeoDashboardReport,
+  SeoFailureAlert,
+  SeoRetryTask,
+  SeoWorkflowTelemetry,
+  SitemapHealthReport,
   SitemapSubmissionLogEntry,
+  TechnicalSeoIssueItem,
 } from '../src/types/news.ts';
 
 export const GTM_CONTAINER_ID = 'GTM-K45WWRFN';
@@ -715,6 +722,7 @@ export async function getGoogleAccessToken(
 export function clearGoogleTokenCacheForTesting(): void {
   tokenCache.clear();
   gtmCache = null;
+  lastSitemapSubmitByKey.clear();
 }
 
 // ============================================================================
@@ -1556,17 +1564,52 @@ function formatUtcYmd(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+const lastSitemapSubmitByKey = new Map<string, { atMs: number; signature?: string; entry: SitemapSubmissionLogEntry }>();
+
 export async function submitSitemapsToGsc(
   baseUrl: string,
   trigger: string,
   env?: RuntimeEnvBindingMap | RuntimeEnvMap,
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null,
+  options?: {
+    dedupeWindowMs?: number;
+    force?: boolean;
+    contentSignature?: string;
+    nowMs?: number;
+  },
 ): Promise<SitemapSubmissionLogEntry> {
   const resolvedEnv = await resolveRuntimeEnvMap(env);
   const cfg = resolveGoogleEnvConfig(resolvedEnv, settingsFallback);
   const origin = (baseUrl || CANONICAL_ORIGIN).replace(/\/+$/, '');
   const feedUrls = [`${origin}/sitemap.xml`, `${origin}/news-sitemap.xml`];
-  const timestampMs = Date.now();
+  const timestampMs = options?.nowMs ?? Date.now();
+
+  const dedupeWindowMs = Math.max(0, options?.dedupeWindowMs ?? 0);
+  const dedupeKey = `${cfg.gscSiteUrl}|${origin}`;
+  if (!options?.force && dedupeWindowMs > 0) {
+    const prev = lastSitemapSubmitByKey.get(dedupeKey);
+    const sameSignature =
+      options?.contentSignature !== undefined &&
+      prev?.signature !== undefined &&
+      prev.signature === options.contentSignature;
+    if (
+      prev &&
+      timestampMs - prev.atMs < dedupeWindowMs &&
+      (options?.contentSignature === undefined || sameSignature) &&
+      prev.entry.sitemaps.every((s) => s.ok)
+    ) {
+      return {
+        timestampMs,
+        trigger,
+        skippedDuplicate: true,
+        sitemaps: feedUrls.map((url) => ({
+          url,
+          ok: true,
+          statusCode: 204,
+        })),
+      };
+    }
+  }
 
   const resolvedAuth = await resolveGoogleAuth(cfg);
   if (!resolvedAuth.auth || !cfg.gscSiteUrl) {
@@ -1647,7 +1690,15 @@ export async function submitSitemapsToGsc(
     }),
   );
 
-  return { timestampMs, trigger, sitemaps: results };
+  const outEntry: SitemapSubmissionLogEntry = { timestampMs, trigger, sitemaps: results };
+  if (results.every((s) => s.ok)) {
+    lastSitemapSubmitByKey.set(dedupeKey, {
+      atMs: timestampMs,
+      signature: options?.contentSignature,
+      entry: outEntry,
+    });
+  }
+  return outEntry;
 }
 
 interface GscQueryRow {
@@ -1952,11 +2003,62 @@ function classifyInspectionResult(
   return { status: 'pending', issueSummary: coverageState || 'Awaiting Google crawl' };
 }
 
+export function mapInspectionToDisplayStatus(
+  status: ArticleIndexingStatusKind,
+  options?: {
+    verdict?: string;
+    coverageState?: string;
+    robotsTxtState?: string;
+    pageFetchState?: string;
+    inMainSitemap?: boolean;
+  },
+): ArticleSeoStatusLabel {
+  const cov = (options?.coverageState || '').toLowerCase();
+  const robotsLow = (options?.robotsTxtState || '').toLowerCase();
+  const fetchLow = (options?.pageFetchState || '').toLowerCase();
+
+  if (status === 'indexed') return 'Indexed';
+  if (status === 'discovered-not-indexed') return 'Google Discovered';
+  if (status === 'crawled-not-indexed') return 'Not Indexed';
+  if (status === 'errors') {
+    if (
+      robotsLow === 'disallowed' ||
+      cov.includes('robots') ||
+      (fetchLow && fetchLow !== 'successful' && fetchLow !== 'page_fetch_state_unspecified') ||
+      cov.includes('crawl') ||
+      cov.includes('404') ||
+      cov.includes('5xx') ||
+      cov.includes('redirect')
+    ) {
+      return 'Crawling Issue';
+    }
+    if (cov.includes('canonical') || cov.includes('noindex')) {
+      return 'Technical SEO Issue';
+    }
+    if (options?.verdict === 'ERROR') {
+      return 'Not Yet Verified';
+    }
+    return 'Technical SEO Issue';
+  }
+  // Never assume sitemap submission equals indexing
+  if (cov.includes('unknown') || !options?.coverageState) {
+    return 'Not Yet Verified';
+  }
+  return 'Unknown';
+}
+
 export async function inspectRecentArticlesInGsc(
   articles: Array<{ slug: string; title: string; publishedAtMs: number }>,
   baseUrl: string,
   env?: RuntimeEnvBindingMap | RuntimeEnvMap,
   settingsFallback?: { ga4MeasurementId?: string; gscSiteUrl?: string } | null,
+  options?: {
+    existingItems?: ArticleInspectionItem[];
+    force?: boolean;
+    cooldownMs?: number;
+    sitemapSlugs?: Set<string>;
+    newsSitemapSlugs?: Set<string>;
+  },
 ): Promise<{ status: GscSearchAnalyticsSnapshot['status']; message: string; items: ArticleInspectionItem[]; syncedAtMs: number }> {
   const resolvedEnv = await resolveRuntimeEnvMap(env);
   const cfg = resolveGoogleEnvConfig(resolvedEnv, settingsFallback);
@@ -1989,6 +2091,47 @@ export async function inspectRecentArticlesInGsc(
     };
   }
 
+  const cooldownMs = Math.max(0, options?.cooldownMs ?? 0);
+  const existingBySlug = new Map<string, ArticleInspectionItem>();
+  for (const item of options?.existingItems || []) {
+    if (item?.slug) existingBySlug.set(item.slug, item);
+  }
+
+  const preservedFreshItems: ArticleInspectionItem[] = [];
+  const articlesToInspect: Array<{ slug: string; title: string; publishedAtMs: number }> = [];
+  for (const art of recentArticles) {
+    const prev = existingBySlug.get(art.slug);
+    if (
+      !options?.force &&
+      cooldownMs > 0 &&
+      prev &&
+      prev.inspectedAtMs > 0 &&
+      nowMs - prev.inspectedAtMs < cooldownMs &&
+      prev.verdict !== 'ERROR'
+    ) {
+      const inMain = options?.sitemapSlugs ? options.sitemapSlugs.has(art.slug) : prev.inMainSitemap;
+      const inNews = options?.newsSitemapSlugs ? options.newsSitemapSlugs.has(art.slug) : prev.inNewsSitemap;
+      preservedFreshItems.push({
+        ...prev,
+        title: art.title || prev.title,
+        inMainSitemap: inMain,
+        inNewsSitemap: inNews,
+        displayStatus: prev.displayStatus || mapInspectionToDisplayStatus(prev.status, prev),
+      });
+    } else {
+      articlesToInspect.push(art);
+    }
+  }
+
+  if (articlesToInspect.length === 0 && preservedFreshItems.length > 0) {
+    return {
+      status: 'ok',
+      message: `Reused cached Search Console inspections for ${preservedFreshItems.length} recent article(s) within cooldown window.`,
+      items: preservedFreshItems,
+      syncedAtMs: nowMs,
+    };
+  }
+
   const origin = (baseUrl || CANONICAL_ORIGIN).replace(/\/+$/, '');
   const inspectOrigin = cfg.gscSiteUrl.startsWith('http')
     ? cfg.gscSiteUrl.replace(/\/+$/, '')
@@ -2006,11 +2149,16 @@ export async function inspectRecentArticlesInGsc(
     let lastOtherErrorMessage = '';
 
     const batchSize = 3;
-    for (let i = 0; i < recentArticles.length; i += batchSize) {
-      const batch = recentArticles.slice(i, i + batchSize);
+    const inspectList = articlesToInspect;
+    for (let i = 0; i < inspectList.length; i += batchSize) {
+      const batch = inspectList.slice(i, i + batchSize);
       const batchOut = await Promise.all(
         batch.map(async (art) => {
           const inspectionUrl = `${inspectOrigin}/post/${encodeURIComponent(art.slug)}`;
+          const inMainSitemap = options?.sitemapSlugs ? options.sitemapSlugs.has(art.slug) : true;
+          const inNewsSitemap = options?.newsSitemapSlugs
+            ? options.newsSitemapSlugs.has(art.slug)
+            : art.publishedAtMs >= nowMs - 48 * 60 * 60 * 1000;
           try {
             const res = await fetchWithRetry(
               'https://searchconsole.googleapis.com/v1/urlInspection/index:inspect',
@@ -2052,6 +2200,9 @@ export async function inspectRecentArticlesInGsc(
                 title: art.title,
                 publishedAtMs: art.publishedAtMs,
                 status: 'errors' as const,
+                displayStatus: 'Not Yet Verified' as const,
+                inMainSitemap,
+                inNewsSitemap,
                 verdict: 'ERROR',
                 coverageState: `HTTP ${res.status}`,
                 lastCrawlTime: null,
@@ -2088,6 +2239,13 @@ export async function inspectRecentArticlesInGsc(
               pageFetchState,
               robotsTxtState,
             );
+            const displayStatus = mapInspectionToDisplayStatus(classified.status, {
+              verdict,
+              coverageState,
+              robotsTxtState,
+              pageFetchState,
+              inMainSitemap,
+            });
 
             return {
               slug: art.slug,
@@ -2095,6 +2253,9 @@ export async function inspectRecentArticlesInGsc(
               title: art.title,
               publishedAtMs: art.publishedAtMs,
               status: classified.status,
+              displayStatus,
+              inMainSitemap,
+              inNewsSitemap,
               verdict,
               coverageState,
               lastCrawlTime: idx.lastCrawlTime || null,
@@ -2116,6 +2277,9 @@ export async function inspectRecentArticlesInGsc(
               title: art.title,
               publishedAtMs: art.publishedAtMs,
               status: 'errors' as const,
+              displayStatus: 'Not Yet Verified' as const,
+              inMainSitemap,
+              inNewsSitemap,
               verdict: 'ERROR',
               coverageState: 'Request Failed',
               lastCrawlTime: null,
@@ -2131,7 +2295,7 @@ export async function inspectRecentArticlesInGsc(
       );
       results.push(...batchOut);
       if (fatalAuthErrors.length > 0) break;
-      if (i + batchSize < recentArticles.length) {
+      if (i + batchSize < inspectList.length) {
         await sleep(120);
       }
     }
@@ -2146,9 +2310,10 @@ export async function inspectRecentArticlesInGsc(
       };
     }
 
+    const mergedResults = [...results, ...preservedFreshItems].sort((a, b) => b.publishedAtMs - a.publishedAtMs);
     const failedCount = notFoundCount + apiUnavailableCount + otherErrorCount;
     const succeededCount = results.length - failedCount;
-    if (results.length > 0 && succeededCount === 0) {
+    if (results.length > 0 && succeededCount === 0 && preservedFreshItems.length === 0) {
       const isApiUnavailable = apiUnavailableCount > 0 && notFoundCount === 0;
       return {
         status: isApiUnavailable ? 'api_unavailable' : 'error',
@@ -2158,7 +2323,7 @@ export async function inspectRecentArticlesInGsc(
           lastNotFoundMessage ||
           lastOtherErrorMessage ||
           'URL Inspection failed for all recent articles.',
-        items: results,
+        items: mergedResults,
         syncedAtMs: Date.now(),
       };
     }
@@ -2168,8 +2333,8 @@ export async function inspectRecentArticlesInGsc(
       message:
         failedCount > 0
           ? `Inspected ${succeededCount} of ${results.length} recent article(s) (last 30 days; ${failedCount} unavailable or failed).`
-          : `Inspected ${results.length} recent article(s) (last 30 days).`,
-      items: results,
+          : `Inspected ${results.length} article(s) (${preservedFreshItems.length} cached in cooldown).`,
+      items: mergedResults,
       syncedAtMs: Date.now(),
     };
   } catch (err) {
@@ -2389,6 +2554,388 @@ export async function readSeoReportDocFromFirestore(
   }
 }
 
+let cachedWorkflowTelemetry: SeoWorkflowTelemetry = {
+  sitemapHealth: null,
+  recentEvents: [],
+  retryQueue: [],
+  technicalIssues: [],
+  alerts: [],
+  lastCronRunMs: 0,
+  lastGscSyncMs: 0,
+  lastCleanupAtMs: 0,
+  purgedRecordsCount: 0,
+};
+
+export function resetSeoWorkflowStateForTesting(): void {
+  cachedMemoryReport = null;
+  cachedSubmissionLogs.length = 0;
+  lastSitemapSubmitByKey.clear();
+  cachedWorkflowTelemetry = {
+    sitemapHealth: null,
+    recentEvents: [],
+    retryQueue: [],
+    technicalIssues: [],
+    alerts: [],
+    lastCronRunMs: 0,
+    lastGscSyncMs: 0,
+    lastCleanupAtMs: 0,
+    purgedRecordsCount: 0,
+  };
+}
+
+export function getInMemoryWorkflowTelemetry(): SeoWorkflowTelemetry {
+  return {
+    ...cachedWorkflowTelemetry,
+    recentEvents: [...cachedWorkflowTelemetry.recentEvents],
+    retryQueue: [...cachedWorkflowTelemetry.retryQueue],
+    technicalIssues: [...cachedWorkflowTelemetry.technicalIssues],
+    alerts: [...cachedWorkflowTelemetry.alerts],
+  };
+}
+
+function coerceWorkflowTelemetry(raw: unknown): SeoWorkflowTelemetry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const w = raw as Partial<SeoWorkflowTelemetry>;
+  return {
+    sitemapHealth: w.sitemapHealth && typeof w.sitemapHealth === 'object' ? (w.sitemapHealth as SitemapHealthReport) : null,
+    recentEvents: Array.isArray(w.recentEvents) ? (w.recentEvents as PublishingWorkflowEvent[]) : [],
+    retryQueue: Array.isArray(w.retryQueue) ? (w.retryQueue as SeoRetryTask[]) : [],
+    technicalIssues: Array.isArray(w.technicalIssues) ? (w.technicalIssues as TechnicalSeoIssueItem[]) : [],
+    alerts: Array.isArray(w.alerts) ? (w.alerts as SeoFailureAlert[]) : [],
+    lastCronRunMs: typeof w.lastCronRunMs === 'number' ? w.lastCronRunMs : 0,
+    lastGscSyncMs: typeof w.lastGscSyncMs === 'number' ? w.lastGscSyncMs : 0,
+    lastCleanupAtMs: typeof w.lastCleanupAtMs === 'number' ? w.lastCleanupAtMs : 0,
+    purgedRecordsCount: typeof w.purgedRecordsCount === 'number' ? w.purgedRecordsCount : 0,
+  };
+}
+
+export async function loadWorkflowTelemetry(options?: FirestoreAuthOptions): Promise<SeoWorkflowTelemetry> {
+  const doc = await readSeoReportDocFromFirestore('submission-log', options);
+  const fromDoc = coerceWorkflowTelemetry(doc?.workflow);
+  if (fromDoc) {
+    cachedWorkflowTelemetry = {
+      sitemapHealth: fromDoc.sitemapHealth ?? cachedWorkflowTelemetry.sitemapHealth,
+      recentEvents: fromDoc.recentEvents.length > 0 ? fromDoc.recentEvents : cachedWorkflowTelemetry.recentEvents,
+      retryQueue: fromDoc.retryQueue.length > 0 ? fromDoc.retryQueue : cachedWorkflowTelemetry.retryQueue,
+      technicalIssues:
+        fromDoc.technicalIssues.length > 0 ? fromDoc.technicalIssues : cachedWorkflowTelemetry.technicalIssues,
+      alerts: fromDoc.alerts.length > 0 ? fromDoc.alerts : cachedWorkflowTelemetry.alerts,
+      lastCronRunMs: Math.max(fromDoc.lastCronRunMs, cachedWorkflowTelemetry.lastCronRunMs),
+      lastGscSyncMs: Math.max(fromDoc.lastGscSyncMs, cachedWorkflowTelemetry.lastGscSyncMs),
+      lastCleanupAtMs: Math.max(fromDoc.lastCleanupAtMs, cachedWorkflowTelemetry.lastCleanupAtMs),
+      purgedRecordsCount: Math.max(fromDoc.purgedRecordsCount, cachedWorkflowTelemetry.purgedRecordsCount),
+    };
+  }
+  return getInMemoryWorkflowTelemetry();
+}
+
+export async function saveWorkflowTelemetry(
+  next: SeoWorkflowTelemetry,
+  options?: FirestoreAuthOptions,
+  extraEntries?: SitemapSubmissionLogEntry[],
+): Promise<SeoWorkflowTelemetry> {
+  const trimmed: SeoWorkflowTelemetry = {
+    ...next,
+    recentEvents: next.recentEvents.slice(0, 60),
+    retryQueue: next.retryQueue.slice(0, 50),
+    technicalIssues: next.technicalIssues.slice(0, 50),
+    alerts: next.alerts.slice(0, 30),
+  };
+  cachedWorkflowTelemetry = trimmed;
+  if (cachedMemoryReport) {
+    cachedMemoryReport = { ...cachedMemoryReport, workflow: trimmed };
+  }
+  const existing = await readSeoReportDocFromFirestore('submission-log', options);
+  const entries =
+    extraEntries ??
+    (Array.isArray(existing?.entries) ? (existing.entries as SitemapSubmissionLogEntry[]) : getInMemorySubmissionLogs());
+  const nowMs = Date.now();
+  await writeSeoReportDocToFirestore(
+    'submission-log',
+    {
+      status: trimmed.alerts.some((a) => !a.resolved && a.severity === 'critical') ? 'partial' : 'ok',
+      syncedAtMs: nowMs,
+      dateRange: 'latest',
+      message: trimmed.sitemapHealth
+        ? `Sitemap URLs: ${trimmed.sitemapHealth.mainSitemapUrlCount}, News 48h: ${trimmed.sitemapHealth.newsSitemapUrlCount}`
+        : 'SEO workflow telemetry updated',
+      data: {
+        entries: entries.slice(0, 20),
+        workflow: trimmed,
+      },
+    },
+    options,
+  );
+  return getInMemoryWorkflowTelemetry();
+}
+
+export function recordWorkflowEventInState(event: PublishingWorkflowEvent): SeoWorkflowTelemetry {
+  const filtered = cachedWorkflowTelemetry.recentEvents.filter((e) => e.id !== event.id);
+  cachedWorkflowTelemetry = {
+    ...cachedWorkflowTelemetry,
+    recentEvents: [event, ...filtered].slice(0, 60),
+  };
+  if (cachedMemoryReport) {
+    cachedMemoryReport = { ...cachedMemoryReport, workflow: getInMemoryWorkflowTelemetry() };
+  }
+  return getInMemoryWorkflowTelemetry();
+}
+
+export function enqueueSeoRetryTask(input: {
+  kind: SeoRetryTask['kind'];
+  targetKey: string;
+  payload: Record<string, unknown>;
+  lastError: string;
+  nowMs?: number;
+  baseDelayMs?: number;
+  maxAttempts?: number;
+}): SeoRetryTask {
+  const nowMs = input.nowMs ?? Date.now();
+  const baseDelayMs = Math.max(1_000, input.baseDelayMs ?? 60_000);
+  const maxAttempts = Math.max(1, Math.min(8, input.maxAttempts ?? 5));
+
+  // Idempotent duplicate check: never enqueue duplicate pending tasks for the same kind+targetKey
+  const existing = cachedWorkflowTelemetry.retryQueue.find(
+    (t) => t.kind === input.kind && t.targetKey === input.targetKey && t.status === 'pending',
+  );
+  if (existing) {
+    const nextAttempts = existing.attempts + 1;
+    const exhausted = nextAttempts >= existing.maxAttempts;
+    const delayMs = baseDelayMs * 2 ** Math.min(6, Math.max(0, nextAttempts - 1));
+    existing.attempts = nextAttempts;
+    existing.lastAttemptAtMs = nowMs;
+    existing.lastError = input.lastError;
+    existing.status = exhausted ? 'exhausted' : 'pending';
+    existing.nextRetryAtMs = exhausted ? nowMs : nowMs + delayMs;
+    if (exhausted) {
+      raiseSeoFailureAlert({
+        severity: 'critical',
+        code: `RETRY_EXHAUSTED_${input.kind.toUpperCase()}`,
+        slug: input.targetKey,
+        message: `Task "${input.kind}" for "${input.targetKey}" exhausted ${maxAttempts} attempts: ${input.lastError}`,
+        nowMs,
+      });
+    }
+    return existing;
+  }
+
+  const task: SeoRetryTask = {
+    id: `${input.kind}:${input.targetKey}`,
+    kind: input.kind,
+    targetKey: input.targetKey,
+    payload: input.payload,
+    attempts: 1,
+    maxAttempts,
+    nextRetryAtMs: nowMs + baseDelayMs,
+    lastAttemptAtMs: nowMs,
+    createdAtMs: nowMs,
+    lastError: input.lastError,
+    status: maxAttempts <= 1 ? 'exhausted' : 'pending',
+  };
+  cachedWorkflowTelemetry = {
+    ...cachedWorkflowTelemetry,
+    retryQueue: [task, ...cachedWorkflowTelemetry.retryQueue].slice(0, 50),
+  };
+  return task;
+}
+
+export function raiseSeoFailureAlert(input: {
+  severity: 'critical' | 'warning';
+  code: string;
+  message: string;
+  slug?: string;
+  nowMs?: number;
+}): SeoFailureAlert {
+  const nowMs = input.nowMs ?? Date.now();
+  const existingIdx = cachedWorkflowTelemetry.alerts.findIndex(
+    (a) => a.code === input.code && (a.slug || '') === (input.slug || '') && !a.resolved,
+  );
+  const alert: SeoFailureAlert = {
+    id: `${input.code}:${input.slug || 'global'}`,
+    severity: input.severity,
+    code: input.code,
+    slug: input.slug,
+    message: input.message,
+    createdAtMs: existingIdx >= 0 ? cachedWorkflowTelemetry.alerts[existingIdx].createdAtMs : nowMs,
+    resolved: false,
+  };
+  const list = [...cachedWorkflowTelemetry.alerts];
+  if (existingIdx >= 0) {
+    list[existingIdx] = alert;
+  } else {
+    list.unshift(alert);
+  }
+  cachedWorkflowTelemetry = {
+    ...cachedWorkflowTelemetry,
+    alerts: list.slice(0, 30),
+  };
+  return alert;
+}
+
+export function resolveSeoFailureAlertsByCode(code: string, slug?: string): void {
+  cachedWorkflowTelemetry = {
+    ...cachedWorkflowTelemetry,
+    alerts: cachedWorkflowTelemetry.alerts.map((a) =>
+      a.code === code && (!slug || a.slug === slug) ? { ...a, resolved: true } : a,
+    ),
+  };
+}
+
+export async function processSeoRetryQueueWithHandlers(
+  handlers: {
+    gsc_sitemap_submit?: (task: SeoRetryTask) => Promise<{ ok: boolean; error?: string }>;
+    supabase_post_upsert?: (task: SeoRetryTask) => Promise<{ ok: boolean; error?: string }>;
+    supabase_post_delete?: (task: SeoRetryTask) => Promise<{ ok: boolean; error?: string }>;
+    sitemap_health_check?: (task: SeoRetryTask) => Promise<{ ok: boolean; error?: string }>;
+  },
+  options?: { nowMs?: number; baseDelayMs?: number },
+): Promise<{ processed: number; completed: number; rescheduled: number; exhausted: number }> {
+  const nowMs = options?.nowMs ?? Date.now();
+  const baseDelayMs = Math.max(1_000, options?.baseDelayMs ?? 60_000);
+  let processed = 0;
+  let completed = 0;
+  let rescheduled = 0;
+  let exhausted = 0;
+
+  const updatedQueue: SeoRetryTask[] = [];
+  for (const task of cachedWorkflowTelemetry.retryQueue) {
+    if (task.status !== 'pending' || task.nextRetryAtMs > nowMs) {
+      updatedQueue.push(task);
+      continue;
+    }
+    const handler = handlers[task.kind];
+    if (!handler) {
+      updatedQueue.push(task);
+      continue;
+    }
+    processed += 1;
+    try {
+      const outcome = await handler(task);
+      if (outcome.ok) {
+        completed += 1;
+        resolveSeoFailureAlertsByCode(`RETRY_EXHAUSTED_${task.kind.toUpperCase()}`, task.targetKey);
+        updatedQueue.push({
+          ...task,
+          status: 'completed',
+          lastAttemptAtMs: nowMs,
+          lastError: '',
+        });
+      } else {
+        const nextAttempts = task.attempts + 1;
+        const isExhausted = nextAttempts >= task.maxAttempts;
+        const delayMs = baseDelayMs * 2 ** Math.min(6, Math.max(0, nextAttempts - 1));
+        if (isExhausted) {
+          exhausted += 1;
+          raiseSeoFailureAlert({
+            severity: 'critical',
+            code: `RETRY_EXHAUSTED_${task.kind.toUpperCase()}`,
+            slug: task.targetKey,
+            message: `Automated retry exhausted for ${task.kind} (${task.targetKey}): ${outcome.error || 'Unknown error'}`,
+            nowMs,
+          });
+        } else {
+          rescheduled += 1;
+        }
+        updatedQueue.push({
+          ...task,
+          attempts: nextAttempts,
+          lastAttemptAtMs: nowMs,
+          nextRetryAtMs: isExhausted ? nowMs : nowMs + delayMs,
+          lastError: outcome.error || 'Retry attempt failed.',
+          status: isExhausted ? 'exhausted' : 'pending',
+        });
+      }
+    } catch (err) {
+      const nextAttempts = task.attempts + 1;
+      const isExhausted = nextAttempts >= task.maxAttempts;
+      const delayMs = baseDelayMs * 2 ** Math.min(6, Math.max(0, nextAttempts - 1));
+      const errMsg = err instanceof Error ? err.message : 'Retry handler threw error.';
+      if (isExhausted) {
+        exhausted += 1;
+        raiseSeoFailureAlert({
+          severity: 'critical',
+          code: `RETRY_EXHAUSTED_${task.kind.toUpperCase()}`,
+          slug: task.targetKey,
+          message: `Automated retry exhausted for ${task.kind} (${task.targetKey}): ${errMsg}`,
+          nowMs,
+        });
+      } else {
+        rescheduled += 1;
+      }
+      updatedQueue.push({
+        ...task,
+        attempts: nextAttempts,
+        lastAttemptAtMs: nowMs,
+        nextRetryAtMs: isExhausted ? nowMs : nowMs + delayMs,
+        lastError: errMsg,
+        status: isExhausted ? 'exhausted' : 'pending',
+      });
+    }
+  }
+
+  cachedWorkflowTelemetry = {
+    ...cachedWorkflowTelemetry,
+    retryQueue: updatedQueue.slice(0, 50),
+  };
+
+  return { processed, completed, rescheduled, exhausted };
+}
+
+export function cleanupStaleSeoRecords(
+  activePublishedSlugs: Set<string>,
+  nowMs = Date.now(),
+): { purgedEvents: number; purgedTasks: number; purgedAlerts: number; totalPurged: number } {
+  const sevenDaysAgo = nowMs - 7 * 24 * 60 * 60 * 1000;
+  const thirtyDaysAgo = nowMs - 30 * 24 * 60 * 60 * 1000;
+
+  const beforeEvents = cachedWorkflowTelemetry.recentEvents.length;
+  const retainedEvents = cachedWorkflowTelemetry.recentEvents.filter((e) => e.timestampMs >= thirtyDaysAgo);
+  const purgedEvents = beforeEvents - retainedEvents.length;
+
+  const beforeTasks = cachedWorkflowTelemetry.retryQueue.length;
+  const retainedTasks = cachedWorkflowTelemetry.retryQueue.filter((t) => {
+    if (t.status === 'pending') return true;
+    const refTime = t.lastAttemptAtMs || t.createdAtMs;
+    return refTime >= sevenDaysAgo;
+  });
+  const purgedTasks = beforeTasks - retainedTasks.length;
+
+  const beforeAlerts = cachedWorkflowTelemetry.alerts.length;
+  const retainedAlerts = cachedWorkflowTelemetry.alerts.filter((a) => {
+    if (!a.resolved) return true;
+    return a.createdAtMs >= thirtyDaysAgo;
+  });
+  const purgedAlerts = beforeAlerts - retainedAlerts.length;
+
+  // Also prune in-memory report inspection entries for deleted/removed slugs cleanly
+  if (cachedMemoryReport && Array.isArray(cachedMemoryReport.indexing?.items)) {
+    const filteredItems = cachedMemoryReport.indexing.items.filter(
+      (item) => activePublishedSlugs.size === 0 || activePublishedSlugs.has(item.slug),
+    );
+    if (filteredItems.length !== cachedMemoryReport.indexing.items.length) {
+      cachedMemoryReport = {
+        ...cachedMemoryReport,
+        indexing: {
+          ...cachedMemoryReport.indexing,
+          items: filteredItems,
+        },
+      };
+    }
+  }
+
+  const totalPurged = purgedEvents + purgedTasks + purgedAlerts;
+  cachedWorkflowTelemetry = {
+    ...cachedWorkflowTelemetry,
+    recentEvents: retainedEvents,
+    retryQueue: retainedTasks,
+    alerts: retainedAlerts,
+    lastCleanupAtMs: nowMs,
+    purgedRecordsCount: cachedWorkflowTelemetry.purgedRecordsCount + totalPurged,
+  };
+
+  return { purgedEvents, purgedTasks, purgedAlerts, totalPurged };
+}
+
 export async function appendSitemapSubmissionLog(
   entry: SitemapSubmissionLogEntry,
   options?: FirestoreAuthOptions,
@@ -2406,7 +2953,10 @@ export async function appendSitemapSubmissionLog(
       syncedAtMs: entry.timestampMs,
       dateRange: 'latest',
       message: `Triggered by ${entry.trigger}`,
-      data: { entries: merged },
+      data: {
+        entries: merged,
+        workflow: cachedWorkflowTelemetry,
+      },
     },
     options,
   );
@@ -2420,15 +2970,30 @@ export async function runFullSeoSync(opts: {
   env?: RuntimeEnvBindingMap | RuntimeEnvMap;
   adminBearerHeader?: string;
   adminBearerIsVerified?: boolean;
+  inspectionCooldownMs?: number;
+  forceInspection?: boolean;
 }): Promise<SeoDashboardReport> {
   const nowMs = Date.now();
   const resolvedEnv = await resolveRuntimeEnvMap(opts.env);
+  const existingReport = getInMemorySeoReport();
+  const sitemapSlugs = new Set(opts.articles.map((a) => a.slug));
+  const fortyEightHoursAgoMs = nowMs - 48 * 60 * 60 * 1000;
+  const newsSitemapSlugs = new Set(
+    opts.articles.filter((a) => a.publishedAtMs >= fortyEightHoursAgoMs).map((a) => a.slug),
+  );
+
   const [health, traffic, search, sitemapsRes, inspectionRes, subLogsDoc] = await Promise.all([
     checkGoogleConnectionsHealth(resolvedEnv, opts.settingsFallback),
     fetchGa4TrafficSnapshot(resolvedEnv, opts.settingsFallback),
     fetchGscSearchAnalyticsSnapshot(resolvedEnv, opts.settingsFallback),
     fetchGscSitemapsStatus(resolvedEnv, opts.settingsFallback),
-    inspectRecentArticlesInGsc(opts.articles, opts.baseUrl, resolvedEnv, opts.settingsFallback),
+    inspectRecentArticlesInGsc(opts.articles, opts.baseUrl, resolvedEnv, opts.settingsFallback, {
+      existingItems: existingReport?.indexing?.items,
+      cooldownMs: opts.inspectionCooldownMs ?? 0,
+      force: opts.forceInspection,
+      sitemapSlugs,
+      newsSitemapSlugs,
+    }),
     readSeoReportDocFromFirestore('submission-log', {
       adminBearerHeader: opts.adminBearerHeader,
       adminBearerIsVerified: opts.adminBearerIsVerified,
@@ -2439,6 +3004,13 @@ export async function runFullSeoSync(opts: {
   const storedSubs = Array.isArray(subLogsDoc?.entries)
     ? (subLogsDoc.entries as SitemapSubmissionLogEntry[])
     : getInMemorySubmissionLogs();
+
+  const fromDocWorkflow = coerceWorkflowTelemetry(subLogsDoc?.workflow);
+  const workflow: SeoWorkflowTelemetry = {
+    ...(fromDocWorkflow ?? getInMemoryWorkflowTelemetry()),
+    lastGscSyncMs: health.gscStatus === 'connected' ? nowMs : (fromDocWorkflow?.lastGscSyncMs ?? cachedWorkflowTelemetry.lastGscSyncMs),
+  };
+  cachedWorkflowTelemetry = workflow;
 
   const report: SeoDashboardReport = {
     syncedAtMs: nowMs,
@@ -2453,6 +3025,7 @@ export async function runFullSeoSync(opts: {
       recentSubmissions: storedSubs,
       syncedAtMs: sitemapsRes.syncedAtMs,
     },
+    workflow,
   };
 
   cachedMemoryReport = report;
@@ -2620,6 +3193,8 @@ export async function loadCachedSeoReport(opts: {
     syncedAtMs: 0,
   });
 
+  const workflow = coerceWorkflowTelemetry(subLogDoc?.workflow) ?? mem?.workflow ?? getInMemoryWorkflowTelemetry();
+
   const syncedAtMs = Math.max(
     traffic.status === 'ok' ? traffic.syncedAtMs || 0 : 0,
     search.status === 'ok' ? search.syncedAtMs || 0 : 0,
@@ -2637,5 +3212,6 @@ export async function loadCachedSeoReport(opts: {
       ...sitemaps,
       recentSubmissions: sitemaps.recentSubmissions?.length ? sitemaps.recentSubmissions : storedSubs,
     },
+    workflow,
   };
 }

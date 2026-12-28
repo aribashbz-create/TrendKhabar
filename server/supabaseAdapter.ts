@@ -67,6 +67,47 @@ export type AdminReadableSupabaseTable =
   | 'seo_reports'
   | 'media_assets';
 
+export interface SupabasePostWritePayload {
+  id: string;
+  title: string;
+  slug: string;
+  excerpt?: string;
+  content?: string;
+  featuredImage?: string;
+  featuredImageAlt?: string;
+  categorySlug?: string;
+  categoryName?: string;
+  tagSlugs?: string[];
+  tagNames?: string[];
+  authorUid?: string;
+  authorName?: string;
+  authorBio?: string | null;
+  authorPhoto?: string | null;
+  authorEmail?: string;
+  status?: 'draft' | 'published' | 'scheduled';
+  isTrending?: boolean;
+  trendingStartedAtMs?: number | null;
+  trendingExpiresAtMs?: number | null;
+  isBreaking?: boolean;
+  isFeatured?: boolean;
+  editorsChoice?: boolean;
+  seoTitle?: string;
+  seoDescription?: string;
+  readingTimeMinutes?: number;
+  viewsCount?: number;
+  scheduledForMs?: number | null;
+  publishedAtMs?: number | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface SupabaseSyncOutcome {
+  status: 'synced' | 'deleted' | 'skipped' | 'error';
+  message: string;
+  table: 'posts' | 'seo_reports';
+  recordId: string;
+}
+
 export class SupabaseAdapterError extends Error {
   readonly code:
     | 'browser_forbidden'
@@ -386,6 +427,74 @@ export interface SupabaseParallelAdapter {
   ): Promise<SupabaseStorageUploadResult>;
   deleteStorageObject(authHeader: string | undefined, objectPath: string): Promise<void>;
   getStoragePublicUrl(objectPath: string): Promise<string>;
+  upsertPost(authHeader: string | undefined, post: SupabasePostWritePayload): Promise<SupabaseSyncOutcome>;
+  deletePost(authHeader: string | undefined, postIdOrSlug: string): Promise<SupabaseSyncOutcome>;
+  upsertSeoReport(
+    authHeader: string | undefined,
+    reportId: string,
+    payload: {
+      reportType: string;
+      status: string;
+      syncedAtMs: number;
+      dateRange?: string;
+      message?: string;
+      data?: Record<string, unknown>;
+      updatedAt?: string;
+    },
+  ): Promise<SupabaseSyncOutcome>;
+}
+
+function toFiniteInt(value: unknown, fallback: number): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? Math.trunc(n) : fallback;
+}
+
+function toIsoOrNow(value?: string | null): string {
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+export function transformPostToSupabaseRow(post: SupabasePostWritePayload): Record<string, unknown> {
+  const cleanId = (post.id || post.slug || '').trim();
+  const cleanSlug = (post.slug || cleanId).trim().toLowerCase();
+  const status = post.status === 'published' || post.status === 'scheduled' ? post.status : 'draft';
+  const nowIso = new Date().toISOString();
+  return {
+    id: cleanId,
+    title: String(post.title || '').trim(),
+    slug: cleanSlug,
+    excerpt: String(post.excerpt || ''),
+    content: String(post.content || ''),
+    featured_image: String(post.featuredImage || ''),
+    featured_image_alt: String(post.featuredImageAlt || ''),
+    category_slug: String(post.categorySlug || ''),
+    category_name: String(post.categoryName || ''),
+    tag_slugs: Array.isArray(post.tagSlugs) ? post.tagSlugs.map((t) => String(t)) : [],
+    tag_names: Array.isArray(post.tagNames) ? post.tagNames.map((t) => String(t)) : [],
+    author_uid: String(post.authorUid || ''),
+    author_name: String(post.authorName || ''),
+    author_bio: typeof post.authorBio === 'string' ? post.authorBio : null,
+    author_photo: typeof post.authorPhoto === 'string' ? post.authorPhoto : null,
+    author_email: String(post.authorEmail || ''),
+    status,
+    is_trending: Boolean(post.isTrending),
+    trending_started_at_ms: toFiniteInt(post.trendingStartedAtMs, 0),
+    trending_expires_at_ms: toFiniteInt(post.trendingExpiresAtMs, 0),
+    is_breaking: Boolean(post.isBreaking),
+    is_featured: Boolean(post.isFeatured),
+    editors_choice: Boolean(post.editorsChoice),
+    seo_title: String(post.seoTitle || ''),
+    seo_description: String(post.seoDescription || ''),
+    reading_time_minutes: Math.max(1, toFiniteInt(post.readingTimeMinutes, 1)),
+    views_count: Math.max(0, toFiniteInt(post.viewsCount, 0)),
+    scheduled_for_ms: toFiniteInt(post.scheduledForMs, 0),
+    published_at_ms: toFiniteInt(post.publishedAtMs, 0),
+    created_at: toIsoOrNow(post.createdAt || nowIso),
+    updated_at: toIsoOrNow(post.updatedAt || nowIso),
+  };
 }
 
 export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): SupabaseParallelAdapter {
@@ -744,5 +853,299 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
       const encodedPath = cleanPath.split('/').map(encodeURIComponent).join('/');
       return `${cfg.supabaseUrl}/storage/v1/object/public/${encodeURIComponent(cfg.storageBucket)}/${encodedPath}`;
     },
+
+    async upsertPost(authHeader, post) {
+      const admin = await verifyAdmin(authHeader);
+      if (!admin) {
+        throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
+      }
+      const cfg = await requireActiveConfig();
+      const row = transformPostToSupabaseRow(post);
+      const recordId = assertValidId(String(row.id || ''));
+      const url = `${cfg.supabaseUrl}/rest/v1/posts?on_conflict=id`;
+      const res = await fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          apikey: cfg.serviceRoleKey,
+          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify([row]),
+      });
+      if (!res.ok) {
+        throw new SupabaseAdapterError('upstream_error', `Supabase post upsert failed (HTTP ${res.status}).`, 502);
+      }
+      return {
+        status: 'synced',
+        table: 'posts',
+        recordId,
+        message: `Article "${row.slug}" saved in Supabase PostgreSQL.`,
+      };
+    },
+
+    async deletePost(authHeader, postIdOrSlug) {
+      const admin = await verifyAdmin(authHeader);
+      if (!admin) {
+        throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
+      }
+      const cleanId = assertValidId(postIdOrSlug);
+      const cfg = await requireActiveConfig();
+      const params = new URLSearchParams({
+        or: `(id.eq.${cleanId},slug.eq.${cleanId.toLowerCase()})`,
+      });
+      const url = `${cfg.supabaseUrl}/rest/v1/posts?${params.toString()}`;
+      const res = await fetchImpl(url, {
+        method: 'DELETE',
+        headers: {
+          apikey: cfg.serviceRoleKey,
+          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+        },
+      });
+      if (!res.ok && res.status !== 404) {
+        throw new SupabaseAdapterError('upstream_error', `Supabase post delete failed (HTTP ${res.status}).`, 502);
+      }
+      return {
+        status: 'deleted',
+        table: 'posts',
+        recordId: cleanId,
+        message: `Article "${cleanId}" removed from Supabase PostgreSQL.`,
+      };
+    },
+
+    async upsertSeoReport(authHeader, reportId, payload) {
+      const admin = await verifyAdmin(authHeader);
+      if (!admin) {
+        throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
+      }
+      const cleanId = assertValidId(reportId);
+      const cfg = await requireActiveConfig();
+      const url = `${cfg.supabaseUrl}/rest/v1/seo_reports?on_conflict=id`;
+      const row = {
+        id: cleanId,
+        report_type: payload.reportType || cleanId,
+        status: payload.status || 'ok',
+        synced_at_ms: toFiniteInt(payload.syncedAtMs, Date.now()),
+        date_range: payload.dateRange || '',
+        message: String(payload.message || '').slice(0, 600),
+        data: payload.data && typeof payload.data === 'object' ? payload.data : {},
+        updated_at: toIsoOrNow(payload.updatedAt),
+      };
+      const res = await fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          apikey: cfg.serviceRoleKey,
+          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify([row]),
+      });
+      if (!res.ok) {
+        throw new SupabaseAdapterError('upstream_error', `Supabase seo_reports upsert failed (HTTP ${res.status}).`, 502);
+      }
+      return {
+        status: 'synced',
+        table: 'seo_reports',
+        recordId: cleanId,
+        message: `SEO report "${cleanId}" saved in Supabase PostgreSQL.`,
+      };
+    },
   };
+}
+
+/**
+ * Automated publishing workflow helper for syncing articles to Supabase PostgreSQL.
+ * Runs cleanly whenever `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are configured
+ * (even if `ENABLE_SUPABASE_PARALLEL` read-routing flag is off), and returns `'skipped'`
+ * gracefully in preview/test environments without credentials.
+ */
+export async function syncPostToSupabase(options: {
+  env?: SupabaseEnvMap;
+  fetchImpl?: typeof fetch;
+  authHeader?: string;
+  verifyAdmin?: (authHeader: string | undefined) => Promise<{ uid: string; email: string } | null>;
+  bypassAdminCheckForCron?: boolean;
+  action: 'upsert' | 'delete';
+  postId: string;
+  postData?: SupabasePostWritePayload;
+}): Promise<SupabaseSyncOutcome> {
+  const cleanId = (options.postId || options.postData?.id || options.postData?.slug || '').trim();
+  if (!cleanId || !ID_RE.test(cleanId)) {
+    return {
+      status: 'error',
+      table: 'posts',
+      recordId: cleanId || 'unknown',
+      message: 'Invalid post identifier for Supabase synchronization.',
+    };
+  }
+
+  if (!options.bypassAdminCheckForCron) {
+    const verifyAdminFn = options.verifyAdmin ?? verifyAuthorizedFirebaseAdminBearer;
+    const admin = await verifyAdminFn(options.authHeader);
+    if (!admin) {
+      return {
+        status: 'error',
+        table: 'posts',
+        recordId: cleanId,
+        message: 'Authorized Firebase admin session required for Supabase write.',
+      };
+    }
+  }
+
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) {
+    return {
+      status: 'skipped',
+      table: 'posts',
+      recordId: cleanId,
+      message: 'Supabase credentials are not configured in this runtime.',
+    };
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  try {
+    if (options.action === 'delete') {
+      const params = new URLSearchParams({
+        or: `(id.eq.${cleanId},slug.eq.${cleanId.toLowerCase()})`,
+      });
+      const res = await fetchImpl(`${cfg.supabaseUrl}/rest/v1/posts?${params.toString()}`, {
+        method: 'DELETE',
+        headers: {
+          apikey: cfg.serviceRoleKey,
+          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+        },
+      });
+      if (!res.ok && res.status !== 404) {
+        return {
+          status: 'error',
+          table: 'posts',
+          recordId: cleanId,
+          message: `Supabase post delete failed (HTTP ${res.status}).`,
+        };
+      }
+      return {
+        status: 'deleted',
+        table: 'posts',
+        recordId: cleanId,
+        message: `Removed "${cleanId}" from Supabase PostgreSQL.`,
+      };
+    }
+
+    if (!options.postData) {
+      return {
+        status: 'error',
+        table: 'posts',
+        recordId: cleanId,
+        message: 'Missing postData payload for Supabase upsert.',
+      };
+    }
+    const row = transformPostToSupabaseRow({ ...options.postData, id: cleanId });
+    const res = await fetchImpl(`${cfg.supabaseUrl}/rest/v1/posts?on_conflict=id`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.serviceRoleKey,
+        Authorization: `Bearer ${cfg.serviceRoleKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify([row]),
+    });
+    if (!res.ok) {
+      return {
+        status: 'error',
+        table: 'posts',
+        recordId: cleanId,
+        message: `Supabase post upsert failed (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      status: 'synced',
+      table: 'posts',
+      recordId: cleanId,
+      message: `Saved "${row.slug}" (${row.status}) to Supabase PostgreSQL.`,
+    };
+  } catch (err) {
+    return {
+      status: 'error',
+      table: 'posts',
+      recordId: cleanId,
+      message: err instanceof Error ? err.message : 'Supabase write error.',
+    };
+  }
+}
+
+export async function syncSeoReportToSupabase(options: {
+  env?: SupabaseEnvMap;
+  fetchImpl?: typeof fetch;
+  reportId: string;
+  reportType: string;
+  status: string;
+  syncedAtMs: number;
+  dateRange?: string;
+  message?: string;
+  data?: Record<string, unknown>;
+}): Promise<SupabaseSyncOutcome> {
+  const cleanId = (options.reportId || '').trim();
+  if (!cleanId || !ID_RE.test(cleanId)) {
+    return {
+      status: 'error',
+      table: 'seo_reports',
+      recordId: cleanId || 'unknown',
+      message: 'Invalid reportId for Supabase SEO sync.',
+    };
+  }
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) {
+    return {
+      status: 'skipped',
+      table: 'seo_reports',
+      recordId: cleanId,
+      message: 'Supabase credentials are not configured in this runtime.',
+    };
+  }
+  const fetchImpl = options.fetchImpl ?? fetch;
+  try {
+    const row = {
+      id: cleanId,
+      report_type: options.reportType || cleanId,
+      status: options.status || 'ok',
+      synced_at_ms: toFiniteInt(options.syncedAtMs, Date.now()),
+      date_range: options.dateRange || '',
+      message: String(options.message || '').slice(0, 600),
+      data: options.data && typeof options.data === 'object' ? options.data : {},
+      updated_at: new Date().toISOString(),
+    };
+    const res = await fetchImpl(`${cfg.supabaseUrl}/rest/v1/seo_reports?on_conflict=id`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.serviceRoleKey,
+        Authorization: `Bearer ${cfg.serviceRoleKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify([row]),
+    });
+    if (!res.ok) {
+      return {
+        status: 'error',
+        table: 'seo_reports',
+        recordId: cleanId,
+        message: `Supabase seo_reports sync failed (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      status: 'synced',
+      table: 'seo_reports',
+      recordId: cleanId,
+      message: `Saved seo_reports/${cleanId} to Supabase PostgreSQL.`,
+    };
+  } catch (err) {
+    return {
+      status: 'error',
+      table: 'seo_reports',
+      recordId: cleanId,
+      message: err instanceof Error ? err.message : 'Supabase seo_reports write error.',
+    };
+  }
 }

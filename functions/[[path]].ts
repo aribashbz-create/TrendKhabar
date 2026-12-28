@@ -2,6 +2,7 @@ import {
   FirestoreQuotaError,
   type PublicCatalogSnapshot,
   type SharedSnapshotCacheAdapter,
+  auditXmlSitemapsAndRobots,
   authorToSlug,
   buildLlmsFullTxt,
   buildLlmsTxt,
@@ -20,6 +21,7 @@ import {
   injectFallbackCanonicalIntoHtml,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
+  resolveRouteHttpStatus,
   routeExistsInSnapshot,
   setCachedSsrHtml,
   verifyAuthorizedFirebaseAdminBearer,
@@ -32,8 +34,10 @@ import {
   fetchGa4RealtimeSnapshot,
   fetchGa4TrafficSnapshot,
   loadCachedSeoReport,
+  loadWorkflowTelemetry,
   resolveRuntimeEnvMap,
   runFullSeoSync,
+  saveWorkflowTelemetry,
   submitSitemapsToGsc,
 } from '../server/googleAnalyticsGsc.ts';
 import {
@@ -45,6 +49,12 @@ import {
   type AdminReadableSupabaseTable,
   type SupabaseEnvMap,
 } from '../server/supabaseAdapter.ts';
+import {
+  executePublishingSeoWorkflow,
+  runScheduledSeoMaintenance,
+  type PublishingWorkflowAction,
+} from '../server/seoWorkflow.ts';
+import type { SitemapHealthReport } from '../src/types/news.ts';
 
 type PagesContext = {
   request: Request;
@@ -225,7 +235,10 @@ interface CronSyncRunResult {
   ok: true;
   syncedAtMs: number;
   articlesInspected: number;
-  sitemapSubmission: Awaited<ReturnType<typeof submitSitemapsToGsc>>;
+  sitemapSubmission: { status: string; skippedDuplicate: boolean; message: string };
+  sitemapHealth: SitemapHealthReport;
+  retrySummary: { processed: number; completed: number; rescheduled: number; exhausted: number };
+  cleanupSummary: { purgedEvents: number; purgedTasks: number; purgedAlerts: number; totalPurged: number };
   message: string;
 }
 
@@ -556,30 +569,76 @@ async function handleApi(context: PagesContext): Promise<Response> {
     }
   }
 
-  if (pathname === '/api/cron/seo-sync') {
-    if (request.method !== 'POST' && request.method !== 'GET') {
-      return json({ error: 'Method not allowed.' }, 405);
-    }
-    const cronCaller = await isAuthorizedCronCaller(request, env);
-    if (!cronCaller) {
-      return json({ error: 'Unauthorized: invalid or missing CRON_SECRET / admin token.' }, 401);
-    }
-    // Deduplicate concurrent cron/admin sync executions within the isolate
-    if (inFlightCronSync) {
-      try {
-        const sharedResult = await inFlightCronSync;
-        return json({ ...sharedResult, deduplicated: true });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Daily SEO cron sync failed.';
-        return json({ error: msg }, 500);
+  if (pathname === '/api/admin/seo/publish-workflow' && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const parsedBody = await readBoundedJsonBody(request, 256 * 1024);
+    if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
+    if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
+    const body = parsedBody.data as {
+      action?: unknown;
+      slug?: unknown;
+      postId?: unknown;
+      article?: Record<string, unknown>;
+      forceGscSubmit?: unknown;
+    };
+    const validActions = new Set<PublishingWorkflowAction>([
+      'publish',
+      'update',
+      'unpublish',
+      'delete',
+      'scheduled_publish',
+    ]);
+    const action =
+      typeof body.action === 'string' && validActions.has(body.action as PublishingWorkflowAction)
+        ? (body.action as PublishingWorkflowAction)
+        : 'publish';
+    try {
+      invalidateSeoSnapshotCache();
+      const edgeCache = getDefaultEdgeCache();
+      await bumpEdgeCacheGeneration(edgeCache, url.origin);
+      const rawSlug =
+        typeof body.slug === 'string'
+          ? body.slug
+          : typeof body.article?.slug === 'string'
+            ? body.article.slug
+            : '';
+      const cleanSlug = rawSlug.trim().toLowerCase();
+      if (edgeCache && cleanSlug) {
+        const goneCacheUrl = `${url.origin}/__tk_internal_cache/gone/${encodeURIComponent(cleanSlug)}`;
+        if (action === 'delete') {
+          await edgeCache
+            .put(goneCacheUrl, new Response('1', { status: 200, headers: { 'Cache-Control': 'public, max-age=2592000' } }))
+            .catch(() => {});
+        } else {
+          await edgeCache.delete(goneCacheUrl).catch(() => {});
+        }
       }
+      const result = await executePublishingSeoWorkflow({
+        action,
+        slug: cleanSlug || undefined,
+        postId: typeof body.postId === 'string' ? body.postId : undefined,
+        article:
+          body.article && typeof body.article === 'object'
+            ? (body.article as unknown as Parameters<typeof executePublishingSeoWorkflow>[0]['article'])
+            : undefined,
+        baseUrl,
+        adminBearerHeader: request.headers.get('Authorization') || undefined,
+        adminBearerIsVerified: true,
+        env,
+        supabaseEnv: (context.env || {}) as SupabaseEnvMap,
+        forceGscSubmit: Boolean(body.forceGscSubmit),
+      });
+      return json(result, result.blocked ? 422 : 200);
+    } catch (err) {
+      return json({ error: err instanceof Error ? err.message : 'Publishing SEO workflow failed.' }, 500);
     }
-    // Never forward CRON_SECRET to Google's APIs. Only a verified Firebase
-    // admin token may be used for the Firestore REST report helpers.
-    const verifiedAdminOptions = cronCaller === 'admin'
-      ? { adminBearerHeader: request.headers.get('Authorization') || undefined, adminBearerIsVerified: true }
-      : {};
-    const runPromise = (async (): Promise<CronSyncRunResult> => {
+  }
+
+  if (pathname === '/api/admin/seo/health-check' && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    try {
       invalidateSeoSnapshotCache();
       const edgeCache = getDefaultEdgeCache();
       const nextEdgeGen = await bumpEdgeCacheGeneration(edgeCache, url.origin);
@@ -590,26 +649,73 @@ async function handleApi(context: PagesContext): Promise<Response> {
         context.waitUntil?.bind(context),
       );
       const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter);
-      const [report, sitemapEntry] = await Promise.all([
-        runFullSeoSync({
-          baseUrl,
-          articles: snap.posts,
-          settingsFallback: snap.settings,
-          env,
-          ...verifiedAdminOptions,
-        }),
-        submitSitemapsToGsc(baseUrl, 'daily-cron', env, snap.settings),
-      ]);
-      await appendSitemapSubmissionLog(sitemapEntry, {
-        ...verifiedAdminOptions,
+      const sitemapHealth = auditXmlSitemapsAndRobots(baseUrl, snap);
+      const authOpts = {
+        adminBearerHeader: request.headers.get('Authorization') || undefined,
+        adminBearerIsVerified: true,
         env,
+      };
+      const current = await loadWorkflowTelemetry(authOpts);
+      const updatedTelemetry = await saveWorkflowTelemetry({ ...current, sitemapHealth }, authOpts);
+      return json({ ok: true, sitemapHealth, telemetry: updatedTelemetry });
+    } catch (err) {
+      return json({ error: err instanceof Error ? err.message : 'Sitemap health check failed.' }, 500);
+    }
+  }
+
+  if (pathname === '/api/admin/seo/retry-tasks' && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    try {
+      const result = await runScheduledSeoMaintenance({
+        baseUrl,
+        source: 'admin-retry-trigger',
+        env,
+        supabaseEnv: (context.env || {}) as SupabaseEnvMap,
+        retryBaseDelayMs: 1_000,
+      });
+      return json(result);
+    } catch (err) {
+      return json({ error: err instanceof Error ? err.message : 'Retry queue processing failed.' }, 500);
+    }
+  }
+
+  if (pathname === '/api/cron/seo-sync') {
+    if (request.method !== 'POST' && request.method !== 'GET') {
+      return json({ error: 'Method not allowed.' }, 405);
+    }
+    const cronCaller = await isAuthorizedCronCaller(request, env);
+    if (!cronCaller) {
+      return json({ error: 'Unauthorized: invalid or missing CRON_SECRET / admin token.' }, 401);
+    }
+    if (inFlightCronSync) {
+      try {
+        const sharedResult = await inFlightCronSync;
+        return json({ ...sharedResult, deduplicated: true });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Scheduled SEO maintenance failed.';
+        return json({ error: msg }, 500);
+      }
+    }
+    const runPromise = (async (): Promise<CronSyncRunResult> => {
+      invalidateSeoSnapshotCache();
+      const edgeCache = getDefaultEdgeCache();
+      await bumpEdgeCacheGeneration(edgeCache, url.origin);
+      const result = await runScheduledSeoMaintenance({
+        baseUrl,
+        source: cronCaller === 'admin' ? 'admin-cron-trigger' : 'cloudflare-cron-trigger',
+        env,
+        supabaseEnv: (context.env || {}) as SupabaseEnvMap,
       });
       return {
         ok: true,
-        syncedAtMs: report.syncedAtMs,
-        articlesInspected: report.indexing.items.length,
-        sitemapSubmission: sitemapEntry,
-        message: 'Daily SEO sync and sitemaps submission complete.',
+        syncedAtMs: result.syncedAtMs,
+        articlesInspected: result.articlesInspected,
+        sitemapSubmission: result.sitemapSubmission,
+        sitemapHealth: result.sitemapHealth,
+        retrySummary: result.retrySummary,
+        cleanupSummary: result.cleanupSummary,
+        message: result.message,
       };
     })().finally(() => {
       if (inFlightCronSync === runPromise) {
@@ -621,8 +727,8 @@ async function handleApi(context: PagesContext): Promise<Response> {
       const payload = await runPromise;
       return json(payload);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Daily SEO cron sync failed.';
-      console.error('[TrendKhabar Daily SEO Cron]', msg);
+      const msg = err instanceof Error ? err.message : 'Scheduled SEO maintenance failed.';
+      console.error('[TrendKhabar SEO Cron]', msg);
       return json({ error: msg }, 500);
     }
   }
@@ -992,7 +1098,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const { xml, stats } = buildNewsSitemapResult(baseUrl, snapshot);
     const headers: Record<string, string> = {
       'Content-Type': 'application/xml; charset=utf-8',
-      'Cache-Control': 'public, max-age=3600',
+      'Cache-Control': 'public, max-age=300, s-maxage=300, must-revalidate',
       'X-News-Sitemap-Status': stats.isEmpty ? 'empty' : 'ok',
       'X-News-Sitemap-Count': String(stats.recentNewsCount),
       'X-News-Sitemap-Recent': String(stats.recentNewsCount),
@@ -1181,7 +1287,17 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
 
   try {
-    const exists = routeExistsInSnapshot(pathname, snapshot);
+    let httpStatus = resolveRouteHttpStatus(pathname, snapshot);
+    if (httpStatus === 404 && edgeCache) {
+      const slugMatch = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
+      if (slugMatch) {
+        const deletedCheck = await edgeCache
+          .match(`${url.origin}/__tk_internal_cache/gone/${encodeURIComponent(slugMatch[1].toLowerCase())}`)
+          .catch(() => undefined);
+        if (deletedCheck) httpStatus = 410;
+      }
+    }
+    const exists = httpStatus === 200;
     const shouldCacheResponse = isPublicCacheable && exists && !snapshot.degraded;
     const inMemoryHtmlKey = shouldCacheResponse
       ? `${snapshot.fetchedAtMs}:${baseUrl}:${normalizedPathAndSearch}`
@@ -1228,9 +1344,12 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       headers.set('X-TrendKhabar-Cache', 'MISS');
     } else {
       headers.set('Cache-Control', isAdminPath ? 'no-store, private' : 'no-store');
+      if (httpStatus === 404 || httpStatus === 410) {
+        headers.set('X-Robots-Tag', 'noindex, follow');
+      }
     }
     const finalResponse = applySecurityHeaders(
-      new Response(request.method === 'HEAD' ? null : html, { status: exists ? 200 : 404, headers }),
+      new Response(request.method === 'HEAD' ? null : html, { status: httpStatus, headers }),
       pathname,
     );
     if (shouldCacheResponse && edgeCache && htmlEdgeCacheKey && request.method === 'GET') {

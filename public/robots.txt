@@ -26,6 +26,15 @@ Disallow: /cdn-cgi/
 Disallow: /admin/
 Disallow: /api/
 
+User-agent: Google-InspectionTool
+Allow: /
+Allow: /assets/
+Allow: /api/media/
+Allow: /cdn-cgi/image/
+Disallow: /cdn-cgi/
+Disallow: /admin/
+Disallow: /api/
+
 User-agent: *
 Allow: /
 Allow: /assets/

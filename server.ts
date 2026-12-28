@@ -7,6 +7,7 @@ import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
 import {
   FirestoreQuotaError,
+  auditXmlSitemapsAndRobots,
   authorToSlug,
   buildLlmsFullTxt,
   buildLlmsTxt,
@@ -25,6 +26,7 @@ import {
   injectFallbackCanonicalIntoHtml,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
+  resolveRouteHttpStatus,
   routeExistsInSnapshot,
   setCachedSsrHtml,
   verifyAuthorizedFirebaseAdminBearer,
@@ -38,11 +40,19 @@ import {
   fetchGa4RealtimeSnapshot,
   fetchGa4TrafficSnapshot,
   generatePkcePair,
+  getInMemoryWorkflowTelemetry,
   loadCachedSeoReport,
+  loadWorkflowTelemetry,
   resolveGoogleEnvConfig,
   runFullSeoSync,
+  saveWorkflowTelemetry,
   submitSitemapsToGsc,
 } from './server/googleAnalyticsGsc.ts';
+import {
+  executePublishingSeoWorkflow,
+  runScheduledSeoMaintenance,
+  type PublishingWorkflowAction,
+} from './server/seoWorkflow.ts';
 import {
   OAUTH_STATE_COOKIE_NAME,
   consumePendingOAuthState,
@@ -111,7 +121,7 @@ app.use((req, res, next) => {
   }
   next();
 });
-app.use('/api', express.json({ limit: '128kb' }));
+app.use('/api', express.json({ limit: '256kb' }));
 
 function isTrustedRequest(req: express.Request): boolean {
   const requestedWith = String(req.headers['x-requested-with'] || '');
@@ -414,11 +424,121 @@ app.post('/api/admin/gsc/submit-sitemaps', async (req, res) => {
   }
 });
 
+app.post('/api/admin/seo/publish-workflow', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  const body = (req.body || {}) as {
+    action?: unknown;
+    slug?: unknown;
+    postId?: unknown;
+    article?: Record<string, unknown>;
+    forceGscSubmit?: unknown;
+  };
+  const validActions = new Set<PublishingWorkflowAction>([
+    'publish',
+    'update',
+    'unpublish',
+    'delete',
+    'scheduled_publish',
+  ]);
+  const action =
+    typeof body.action === 'string' && validActions.has(body.action as PublishingWorkflowAction)
+      ? (body.action as PublishingWorkflowAction)
+      : 'publish';
+  try {
+    const result = await executePublishingSeoWorkflow({
+      action,
+      slug: typeof body.slug === 'string' ? body.slug : undefined,
+      postId: typeof body.postId === 'string' ? body.postId : undefined,
+      article:
+        body.article && typeof body.article === 'object'
+          ? (body.article as unknown as Parameters<typeof executePublishingSeoWorkflow>[0]['article'])
+          : undefined,
+      baseUrl: getBaseUrl(req),
+      adminBearerHeader: req.headers.authorization,
+      adminBearerIsVerified: true,
+      env: process.env,
+      supabaseEnv: process.env as Record<string, string | undefined>,
+      forceGscSubmit: Boolean(body.forceGscSubmit),
+    });
+    res.status(result.blocked ? 422 : 200).json(result);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Publishing SEO workflow failed.',
+    });
+  }
+});
+
+app.post('/api/admin/seo/health-check', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  try {
+    invalidateSeoSnapshotCache();
+    const baseUrl = getBaseUrl(req);
+    const snap = await getPublicSeoSnapshot();
+    const sitemapHealth = auditXmlSitemapsAndRobots(baseUrl, snap);
+    const current = await loadWorkflowTelemetry({
+      adminBearerHeader: req.headers.authorization,
+      adminBearerIsVerified: true,
+      env: process.env,
+    });
+    const updatedTelemetry = await saveWorkflowTelemetry(
+      { ...current, sitemapHealth },
+      {
+        adminBearerHeader: req.headers.authorization,
+        adminBearerIsVerified: true,
+        env: process.env,
+      },
+    );
+    res.json({ ok: true, sitemapHealth, telemetry: updatedTelemetry });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Sitemap health check failed.' });
+  }
+});
+
+app.post('/api/admin/seo/retry-tasks', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  if (!(await requireAdminAuth(req))) {
+    res.status(401).json({ error: 'Authorized publisher session required.' });
+    return;
+  }
+  try {
+    const result = await runScheduledSeoMaintenance({
+      baseUrl: getBaseUrl(req),
+      source: 'admin-retry-trigger',
+      env: process.env,
+      supabaseEnv: process.env as Record<string, string | undefined>,
+      retryBaseDelayMs: 1_000,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Retry queue processing failed.' });
+  }
+});
+
 let inFlightExpressCronSync: Promise<{
   ok: true;
   syncedAtMs: number;
   articlesInspected: number;
-  sitemapSubmission: Awaited<ReturnType<typeof submitSitemapsToGsc>>;
+  sitemapSubmission: { status: string; skippedDuplicate: boolean; message: string };
+  sitemapHealth: Awaited<ReturnType<typeof runScheduledSeoMaintenance>>['sitemapHealth'];
+  retrySummary: { processed: number; completed: number; rescheduled: number; exhausted: number };
+  cleanupSummary: { purgedEvents: number; purgedTasks: number; purgedAlerts: number; totalPurged: number };
   message: string;
 }> | null = null;
 
@@ -438,39 +558,33 @@ app.all('/api/cron/seo-sync', async (req, res) => {
       res.json({ ...shared, deduplicated: true });
       return;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Daily SEO cron sync failed.';
+      const msg = err instanceof Error ? err.message : 'Scheduled SEO maintenance failed.';
       res.status(500).json({ error: msg });
       return;
     }
   }
-  // Never pass a cron credential to Google. A verified Firebase admin ID token
-  // is forwarded only for dashboard/admin-triggered runs; cron uses service-account OAuth.
-  const verifiedAdminOptions = cronCaller === 'admin'
-    ? { adminBearerHeader: req.headers.authorization, adminBearerIsVerified: true }
-    : {};
+  const source =
+    typeof req.body?.source === 'string' && req.body.source.trim()
+      ? req.body.source.trim()
+      : cronCaller === 'admin'
+        ? 'admin-cron-trigger'
+        : 'scheduled-cron';
   const runPromise = (async () => {
-    invalidateSeoSnapshotCache();
-    const snap = await getPublicSeoSnapshot();
-    const [report, sitemapEntry] = await Promise.all([
-      runFullSeoSync({
-        baseUrl: getBaseUrl(req),
-        articles: snap.posts,
-        settingsFallback: snap.settings,
-        env: process.env,
-        ...verifiedAdminOptions,
-      }),
-      submitSitemapsToGsc(getBaseUrl(req), 'daily-cron', process.env, snap.settings),
-    ]);
-    await appendSitemapSubmissionLog(sitemapEntry, {
-      ...verifiedAdminOptions,
+    const result = await runScheduledSeoMaintenance({
+      baseUrl: getBaseUrl(req),
+      source,
       env: process.env,
+      supabaseEnv: process.env as Record<string, string | undefined>,
     });
     return {
       ok: true as const,
-      syncedAtMs: report.syncedAtMs,
-      articlesInspected: report.indexing.items.length,
-      sitemapSubmission: sitemapEntry,
-      message: 'Daily SEO sync and sitemaps submission complete.',
+      syncedAtMs: result.syncedAtMs,
+      articlesInspected: result.articlesInspected,
+      sitemapSubmission: result.sitemapSubmission,
+      sitemapHealth: result.sitemapHealth,
+      retrySummary: result.retrySummary,
+      cleanupSummary: result.cleanupSummary,
+      message: result.message,
     };
   })().finally(() => {
     if (inFlightExpressCronSync === runPromise) {
@@ -482,8 +596,8 @@ app.all('/api/cron/seo-sync', async (req, res) => {
     const payload = await runPromise;
     res.json(payload);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Daily SEO cron sync failed.';
-    console.error('[TrendKhabar Daily SEO Cron]', msg);
+    const msg = err instanceof Error ? err.message : 'Scheduled SEO maintenance failed.';
+    console.error('[TrendKhabar SEO Cron]', msg);
     res.status(500).json({ error: msg });
   }
 });
@@ -825,7 +939,7 @@ app.get('/news-sitemap.xml', async (req, res) => {
     const { xml, stats } = buildNewsSitemapResult(getBaseUrl(req), snap);
     const headers: Record<string, string> = {
       'Content-Type': 'application/xml; charset=utf-8',
-      'Cache-Control': 'public, max-age=3600',
+      'Cache-Control': 'public, max-age=300, s-maxage=300, must-revalidate',
       'X-News-Sitemap-Status': stats.isEmpty ? 'empty' : 'ok',
       'X-News-Sitemap-Count': String(stats.recentNewsCount),
       'X-News-Sitemap-Recent': String(stats.recentNewsCount),
@@ -1014,17 +1128,22 @@ async function startServer() {
             .end(buildTemporaryUnavailableHtml(cleanPath));
           return;
         }
-        const exists = snap ? routeExistsInSnapshot(cleanPath, snap) : true;
+        const httpStatus = snap ? resolveRouteHttpStatus(cleanPath, snap) : 200;
+        const exists = httpStatus === 200;
         const finalHtml = snap
           ? await injectSeoIntoHtml(transformed, req.originalUrl, getBaseUrl(req), snap, !exists, process.env)
           : injectFallbackCanonicalIntoHtml(transformed, req.originalUrl);
         const isAdmin = cleanPath.toLowerCase() === '/admin' || cleanPath.toLowerCase().startsWith('/admin/');
+        const devHeaders: Record<string, string> = {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': isAdmin ? 'no-store, private' : 'no-store',
+        };
+        if (httpStatus === 404 || httpStatus === 410) {
+          devHeaders['X-Robots-Tag'] = 'noindex, follow';
+        }
         res
-          .status(exists ? 200 : 404)
-          .set({
-            'Content-Type': 'text/html; charset=utf-8',
-            'Cache-Control': isAdmin ? 'no-store, private' : 'no-store',
-          })
+          .status(httpStatus)
+          .set(devHeaders)
           .end(finalHtml);
       } catch (e) {
         vite.ssrFixStacktrace(e as Error);
@@ -1077,10 +1196,11 @@ async function startServer() {
         }
         const isAdmin = cleanPath.toLowerCase() === '/admin' || cleanPath.toLowerCase().startsWith('/admin/');
         const baseUrl = getBaseUrl(req);
-        const exists = snap ? routeExistsInSnapshot(cleanPath, snap) : true;
-        const shouldCacheHtml = Boolean(snap && !snap.degraded && exists && isPublicSsrCacheablePath(cleanPath));
-        const normalizedKey = shouldCacheHtml ? normalizeExpressCacheKey(cleanPath, req.originalUrl) : '';
-        const cacheKey = shouldCacheHtml && snap ? `${snap.fetchedAtMs}:${baseUrl}:${normalizedKey}` : '';
+        const httpStatus = snap ? resolveRouteHttpStatus(cleanPath, snap) : 200;
+        const exists = httpStatus === 200;
+        const shouldCacheResponse = Boolean(snap && !snap.degraded && exists && isPublicSsrCacheablePath(cleanPath));
+        const normalizedKey = shouldCacheResponse ? normalizeExpressCacheKey(cleanPath, req.originalUrl) : '';
+        const cacheKey = shouldCacheResponse && snap ? `${snap.fetchedAtMs}:${baseUrl}:${normalizedKey}` : '';
         let finalHtml = cacheKey ? getCachedSsrHtml(cacheKey) : null;
         if (!finalHtml) {
           finalHtml = snap
@@ -1093,7 +1213,7 @@ async function startServer() {
         const headers: Record<string, string> = {
           'Content-Type': 'text/html; charset=utf-8',
         };
-        if (shouldCacheHtml && snap) {
+        if (shouldCacheResponse && snap) {
           const etag = `W/"${snap.fetchedAtMs}-${Buffer.from(normalizedKey).toString('base64url').slice(0, 16)}"`;
           headers['ETag'] = etag;
           headers['Cache-Control'] = 'public, max-age=0, s-maxage=60, stale-while-revalidate=120, must-revalidate';
@@ -1103,9 +1223,12 @@ async function startServer() {
           }
         } else {
           headers['Cache-Control'] = isAdmin ? 'no-store, private' : 'no-store';
+          if (httpStatus === 404 || httpStatus === 410) {
+            headers['X-Robots-Tag'] = 'noindex, follow';
+          }
         }
         res
-          .status(exists ? 200 : 404)
+          .status(httpStatus)
           .set(headers)
           .end(finalHtml);
       } catch {

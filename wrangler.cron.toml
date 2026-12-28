@@ -4,8 +4,8 @@ compatibility_date = "2024-04-03"
 compatibility_flags = ["nodejs_compat"]
 
 [triggers]
-# Runs daily at 03:00 UTC (10:00 PM EST / 08:45 AM NPT)
-crons = ["0 3 * * *"]
+# Runs every 4 hours (idempotent sitemap health, GSC sync, indexing monitoring, retries & cleanup)
+crons = ["0 */4 * * *"]
 
 [vars]
 APP_URL = "https://www.trendkhabar.com"

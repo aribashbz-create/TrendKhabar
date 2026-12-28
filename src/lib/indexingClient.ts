@@ -3,7 +3,10 @@ import type {
   GoogleIntegrationHealth,
   Ga4RealtimeSnapshot,
   Ga4TrafficSnapshot,
+  PublishingWorkflowEvent,
   SeoDashboardReport,
+  SeoWorkflowTelemetry,
+  SitemapHealthReport,
   SitemapSubmissionLogEntry,
 } from '../types/news.ts';
 
@@ -263,6 +266,113 @@ export async function triggerSitemapSyncAndSubmit(
       message: err instanceof Error ? err.message : 'Unable to reach SEO sync endpoint.',
     };
   }
+}
+
+export interface PublishingWorkflowClientResponse {
+  ok: boolean;
+  blocked?: boolean;
+  action: 'publish' | 'update' | 'unpublish' | 'delete' | 'scheduled_publish';
+  slug: string;
+  canonicalUrl?: string;
+  inMainSitemap?: boolean;
+  inNewsSitemap?: boolean;
+  supabase?: { status: 'synced' | 'deleted' | 'skipped' | 'error'; message: string };
+  gscSitemapStatus?: PublishingWorkflowEvent['gscSitemapStatus'];
+  message: string;
+  telemetry?: SeoWorkflowTelemetry;
+}
+
+export async function triggerPublishingSeoWorkflow(payload: {
+  action: 'publish' | 'update' | 'unpublish' | 'delete' | 'scheduled_publish';
+  slug?: string;
+  postId?: string;
+  article?: Record<string, unknown>;
+  forceGscSubmit?: boolean;
+}): Promise<PublishingWorkflowClientResponse> {
+  try {
+    const res = await fetchWithAdminAuth('/api/admin/seo/publish-workflow', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 404) {
+      const legacy = await triggerSitemapSyncAndSubmit(
+        payload.action === 'delete'
+          ? 'delete'
+          : payload.action === 'update'
+            ? 'update'
+            : 'publish',
+      );
+      return {
+        ok: legacy.ok,
+        action: payload.action,
+        slug: payload.slug || '',
+        message: legacy.message,
+      };
+    }
+    const data = (await res.json().catch(() => ({}))) as Partial<PublishingWorkflowClientResponse> & {
+      error?: string;
+    };
+    return {
+      ok: Boolean(data.ok ?? res.ok),
+      blocked: Boolean(data.blocked),
+      action: payload.action,
+      slug: data.slug || payload.slug || '',
+      canonicalUrl: data.canonicalUrl,
+      inMainSitemap: data.inMainSitemap,
+      inNewsSitemap: data.inNewsSitemap,
+      supabase: data.supabase,
+      gscSitemapStatus: data.gscSitemapStatus,
+      message: data.message || data.error || `Workflow completed (HTTP ${res.status}).`,
+      telemetry: data.telemetry,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      action: payload.action,
+      slug: payload.slug || '',
+      message: err instanceof Error ? err.message : 'Unable to execute SEO workflow.',
+    };
+  }
+}
+
+export async function runAdminSeoHealthCheck(): Promise<{
+  ok: boolean;
+  sitemapHealth: SitemapHealthReport;
+  telemetry: SeoWorkflowTelemetry;
+}> {
+  const res = await fetchWithAdminAuth('/api/admin/seo/health-check', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Failed to run sitemap health check (${res.status}): ${errText}`);
+  }
+  return (await res.json()) as {
+    ok: boolean;
+    sitemapHealth: SitemapHealthReport;
+    telemetry: SeoWorkflowTelemetry;
+  };
+}
+
+export async function runAdminSeoRetryQueue(): Promise<{
+  ok: boolean;
+  retrySummary: { processed: number; completed: number; rescheduled: number; exhausted: number };
+  message: string;
+}> {
+  const res = await fetchWithAdminAuth('/api/admin/seo/retry-tasks', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Failed to process SEO retry queue (${res.status}): ${errText}`);
+  }
+  return (await res.json()) as {
+    ok: boolean;
+    retrySummary: { processed: number; completed: number; rescheduled: number; exhausted: number };
+    message: string;
+  };
 }
 
 export async function fetchAdminSeoReports(): Promise<SeoDashboardReport> {

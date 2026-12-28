@@ -138,6 +138,7 @@ export default {
     ctx.waitUntil(
       triggerCronSyncWithRetry(endpoint, cronSecret, {
         source: 'cloudflare-cron-trigger',
+        mode: 'scheduled_maintenance',
         scheduledTime: controller.scheduledTime,
         cron: controller.cron,
       })

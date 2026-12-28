@@ -57,6 +57,7 @@ import type {
   Category,
   HomeData,
   NavItem,
+  SitemapHealthReport,
   SiteSettings,
   SponsorBanner,
   SponsorPlacement,
@@ -864,6 +865,27 @@ export function invalidateSeoSnapshotCache() {
   ssrHtmlCache.clear();
 }
 
+const deletedArticleSlugs = new Set<string>();
+
+export function markSlugDeleted(slug: string): void {
+  const clean = (slug || '').trim().toLowerCase();
+  if (clean && /^[a-z0-9-]+$/.test(clean)) {
+    deletedArticleSlugs.add(clean);
+  }
+}
+
+export function clearDeletedSlug(slug: string): void {
+  const clean = (slug || '').trim().toLowerCase();
+  if (clean) {
+    deletedArticleSlugs.delete(clean);
+  }
+}
+
+export function isSlugDeleted(slug: string): boolean {
+  const clean = (slug || '').trim().toLowerCase();
+  return Boolean(clean && deletedArticleSlugs.has(clean));
+}
+
 export function resetSeoSnapshotStateForTesting() {
   cachedSnapshot = null;
   lastKnownGoodSnapshot = null;
@@ -871,6 +893,7 @@ export function resetSeoSnapshotStateForTesting() {
   cachedSiteSettingsOnly = null;
   inFlightSiteSettingsOnly = null;
   ssrHtmlCache.clear();
+  deletedArticleSlugs.clear();
   quotaCooldownUntilMs = 0;
   lastQuotaWarningAtMs = 0;
 }
@@ -1566,6 +1589,15 @@ export function buildRobotsTxt(_baseUrl?: string): string {
     'Disallow: /admin/',
     'Disallow: /api/',
     '',
+    'User-agent: Google-InspectionTool',
+    'Allow: /',
+    'Allow: /assets/',
+    'Allow: /api/media/',
+    'Allow: /cdn-cgi/image/',
+    'Disallow: /cdn-cgi/',
+    'Disallow: /admin/',
+    'Disallow: /api/',
+    '',
     'User-agent: *',
     'Allow: /',
     'Allow: /assets/',
@@ -1581,6 +1613,7 @@ export function buildRobotsTxt(_baseUrl?: string): string {
   ].join('\n');
 }
 export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, page?: number): string {
+  const normalizedBaseUrl = (baseUrl || PRODUCTION_CANONICAL_ORIGIN).replace(/\/+$/, '');
   const todayIso = new Date().toISOString();
   const staticUrls = [
     { path: '/', lastmod: snap.posts[0]?.updatedAtIso || todayIso, changefreq: 'hourly', priority: '1.0' },
@@ -1594,18 +1627,30 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
     { path: '/disclaimer', lastmod: todayIso, changefreq: 'monthly', priority: '0.4' },
   ];
 
-  const categoryUrls = snap.categories.map((cat) => ({
-    path: `/category/${encodeURIComponent(cat.slug)}`,
-    lastmod: snap.posts.find((p) => p.categorySlug === cat.slug)?.updatedAtIso || todayIso,
-    changefreq: 'daily',
-    priority: '0.8',
-  }));
+  const categoryUrls = snap.categories
+    .filter((cat) => Boolean(cat.slug && VALID_POST_SLUG_RE.test(cat.slug.trim().toLowerCase())))
+    .map((cat) => {
+      const catSlug = cat.slug.trim().toLowerCase();
+      return {
+        path: `/category/${encodeURIComponent(catSlug)}`,
+        lastmod: snap.posts.find((p) => p.categorySlug === catSlug)?.updatedAtIso || todayIso,
+        changefreq: 'daily',
+        priority: '0.8',
+      };
+    });
+
+  const publishedPosts = snap.posts.filter((post) => {
+    const status = typeof post.status === 'string' ? post.status.trim().toLowerCase() : '';
+    if (status && status !== 'published') return false;
+    const slug = typeof post.slug === 'string' ? post.slug.trim().toLowerCase() : '';
+    return Boolean(slug && VALID_POST_SLUG_RE.test(slug) && !isSlugDeleted(slug));
+  });
 
   const authorsSeen = new Map<string, string>();
-  for (const post of snap.posts) {
+  for (const post of publishedPosts) {
     const aSlug = resolvePostAuthor(post, snap.settings).slug;
-    if (!authorsSeen.has(aSlug)) {
-      authorsSeen.set(aSlug, post.updatedAtIso);
+    if (aSlug && !authorsSeen.has(aSlug)) {
+      authorsSeen.set(aSlug, post.updatedAtIso || post.publishedAtIso || todayIso);
     }
   }
   const authorUrls = Array.from(authorsSeen.entries()).map(([aSlug, lastmod]) => ({
@@ -1615,21 +1660,31 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
     priority: '0.6',
   }));
 
-  const articleUrls = snap.posts.map((post) => ({
-    path: `/post/${encodeURIComponent(post.slug)}`,
+  const articleUrls = publishedPosts.map((post) => ({
+    path: `/post/${encodeURIComponent(post.slug.trim().toLowerCase())}`,
     lastmod: post.updatedAtIso || post.publishedAtIso || todayIso,
     changefreq: 'daily',
     priority: post.isTrending ? '0.9' : '0.8',
   }));
 
-  const entries = [...staticUrls, ...categoryUrls, ...authorUrls, ...articleUrls];
+  const seenLocs = new Set<string>();
+  const entries: Array<{ path: string; lastmod: string; changefreq: string; priority: string }> = [];
+  for (const item of [...staticUrls, ...categoryUrls, ...authorUrls, ...articleUrls]) {
+    const loc = `${normalizedBaseUrl}${item.path}`;
+    if (seenLocs.has(loc)) continue;
+    seenLocs.add(loc);
+    entries.push(item);
+  }
+
   const sitemapPageSize = 45_000;
 
   if (page === undefined && entries.length > 50_000) {
     const sitemapCount = Math.ceil(entries.length / sitemapPageSize);
-    const sitemapRows = Array.from({ length: sitemapCount }, (_, index) =>
-      `  <sitemap><loc>${escapeXml(`${baseUrl}/sitemap-${index + 1}.xml`)}</loc></sitemap>`,
-    ).join('\n');
+    const sitemapRows = Array.from({ length: sitemapCount }, (_, index) => {
+      const shardSlice = entries.slice(index * sitemapPageSize, (index + 1) * sitemapPageSize);
+      const shardLastmod = shardSlice[0]?.lastmod || todayIso;
+      return `  <sitemap>\n    <loc>${escapeXml(`${normalizedBaseUrl}/sitemap-${index + 1}.xml`)}</loc>\n    <lastmod>${escapeXml(shardLastmod)}</lastmod>\n  </sitemap>`;
+    }).join('\n');
     return [
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
@@ -1646,7 +1701,7 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
   const xmlRows = sitemapEntries
     .map(
       (entry) =>
-        `  <url>\n    <loc>${escapeXml(`${baseUrl}${entry.path}`)}</loc>\n    <lastmod>${escapeXml(entry.lastmod)}</lastmod>\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>\n  </url>`,
+        `  <url>\n    <loc>${escapeXml(`${normalizedBaseUrl}${entry.path}`)}</loc>\n    <lastmod>${escapeXml(entry.lastmod)}</lastmod>\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>\n  </url>`,
     )
     .join('\n');
 
@@ -1695,7 +1750,7 @@ export function buildNewsSitemapResult(
 ): NewsSitemapResult {
   const cutoffMs = nowMs - NEWS_WINDOW_MS;
   const pubName = normalizeNewsText(snap.settings.siteName || 'Trend Khabar') || 'Trend Khabar';
-  const normalizedBaseUrl = baseUrl.replace(/\/+$/, '');
+  const normalizedBaseUrl = (baseUrl || PRODUCTION_CANONICAL_ORIGIN).replace(/\/+$/, '');
 
   const eligiblePosts: Array<{
     post: FirestorePost;
@@ -1703,6 +1758,7 @@ export function buildNewsSitemapResult(
     title: string;
     publicationMs: number;
   }> = [];
+  const seenSlugs = new Set<string>();
 
   for (const post of snap.posts) {
     const status = typeof post.status === 'string' ? post.status.trim().toLowerCase() : '';
@@ -1711,11 +1767,11 @@ export function buildNewsSitemapResult(
     // Never advertise an image-only or empty article as a fresh Google News story.
     const readableBody = stripHtmlToPlainText(typeof post.content === 'string' ? post.content : '');
     const visibleImageOnly = /<img\b/i.test(typeof post.content === 'string' ? post.content : '');
-    if (readableBody.length === 0 || visibleImageOnly && readableBody.length === 0) continue;
+    if (readableBody.length === 0 || (visibleImageOnly && readableBody.length === 0)) continue;
     if (!readableBody) continue;
 
     const slug = typeof post.slug === 'string' ? post.slug.trim().toLowerCase() : '';
-    if (!slug || !VALID_POST_SLUG_RE.test(slug)) continue;
+    if (!slug || !VALID_POST_SLUG_RE.test(slug) || isSlugDeleted(slug) || seenSlugs.has(slug)) continue;
 
     const title = typeof post.title === 'string' ? normalizeNewsText(post.title) : '';
     if (!title) continue;
@@ -1723,11 +1779,14 @@ export function buildNewsSitemapResult(
     const publicationMs = resolvePostPublicationMs(post);
     if (!Number.isFinite(publicationMs) || publicationMs <= 0 || publicationMs > nowMs) continue;
 
+    seenSlugs.add(slug);
     eligiblePosts.push({ post, slug, title, publicationMs });
   }
 
   eligiblePosts.sort((a, b) => b.publicationMs - a.publicationMs);
 
+  // Google News sitemaps must strictly contain ONLY articles published within the last 48 hours.
+  // Older published articles automatically drop out of /news-sitemap.xml while remaining in /sitemap.xml.
   const recentNewsPosts = eligiblePosts
     .filter((item) => item.publicationMs >= cutoffMs)
     .slice(0, MAX_NEWS_SITEMAP_URLS);
@@ -1754,34 +1813,22 @@ export function buildNewsSitemapResult(
     })
     .join('\n');
 
-  // Google allows older article URLs to remain as ordinary sitemap entries
-  // as long as their news:news metadata is removed after the 48-hour window.
-  const olderArchivePosts = olderPublishedPosts.slice(0, Math.max(0, 50_000 - recentNewsPosts.length));
-  const archiveXmlRows = olderArchivePosts
-    .map((item) => [
-      '  <url>',
-      `    <loc>${escapeXml(`${normalizedBaseUrl}/post/${encodeURIComponent(item.slug)}`)}</loc>`,
-      '  </url>',
-    ].join('\n'))
-    .join('\n');
-
-  const xmlRows = [newsXmlRows, archiveXmlRows].filter(Boolean).join('\n');
   const publishedEligibleCount = eligiblePosts.length;
   const recentNewsCount = recentNewsPosts.length;
-  const excludedCount = Math.max(0, snap.posts.length - publishedEligibleCount);
+  const excludedCount = Math.max(0, snap.posts.length - recentNewsCount);
   const isEmpty = recentNewsCount === 0;
 
   const diagnostic = publishedEligibleCount === 0
     ? 'No published eligible article URLs found in Firestore posts collection. The News Sitemap is intentionally empty.'
     : isEmpty
-      ? `No articles published within the last 48 hours. ${olderArchivePosts.length} older article URL(s) are retained without news metadata.`
-      : `OK: ${recentNewsCount} article(s) published within the last 48 hours; ${olderArchivePosts.length} older URL(s) are included without news metadata.`;
+      ? `No articles published within the last 48 hours. ${olderPublishedCount} older article(s) remain in /sitemap.xml.`
+      : `OK: ${recentNewsCount} article(s) published within the last 48 hours; ${olderPublishedCount} older article(s) remain exclusively in /sitemap.xml.`;
 
   const xml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">',
-    ...(xmlRows
-      ? [xmlRows]
+    ...(newsXmlRows
+      ? [newsXmlRows]
       : [`  <!-- ${sanitizeXmlComment(diagnostic)} -->`]),
     '</urlset>',
     '',
@@ -1806,6 +1853,121 @@ export function buildNewsSitemapXml(
   nowMs = Date.now(),
 ): string {
   return buildNewsSitemapResult(baseUrl, snap, nowMs).xml;
+}
+
+export interface XmlSitemapHealthAuditResult extends SitemapHealthReport {
+  ok: boolean;
+  mainSitemapOk: boolean;
+  mainSitemapDuplicates: number;
+  newsSitemapOk: boolean;
+  newsSitemapExpiredCount: number;
+  robotsTxtOk: boolean;
+  mainLocs: string[];
+  newsLocs: string[];
+}
+
+export function auditXmlSitemapsAndRobots(
+  baseUrl: string,
+  snap: PublicCatalogSnapshot,
+  nowMs = Date.now(),
+): XmlSitemapHealthAuditResult {
+  const normalizedBaseUrl = (baseUrl || PRODUCTION_CANONICAL_ORIGIN).replace(/\/+$/, '');
+  const issues: string[] = [];
+  const mainXml = buildSitemapXml(normalizedBaseUrl, snap);
+  const { xml: newsXml } = buildNewsSitemapResult(normalizedBaseUrl, snap, nowMs);
+  const robotsTxt = buildRobotsTxt(normalizedBaseUrl);
+
+  const extractLocs = (xml: string): string[] => {
+    const out: string[] = [];
+    const re = /<loc>([\s\S]*?)<\/loc>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(xml)) !== null) {
+      const val = (m[1] || '').trim();
+      if (val) out.push(val);
+    }
+    return out;
+  };
+
+  const mainLocs = extractLocs(mainXml);
+  const uniqueMain = new Set(mainLocs);
+  const mainDuplicates = Math.max(0, mainLocs.length - uniqueMain.size);
+  const mainHasRoot = mainXml.includes('<?xml') && (mainXml.includes('<urlset') || mainXml.includes('<sitemapindex'));
+  const mainHasUnescapedAmp = /&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/.test(mainXml);
+  const forbiddenLocs = mainLocs.filter(
+    (loc) => loc.includes('/admin') || loc.includes('/search') || loc.includes('/404'),
+  );
+  const forbiddenRouteCount = forbiddenLocs.length;
+  const mainHasForbiddenRoute = forbiddenRouteCount > 0;
+  if (!mainHasRoot) issues.push('/sitemap.xml is missing valid XML root element.');
+  if (mainHasUnescapedAmp) issues.push('/sitemap.xml contains unescaped XML ampersand characters.');
+  if (mainDuplicates > 0) issues.push(`/sitemap.xml contains ${mainDuplicates} duplicate canonical URL(s).`);
+  if (mainHasForbiddenRoute) issues.push('/sitemap.xml includes private or noindex routes (/admin or /search).');
+  if (mainLocs.length === 0) issues.push('/sitemap.xml contains zero <loc> entries.');
+
+  const newsLocs = extractLocs(newsXml);
+  const uniqueNews = new Set(newsLocs);
+  const newsHasRoot = newsXml.includes('<?xml') && newsXml.includes('<urlset') && newsXml.includes('sitemap-news/0.9');
+  const newsHasUnescapedAmp = /&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/.test(newsXml);
+  if (!newsHasRoot) issues.push('/news-sitemap.xml is missing Google News namespace or root <urlset>.');
+  if (newsHasUnescapedAmp) issues.push('/news-sitemap.xml contains unescaped XML ampersand characters.');
+  if (newsLocs.length !== uniqueNews.size) issues.push('/news-sitemap.xml contains duplicate URLs.');
+
+  const cutoffMs = nowMs - NEWS_WINDOW_MS;
+  let newsSitemapExpiredCount = 0;
+  const pubDateRe = /<news:publication_date>([\s\S]*?)<\/news:publication_date>/gi;
+  let pdMatch: RegExpExecArray | null;
+  while ((pdMatch = pubDateRe.exec(newsXml)) !== null) {
+    const ms = Date.parse((pdMatch[1] || '').trim());
+    if (!Number.isFinite(ms) || ms < cutoffMs || ms > nowMs) {
+      newsSitemapExpiredCount += 1;
+    }
+  }
+  if (newsSitemapExpiredCount > 0) {
+    issues.push(`/news-sitemap.xml contains ${newsSitemapExpiredCount} article(s) outside the 48-hour freshness window.`);
+  }
+  if (newsLocs.length > 0 && (!newsXml.includes('<news:name>') || !newsXml.includes('<news:language>en</news:language>'))) {
+    issues.push('/news-sitemap.xml entries missing publication name or language metadata.');
+  }
+
+  const robotsAllowsGooglebot =
+    /User-agent:\s*Googlebot[\s\S]*?Allow:\s*\/\b/i.test(robotsTxt) &&
+    !/User-agent:\s*Googlebot[\s\S]*?Disallow:\s*\/\s*$/im.test(robotsTxt);
+  const robotsAllowsInspectionTool =
+    /User-agent:\s*Google-InspectionTool[\s\S]*?Allow:\s*\/\b/i.test(robotsTxt);
+  const robotsHasSitemaps =
+    robotsTxt.includes('/sitemap.xml') && robotsTxt.includes('/news-sitemap.xml');
+  if (!robotsAllowsGooglebot) issues.push('robots.txt does not explicitly allow Googlebot on /.');
+  if (!robotsAllowsInspectionTool) issues.push('robots.txt does not explicitly allow Google-InspectionTool.');
+  if (!robotsHasSitemaps) issues.push('robots.txt is missing Sitemap declarations for /sitemap.xml or /news-sitemap.xml.');
+
+  const mainSitemapOk = mainHasRoot && !mainHasUnescapedAmp && mainDuplicates === 0 && !mainHasForbiddenRoute && mainLocs.length > 0;
+  const newsSitemapOk = newsHasRoot && !newsHasUnescapedAmp && newsLocs.length === uniqueNews.size && newsSitemapExpiredCount === 0;
+  const robotsTxtOk = robotsAllowsGooglebot && robotsAllowsInspectionTool && robotsHasSitemaps;
+  const healthy = issues.length === 0;
+
+  return {
+    checkedAtMs: nowMs,
+    healthy,
+    ok: healthy,
+    mainSitemapUrl: `${normalizedBaseUrl}/sitemap.xml`,
+    newsSitemapUrl: `${normalizedBaseUrl}/news-sitemap.xml`,
+    mainSitemapOk,
+    mainSitemapUrlCount: mainLocs.length,
+    mainSitemapDuplicates: mainDuplicates,
+    duplicateCount: mainDuplicates,
+    newsSitemapOk,
+    newsSitemapUrlCount: newsLocs.length,
+    newsSitemapExpiredCount,
+    expiredInNewsCount: newsSitemapExpiredCount,
+    forbiddenRouteCount,
+    robotsTxtOk,
+    robotsAllowsGooglebot,
+    robotsAllowsInspectionTool,
+    robotsHasSitemaps,
+    issues,
+    mainLocs,
+    newsLocs,
+  };
 }
 
 function inferRssImageMimeType(imageUrl: string): string | undefined {
@@ -2053,6 +2215,7 @@ export function routeExistsInSnapshot(
   const articleMatch = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
   if (articleMatch) {
     const slug = safeDecodeSegment(articleMatch[1] || '').toLowerCase();
+    if (isSlugDeleted(slug)) return false;
     return snap.posts.some((post) => post.slug.trim().toLowerCase() === slug);
   }
 
@@ -2073,6 +2236,26 @@ export function routeExistsInSnapshot(
   }
 
   return false;
+}
+
+export function resolveRouteHttpStatus(
+  rawPathname: string,
+  snap: PublicCatalogSnapshot,
+): 200 | 404 | 410 {
+  if (routeExistsInSnapshot(rawPathname, snap)) {
+    return 200;
+  }
+  const clean = rawPathname.split('?')[0] || '/';
+  const decodedPath = safeDecodeSegment(clean);
+  const pathname = (decodedPath.length > 1 ? decodedPath.replace(/\/+$/, '') : decodedPath || '/').toLowerCase();
+  const articleMatch = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
+  if (articleMatch) {
+    const slug = safeDecodeSegment(articleMatch[1] || '').toLowerCase();
+    if (isSlugDeleted(slug)) {
+      return 410;
+    }
+  }
+  return 404;
 }
 
 function toPublicCategory(cat: FirestoreCategory): Category {
@@ -2554,7 +2737,7 @@ function resolveUniqueArticleSeo(
   });
 }
 
-function buildRouteHeadMetadata(
+export function buildRouteHeadMetadata(
   reqPath: string,
   _baseUrl: string,
   snap: PublicCatalogSnapshot,

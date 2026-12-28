@@ -1357,7 +1357,7 @@ async function main() {
     await runTest('Robots policy excludes Cloudflare utility endpoints but allows image transformations', () => {
       const robots = buildRobotsTxt();
       assert.match(robots, /Allow: \/cdn-cgi\/image\//);
-      assert.equal((robots.match(/Disallow: \/cdn-cgi\//g) || []).length, 4);
+      assert.equal((robots.match(/Disallow: \/cdn-cgi\//g) || []).length, 5);
     });
 
     await runTest('SEO route matching is case-insensitive and supports encoded article/category slugs', () => {

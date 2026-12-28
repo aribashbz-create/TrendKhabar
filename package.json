@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test:rules": "bun firestore.rules.test.ts",
     "test:google-integrations": "tsx scripts/google-integrations.test.ts",
+    "test:seo-workflow": "tsx scripts/seo-workflow.test.ts",
     "test:supabase-migration": "tsx scripts/firestore-supabase-migration.test.ts",
     "migrate:supabase": "tsx scripts/migrate-firestore-to-supabase.ts",
     "migrate:supabase-storage": "tsx scripts/migrate-firebase-storage-to-supabase.ts"

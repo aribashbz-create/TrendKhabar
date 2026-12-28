@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Clock,
@@ -14,11 +14,13 @@ import {
   AlertTriangle,
   BarChart2,
   Link2,
+  ShieldCheck,
 } from 'lucide-react';
+import { validateArticleForPublishing } from '../../lib/articleSeoValidation.ts';
 import { checkIsAuthorizedFirebaseAdmin } from '../../lib/firebase.ts';
 import {
   invalidateSeoCache,
-  triggerSitemapSyncAndSubmit,
+  triggerPublishingSeoWorkflow,
   type SitemapSyncOutcome,
 } from '../../lib/indexingClient.ts';
 import {
@@ -317,6 +319,71 @@ export function ArticleEditor({
   const plainWordCount = countReadableWords(content);
   const liveReadMinutes = estimateReadingTimeMinutes(content);
 
+  const seoValidation = useMemo(
+    () =>
+      validateArticleForPublishing(
+        {
+          id: initialArticle?.id,
+          title,
+          slug: slug.trim() || toSlug(title),
+          excerpt,
+          content,
+          featuredImage,
+          featuredImageAlt,
+          categorySlug,
+          categoryName: categories.find((c) => c.slug === categorySlug)?.name || '',
+          authorName,
+          authorBio,
+          seoTitle,
+          seoDescription,
+          status,
+          publishedAt: initialArticle?.publishedAt || null,
+          publishedAtMs: initialArticle?.publishedAtMs,
+          updatedAt: new Date().toISOString(),
+          createdAt: initialArticle?.createdAt,
+          noIndex: false,
+          tags: selectedTagSlugs.map((s) => ({
+            slug: s,
+            name: tags.find((t) => t.slug === s)?.name || s,
+          })),
+          tagNames: [
+            ...selectedTagSlugs.map((s) => tags.find((t) => t.slug === s)?.name || s),
+            ...newTagNames,
+          ],
+        },
+        {
+          existingArticles: allArticles
+            .filter((a) => a.status === 'published' || a.id === initialArticle?.id)
+            .map((a) => ({
+              id: a.id,
+              slug: a.slug,
+              title: a.title,
+              status: a.status,
+            })),
+        },
+      ),
+    [
+      initialArticle,
+      title,
+      slug,
+      excerpt,
+      content,
+      featuredImage,
+      featuredImageAlt,
+      categorySlug,
+      categories,
+      authorName,
+      authorBio,
+      seoTitle,
+      seoDescription,
+      status,
+      selectedTagSlugs,
+      tags,
+      newTagNames,
+      allArticles,
+    ],
+  );
+
   const toggleTag = (tSlug: string) => {
     setSelectedTagSlugs((prev) =>
       prev.includes(tSlug) ? prev.filter((item) => item !== tSlug) : [...prev, tSlug],
@@ -410,6 +477,10 @@ export function ArticleEditor({
       setError('Add readable article text before publishing or scheduling. An image alone is not an article body.');
       return;
     }
+    if (targetStatus !== 'draft' && !seoValidation.canPublish) {
+      setError(`Resolve pre-publish SEO errors before publishing: ${seoValidation.errors.join(' ')}`);
+      return;
+    }
     if (targetStatus === 'scheduled' && !scheduledFor) {
       setError('Please choose a publish date and time.');
       return;
@@ -420,6 +491,10 @@ export function ArticleEditor({
       (s) => tags.find((t) => t.slug === s)?.name || s,
     );
 
+    const resolvedAuthorName =
+      authorName.trim() && !isGenericAdminAuthor(authorName)
+        ? authorName.trim()
+        : DEFAULT_PUBLIC_AUTHOR.name;
     const finalSlug = slug.trim() || toSlug(title);
     setSaving(true);
     setError('');
@@ -438,10 +513,7 @@ export function ArticleEditor({
           tagSlugs: selectedTagSlugs,
           tagNames: selectedTagNames,
           newTagNames,
-          authorName:
-            authorName.trim() && !isGenericAdminAuthor(authorName)
-              ? authorName.trim()
-              : DEFAULT_PUBLIC_AUTHOR.name,
+          authorName: resolvedAuthorName,
           authorBio: authorBio.trim(),
           authorPhoto: '',
           status: targetStatus,
@@ -464,29 +536,95 @@ export function ArticleEditor({
       );
       clearDraftRecovery();
       let syncOutcome: SitemapSyncOutcome | null = null;
+      let workflowSummaryNote = '';
       if (targetStatus === 'published' || initialArticle?.status === 'published') {
-        const trigger =
-          targetStatus === 'published' && initialArticle?.status !== 'published'
-            ? 'publish'
-            : 'update';
-        // triggerSitemapSyncAndSubmit invalidates the SEO cache and submits sitemaps in one call.
-        syncOutcome = await triggerSitemapSyncAndSubmit(trigger);
+        const workflowAction =
+          targetStatus === 'draft'
+            ? 'unpublish'
+            : initialArticle?.status === 'published'
+              ? 'update'
+              : 'publish';
+        const workflowResult = await triggerPublishingSeoWorkflow({
+          action: workflowAction,
+          slug: finalSlug,
+          postId: initialArticle?.id || finalSlug,
+          article: {
+            id: initialArticle?.id || finalSlug,
+            title: title.trim(),
+            slug: finalSlug,
+            excerpt: excerpt.trim(),
+            content,
+            featuredImage: featuredImage.trim(),
+            featuredImageAlt: featuredImageAlt.trim(),
+            categorySlug: matchedCategory?.slug || categorySlug || '',
+            categoryName: matchedCategory?.name || '',
+            tagSlugs: selectedTagSlugs,
+            tagNames: selectedTagNames,
+            authorUid: user.uid,
+            authorName: resolvedAuthorName,
+            authorBio: authorBio.trim(),
+            status: targetStatus,
+            isTrending,
+            isBreaking,
+            isFeatured,
+            editorsChoice,
+            seoTitle: seoTitle.trim(),
+            seoDescription: seoDescription.trim(),
+            readingTimeMinutes: liveReadMinutes,
+            publishedAtMs: initialArticle?.publishedAtMs || Date.now(),
+            updatedAt: new Date().toISOString(),
+          },
+        });
+        const gscSynced =
+          workflowResult.gscSitemapStatus === 'submitted' ||
+          workflowResult.gscSitemapStatus === 'deduped_recent';
+        syncOutcome = {
+          ok: workflowResult.ok && gscSynced,
+          cacheInvalidated: workflowResult.ok,
+          sitemapSynced: gscSynced,
+          gscStatus:
+            workflowResult.gscSitemapStatus === 'submitted' ||
+            workflowResult.gscSitemapStatus === 'deduped_recent'
+              ? 'ok'
+              : workflowResult.gscSitemapStatus === 'queued_retry'
+                ? 'api_unavailable'
+                : workflowResult.gscSitemapStatus === 'skipped'
+                  ? 'unconfigured'
+                  : 'error',
+          message: workflowResult.message,
+        };
+        if (workflowAction !== 'unpublish') {
+          const stepsSummary: string[] = [];
+          if (workflowResult.inMainSitemap) stepsSummary.push('Main Sitemap updated');
+          if (workflowResult.inNewsSitemap) stepsSummary.push('48h News Sitemap updated');
+          if (workflowResult.supabase?.status === 'synced') stepsSummary.push('Supabase synced');
+          if (workflowResult.gscSitemapStatus === 'submitted') {
+            stepsSummary.push('Search Console notified');
+          } else if (workflowResult.gscSitemapStatus === 'deduped_recent') {
+            stepsSummary.push('Search Console recently notified');
+          } else if (workflowResult.gscSitemapStatus === 'queued_retry') {
+            stepsSummary.push('Search Console retry queued');
+          }
+          if (stepsSummary.length > 0) {
+            workflowSummaryNote = `${
+              workflowAction === 'update' ? 'Article updated' : 'Article published'
+            }: ${stepsSummary.join(', ')}.`;
+          }
+        }
       } else {
         await invalidateSeoCache();
       }
       let savedNotice = 'Draft Saved.';
       if (targetStatus === 'published') {
-        if (syncOutcome?.sitemapSynced) {
-          savedNotice = 'Article published. SEO cache refreshed and sitemaps submitted to Google Search Console.';
-        } else if (syncOutcome?.cacheInvalidated) {
-          savedNotice = 'Article published and SEO cache refreshed. Sitemap submission to Google Search Console did not complete.';
-        } else {
-          savedNotice = 'Article published. SEO cache refresh and sitemap submission did not complete.';
-        }
+        savedNotice =
+          workflowSummaryNote ||
+          (syncOutcome?.sitemapSynced
+            ? 'Article published. SEO cache refreshed and sitemaps submitted to Google Search Console.'
+            : 'Article published and entered SEO indexing monitoring.');
       } else if (targetStatus === 'scheduled') {
         savedNotice = 'Article Scheduled.';
       } else if (initialArticle?.status === 'published') {
-        savedNotice = 'Article unpublished and moved to Drafts.';
+        savedNotice = 'Article unpublished, moved to Drafts, and removed from public sitemaps.';
       }
       await onSaved(savedNotice, syncOutcome);
     } catch (err) {
@@ -1016,6 +1154,52 @@ export function ArticleEditor({
               </div>
             );
           })()}
+
+          <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-lg font-semibold text-[#1D1D1F] flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-[#0071E3]" />
+                <span>SEO Pre-Publish Check</span>
+              </h3>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-xs font-semibold font-tabular border ${
+                  seoValidation.canPublish
+                    ? seoValidation.warnings.length === 0
+                      ? 'bg-[#ECFDF5] text-[#15803D] border-[#A7F3D0]'
+                      : 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                    : 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]'
+                }`}
+              >
+                {seoValidation.score}% ·{' '}
+                {seoValidation.canPublish
+                  ? seoValidation.warnings.length === 0
+                    ? 'Ready'
+                    : `${seoValidation.warnings.length} warning${seoValidation.warnings.length === 1 ? '' : 's'}`
+                  : `${seoValidation.errors.length} blocker${seoValidation.errors.length === 1 ? '' : 's'}`}
+              </span>
+            </div>
+
+            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+              {seoValidation.checks.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-start gap-2 text-xs leading-snug p-2 rounded-xl bg-[#F5F5F7]/70 border border-[#E5E5EA]"
+                >
+                  {item.severity === 'pass' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[#15803D] shrink-0 mt-0.5" />
+                  ) : item.severity === 'warning' ? (
+                    <AlertTriangle className="w-3.5 h-3.5 text-[#D97706] shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-[#DC2626] shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    <span className="font-semibold text-[#1D1D1F]">{item.label}: </span>
+                    <span className="text-[#424245] break-words">{item.message}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
 
           <div className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
             <h3 className="text-xl font-semibold text-[#1D1D1F]">Publishing</h3>

@@ -65,6 +65,10 @@ import {
 } from '../lib/sharedUtils.ts';
 import {
   fetchAdminSeoReports,
+  runAdminSeoHealthCheck,
+  runAdminSeoRetryQueue,
+  syncAdminSeoReports,
+  triggerPublishingSeoWorkflow,
   triggerSitemapSyncAndSubmit,
   type SitemapSyncOutcome,
 } from '../lib/indexingClient.ts';
@@ -188,6 +192,7 @@ function AdminDashboardContent({
   const [confirmDeleteInquiryId, setConfirmDeleteInquiryId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
   const [seoReport, setSeoReport] = useState<SeoDashboardReport | null>(null);
+  const [seoBusyAction, setSeoBusyAction] = useState<string>('');
 
   const [articleFilterStatus, setArticleFilterStatus] = useState('all');
   const [articleSearch, setArticleSearch] = useState('');
@@ -393,15 +398,22 @@ function AdminDashboardContent({
       await deleteAdminPost(id);
       let notice = 'Draft deleted.';
       if (requiresSitemapSync) {
-        const syncOutcome = await triggerSitemapSyncAndSubmit('delete');
-        if (syncOutcome.ok) {
+        const workflowRes = await triggerPublishingSeoWorkflow({
+          action: 'delete',
+          slug: targetArticle?.slug || id,
+          postId: id,
+        });
+        const gscSynced =
+          workflowRes.gscSitemapStatus === 'submitted' ||
+          workflowRes.gscSitemapStatus === 'deduped_recent';
+        if (gscSynced) {
           setSitemapSyncWarning('');
         } else {
-          setSitemapSyncWarning(syncOutcome.message);
+          setSitemapSyncWarning(workflowRes.message);
         }
-        notice = syncOutcome.sitemapSynced
-          ? 'Article deleted. SEO cache refreshed and sitemaps submitted to Google Search Console.'
-          : 'Article deleted. Sitemap synchronization needs retry.';
+        notice = gscSynced
+          ? 'Article deleted (HTTP 410 active), removed from sitemaps, Supabase synced, and Search Console notified.'
+          : 'Article deleted and removed from sitemaps. Search Console notification pending or needs retry.';
       } else {
         notice =
           targetArticle.status === 'scheduled'
@@ -476,21 +488,51 @@ function AdminDashboardContent({
         },
         article,
       );
-      // triggerSitemapSyncAndSubmit invalidates the SEO cache and submits sitemaps in one call.
-      const syncOutcome = await triggerSitemapSyncAndSubmit('publish');
-      if (syncOutcome.ok) {
+      const workflowRes = await triggerPublishingSeoWorkflow({
+        action: 'scheduled_publish',
+        slug: article.slug,
+        postId: article.id,
+        article: {
+          id: article.id,
+          title: article.title,
+          slug: article.slug,
+          excerpt: article.excerpt,
+          content: article.content,
+          featuredImage: article.featuredImage,
+          featuredImageAlt: article.featuredImageAlt,
+          categorySlug: article.categorySlug,
+          categoryName: article.categoryName,
+          tagSlugs: article.tags.map((t) => t.slug),
+          tagNames: article.tags.map((t) => t.name),
+          authorUid: user.uid,
+          authorName: article.authorName,
+          authorBio: article.authorBio,
+          status: 'published',
+          isTrending: article.isTrendingActive,
+          isBreaking: article.isBreaking,
+          isFeatured: article.isFeatured,
+          editorsChoice: article.editorsChoice,
+          seoTitle: article.seoTitle,
+          seoDescription: article.seoDescription,
+          readingTimeMinutes: article.readingTimeMinutes,
+          publishedAtMs: Date.now(),
+          updatedAt: new Date().toISOString(),
+        },
+      });
+      const gscSynced =
+        workflowRes.gscSitemapStatus === 'submitted' ||
+        workflowRes.gscSitemapStatus === 'deduped_recent';
+      if (gscSynced) {
         setSitemapSyncWarning('');
       } else {
-        setSitemapSyncWarning(syncOutcome.message);
+        setSitemapSyncWarning(workflowRes.message);
       }
       await loadAllAdminData();
       await onRefreshBootstrap();
       setAdminNotice(
-        syncOutcome.sitemapSynced
-          ? 'Article published. SEO cache refreshed and sitemaps submitted to Google Search Console.'
-          : syncOutcome.cacheInvalidated
-            ? 'Article published and SEO cache refreshed. Google Search Console submission did not complete.'
-            : 'Article published. Sitemap synchronization needs retry.',
+        gscSynced
+          ? 'Scheduled article published, sitemaps updated, and Search Console notified.'
+          : 'Scheduled article published and entered SEO monitoring.',
       );
     } catch (err) {
       setAdminError(
@@ -498,6 +540,66 @@ function AdminDashboardContent({
       );
     } finally {
       setBusyDeleteId(null);
+    }
+  };
+
+  const handleSyncGoogleSeo = async () => {
+    if (seoBusyAction) return;
+    setSeoBusyAction('sync');
+    setAdminError('');
+    try {
+      const updated = await syncAdminSeoReports();
+      setSeoReport(updated);
+      setAdminNotice('Google Search Console and Analytics report synchronized.');
+    } catch (err) {
+      setAdminError(
+        err instanceof Error ? err.message : 'Failed to synchronize Google Search Console report.',
+      );
+    } finally {
+      setSeoBusyAction('');
+    }
+  };
+
+  const handleRunHealthCheck = async () => {
+    if (seoBusyAction) return;
+    setSeoBusyAction('health');
+    setAdminError('');
+    try {
+      const res = await runAdminSeoHealthCheck();
+      setSeoReport((prev) =>
+        prev
+          ? { ...prev, workflow: res.telemetry }
+          : prev,
+      );
+      setAdminNotice(
+        res.sitemapHealth.healthy
+          ? `Sitemap health check passed (${res.sitemapHealth.mainSitemapUrlCount} URLs, ${res.sitemapHealth.newsSitemapUrlCount} in 48h News Sitemap).`
+          : `Sitemap health check detected ${res.sitemapHealth.issues.length} issue(s).`,
+      );
+    } catch (err) {
+      setAdminError(
+        err instanceof Error ? err.message : 'Failed to run sitemap health check.',
+      );
+    } finally {
+      setSeoBusyAction('');
+    }
+  };
+
+  const handleRetryPendingTasks = async () => {
+    if (seoBusyAction) return;
+    setSeoBusyAction('retry');
+    setAdminError('');
+    try {
+      const res = await runAdminSeoRetryQueue();
+      const freshReport = await fetchAdminSeoReports();
+      setSeoReport(freshReport);
+      setAdminNotice(res.message);
+    } catch (err) {
+      setAdminError(
+        err instanceof Error ? err.message : 'Failed to process pending SEO retry tasks.',
+      );
+    } finally {
+      setSeoBusyAction('');
     }
   };
 
@@ -1393,10 +1495,10 @@ function AdminDashboardContent({
                       className="w-full p-4 rounded-xl border border-[#E5E5EA] hover:border-[#0071E3] hover:bg-[#EFF6FF]/40 text-left transition-colors cursor-pointer"
                     >
                       <div className="text-[15px] font-semibold text-[#1D1D1F]">
-                        Reader Locations &amp; Google SEO
+                        Article Views &amp; Analytics
                       </div>
                       <div className="text-sm text-[#6E6E73] mt-0.5">
-                        Check where visitors come from and update your GA4 or Search Console ID.
+                        View total published articles and individual view counts.
                       </div>
                     </button>
 
@@ -1898,7 +2000,14 @@ function AdminDashboardContent({
 
           {/* TAB 4: ANALYTICS & SEO */}
           {tab === 'analytics' && (
-            <AnalyticsView articles={articles} />
+            <AnalyticsView
+              articles={articles}
+              seoReport={seoReport}
+              onSyncGoogleSeo={handleSyncGoogleSeo}
+              onRunHealthCheck={handleRunHealthCheck}
+              onRetryPendingTasks={handleRetryPendingTasks}
+              seoBusyAction={seoBusyAction}
+            />
           )}
 
           {/* TAB 5: SETTINGS */}

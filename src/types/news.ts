@@ -418,12 +418,27 @@ export type ArticleIndexingStatusKind =
   | 'errors'
   | 'pending';
 
+export type ArticleSeoStatusLabel =
+  | 'Published'
+  | 'Sitemap Included'
+  | 'Google Discovered'
+  | 'Indexed'
+  | 'Not Indexed'
+  | 'Crawling Issue'
+  | 'Technical SEO Issue'
+  | 'Unknown'
+  | 'Not Yet Verified';
+
 export interface ArticleInspectionItem {
   slug: string;
   url: string;
   title: string;
   publishedAtMs: number;
   status: ArticleIndexingStatusKind;
+  /** Verified human-readable status (never inferred solely from sitemap submission). */
+  displayStatus?: ArticleSeoStatusLabel;
+  inMainSitemap?: boolean;
+  inNewsSitemap?: boolean;
   verdict: string;
   coverageState: string;
   lastCrawlTime: string | null;
@@ -450,6 +465,7 @@ export interface GscSitemapInfo {
 export interface SitemapSubmissionLogEntry {
   timestampMs: number;
   trigger: string;
+  skippedDuplicate?: boolean;
   sitemaps: Array<{
     url: string;
     ok: boolean;
@@ -457,6 +473,89 @@ export interface SitemapSubmissionLogEntry {
     error?: string;
     retryable?: boolean;
   }>;
+}
+
+export interface SitemapHealthReport {
+  checkedAtMs: number;
+  healthy: boolean;
+  mainSitemapUrl: string;
+  newsSitemapUrl: string;
+  mainSitemapUrlCount: number;
+  newsSitemapUrlCount: number;
+  duplicateCount: number;
+  expiredInNewsCount: number;
+  forbiddenRouteCount: number;
+  robotsAllowsGooglebot: boolean;
+  robotsAllowsInspectionTool: boolean;
+  robotsHasSitemaps: boolean;
+  issues: string[];
+}
+
+export interface PublishingWorkflowEvent {
+  id: string;
+  timestampMs: number;
+  action: 'publish' | 'update' | 'unpublish' | 'delete' | 'scheduled_publish' | 'cron_maintenance';
+  slug: string;
+  title: string;
+  canonicalUrl: string;
+  validationValid: boolean;
+  validationScore: number;
+  validationErrors: string[];
+  validationWarnings: string[];
+  supabaseStatus: 'synced' | 'deleted' | 'skipped' | 'error';
+  routeHttpStatus: 200 | 404 | 410;
+  inMainSitemap: boolean;
+  inNewsSitemap: boolean;
+  internalLinksOk: boolean;
+  gscSitemapStatus: 'submitted' | 'deduped_recent' | 'skipped' | 'queued_retry' | 'error';
+  indexingStatus: ArticleSeoStatusLabel;
+  message: string;
+}
+
+export interface SeoRetryTask {
+  id: string;
+  kind: 'gsc_sitemap_submit' | 'supabase_post_upsert' | 'supabase_post_delete' | 'sitemap_health_check';
+  targetKey: string;
+  payload: Record<string, unknown>;
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAtMs: number;
+  lastAttemptAtMs: number | null;
+  createdAtMs: number;
+  lastError: string;
+  status: 'pending' | 'completed' | 'exhausted';
+}
+
+export interface TechnicalSeoIssueItem {
+  id: string;
+  severity: 'error' | 'warning';
+  code: string;
+  slug?: string;
+  url?: string;
+  message: string;
+  detectedAtMs: number;
+}
+
+export interface SeoFailureAlert {
+  id: string;
+  severity: 'critical' | 'warning';
+  code: string;
+  message: string;
+  slug?: string;
+  createdAtMs: number;
+  resolved: boolean;
+}
+
+export interface SeoWorkflowTelemetry {
+  sitemapHealth: SitemapHealthReport | null;
+  recentEvents: PublishingWorkflowEvent[];
+  retryQueue: SeoRetryTask[];
+  technicalIssues: TechnicalSeoIssueItem[];
+  alerts: SeoFailureAlert[];
+  lastCronRunMs: number;
+  lastGscSyncMs: number;
+  lastCleanupAtMs: number;
+  purgedRecordsCount: number;
 }
 
 export interface SeoDashboardReport {
@@ -477,5 +576,7 @@ export interface SeoDashboardReport {
     recentSubmissions: SitemapSubmissionLogEntry[];
     syncedAtMs: number;
   };
+  workflow?: SeoWorkflowTelemetry;
 }
+
 
