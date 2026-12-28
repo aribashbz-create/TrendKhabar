@@ -51,6 +51,14 @@ import {
   readCookieFromHeader,
   renderOAuthCallbackHtml,
 } from './server/oauthHelpers.ts';
+import {
+  ADMIN_READABLE_TABLES,
+  SupabaseAdapterError,
+  createSupabaseParallelAdapter,
+  resolveSupabaseStatusPayload,
+  verifyFirebaseIdTokenFromHeader,
+  type AdminReadableSupabaseTable,
+} from './server/supabaseAdapter.ts';
 
 const app = express();
 const PORT = Number(process.env['PORT'] || 3000);
@@ -602,6 +610,86 @@ app.post('/api/comments/submit', async (req, res) => {
   }
 });
 
+app.get('/api/admin/supabase/status', async (req, res) => {
+  const admin = await verifyAuthorizedFirebaseAdminBearer(req.headers.authorization);
+  if (!admin) {
+    res.status(401).json({ error: 'Unauthorized: authorized Firebase admin token required.' });
+    return;
+  }
+  const status = await resolveSupabaseStatusPayload(process.env);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(status);
+});
+
+app.get('/api/admin/supabase/posts', async (req, res) => {
+  const adapter = createSupabaseParallelAdapter({ env: process.env });
+  const rawLimit = Number(req.query.limit || 200);
+  try {
+    const rows = await adapter.listAdminPosts(
+      req.headers.authorization,
+      Number.isFinite(rawLimit) ? rawLimit : 200,
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ rows });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to load parallel posts.' });
+  }
+});
+
+app.get('/api/admin/supabase/table/:table', async (req, res) => {
+  const tableName = String(req.params['table'] || '').trim();
+  if (!ADMIN_READABLE_TABLES.has(tableName)) {
+    res.status(400).json({ error: 'Unsupported admin table.' });
+    return;
+  }
+  const adapter = createSupabaseParallelAdapter({ env: process.env });
+  const rawLimit = Number(req.query.limit || 200);
+  try {
+    const rows = await adapter.listAdminTable(
+      req.headers.authorization,
+      tableName as AdminReadableSupabaseTable,
+      Number.isFinite(rawLimit) ? rawLimit : 200,
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ rows });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to load parallel admin records.' });
+  }
+});
+
+app.get('/api/user/supabase/bookmarks', async (req, res) => {
+  const user = await verifyFirebaseIdTokenFromHeader(req.headers.authorization);
+  if (!user || user.isAnonymous || !user.emailVerified) {
+    res.status(401).json({ error: 'Verified Firebase user session required.' });
+    return;
+  }
+  const adapter = createSupabaseParallelAdapter({ env: process.env });
+  const rawLimit = Number(req.query.limit || 50);
+  try {
+    const rows = await adapter.listUserBookmarks(
+      req.headers.authorization,
+      user.uid,
+      Number.isFinite(rawLimit) ? rawLimit : 50,
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ rows });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to load parallel bookmarks.' });
+  }
+});
+
 app.get('/api/media/:id', async (req, res) => {
   const imageId = String(req.params['id'] || '').trim().toLowerCase();
   if (!/^[a-z0-9-]+$/.test(imageId) || imageId.length > 128) {
@@ -614,7 +702,14 @@ app.get('/api/media/:id', async (req, res) => {
     return;
   }
   try {
-    const docData = await fetchUploadedImageDoc(imageId);
+    const supabaseStatus = await resolveSupabaseStatusPayload(process.env);
+    let docData: { mimeType: string; dataBase64: string } | null = null;
+    if (supabaseStatus.activeBackend === 'supabase-parallel') {
+      const adapter = createSupabaseParallelAdapter({ env: process.env });
+      docData = await adapter.getUploadedImageById(imageId);
+    } else {
+      docData = await fetchUploadedImageDoc(imageId);
+    }
     if (!docData) {
       res.status(404).type('text/plain').send('Image not found.');
       return;

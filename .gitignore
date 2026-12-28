@@ -11,4 +11,8 @@ coverage/
 .supabase-migration-report.json
 .supabase-credentials.local.json
 .firestore-export*.json
+.supabase-storage-migration-state.json
+.supabase-storage-migration-report.json
+.firebase-storage-manifest*.json
+.firebase-storage-backup/
 

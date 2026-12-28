@@ -1,18 +1,24 @@
 /**
  * Canonical 18-collection Firestore -> Supabase PostgreSQL mapping definition.
  *
+ * Target Supabase project ref: `nkmoxmdvkfrfqiyaeukq`
+ * Existing schema migration: `20261224074508_trendkhabar_parallel_firestore_schema`
+ *
  * IMPORTANT:
- * PR #36 (`migration/supabase-parallel-schema`) and its SQL migration DDL are
- * not present in this workspace. Table/column names below follow snake_case
- * conventions derived directly from `firebase-blueprint.json` and
- * `firestore.rules`. Verify every table name, column name, constraint, and
- * foreign key against the live Supabase SQL schema before executing a real
- * import (`--execute --schema-verified`).
+ * Table names and primary/conflict keys below match the verified 18-table
+ * Supabase schema specification. However, because the raw SQL DDL file and
+ * privileged schema introspection are not accessible inside this AI Studio
+ * workspace, non-key column types, nullability, defaults, and CHECK/FK
+ * constraints MUST still be verified against the live SQL DDL before running
+ * `--execute --schema-verified`.
  */
 
 export const SCHEMA_ALIGNMENT_STATUS = {
-  verifiedAgainstPr36Sql: false,
-  note: 'PR #36 SQL DDL (branch migration/supabase-parallel-schema) is not present in this workspace. Mapping reflects firebase-blueprint.json + firestore.rules and must be reconciled with actual Supabase column definitions before running --execute.',
+  supabaseProjectRef: 'nkmoxmdvkfrfqiyaeukq',
+  supabaseMigrationName: '20261224074508_trendkhabar_parallel_firestore_schema',
+  tableNamesAndPrimaryKeysVerifiedFromSpec: true,
+  verifiedAgainstLiveSqlDdl: false,
+  note: 'All 18 Supabase table names and key primary/conflict keys match migration 20261224074508_trendkhabar_parallel_firestore_schema. Raw SQL DDL and live column introspection are unavailable in this workspace, so verify every column type, nullable constraint, default, and FK against the actual SQL DDL before executing --execute --schema-verified.',
 } as const;
 
 export const FIRESTORE_COLLECTIONS = [
@@ -24,19 +30,34 @@ export const FIRESTORE_COLLECTIONS = [
   'media',
   'uploaded_images',
   'contactInquiries',
+  'admins',
+  'users',
+  'bookmarks',
   'subscribers',
   'newsletterSignups',
   'sponsors',
   'comments',
-  'admins',
-  'users',
-  'bookmarks',
   'activeSessions',
   'pageVisits',
   'seo_reports',
 ] as const;
 
 export type FirestoreCollectionKey = (typeof FIRESTORE_COLLECTIONS)[number];
+
+export const ALLOWED_ENUMS = {
+  postStatus: new Set(['draft', 'published', 'scheduled']),
+  navigationLocation: new Set(['header', 'footer']),
+  uploadedImageMimeType: new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']),
+  newsletterSource: new Set(['homepage', 'footer', 'article']),
+  sponsorPlacement: new Set(['top-banner', 'leaderboard', 'sidebar-rect', 'sidebar-tall', 'in-article']),
+  commentStatus: new Set(['pending', 'approved', 'rejected']),
+  deviceType: new Set(['Mobile', 'Desktop']),
+  seoReportType: new Set(['summary', 'traffic', 'search', 'indexing', 'sitemaps', 'submission-log']),
+  seoReportStatus: new Set(['ok', 'partial', 'unconfigured', 'error']),
+} as const;
+
+export const MAX_UPLOADED_IMAGE_BYTES = 675_000;
+export const MAX_UPLOADED_IMAGE_BASE64_CHARS = 910_000;
 
 export type FirestoreValue =
   | { stringValue: string }
@@ -68,25 +89,29 @@ export interface PlainFirestoreDoc {
   updateTime?: string;
 }
 
+export interface TransformResult {
+  row: Record<string, unknown>;
+  unmappedFields: string[];
+  warnings: string[];
+  /** Hard constraint violations that prevent safe upsert without data loss or schema error. */
+  incompatibleReasons: string[];
+}
+
 export interface CollectionMappingSpec {
   key: FirestoreCollectionKey;
   /** Firestore collection ID (for `bookmarks`, queried as subcollection group `bookmarks` under `users/{userId}`). */
   firestorePath: string;
   isSubcollectionGroup: boolean;
-  /** Target Supabase PostgreSQL table name (verify against PR #36 SQL DDL). */
+  /** Exact target Supabase PostgreSQL table name (migration 20261224074508_trendkhabar_parallel_firestore_schema). */
   supabaseTable: string;
-  /** Upsert conflict target columns in PostgreSQL. */
+  /** Exact PostgreSQL primary/conflict key columns for idempotent upsert. */
   conflictColumns: readonly string[];
   /** Whether the table contains private/admin/PII data. */
   containsPrivateData: boolean;
   /** Exact Firestore source field names defined in firebase-blueprint.json / firestore.rules. */
   knownSourceFields: readonly string[];
   /** Transform a decoded Firestore document into a PostgreSQL row payload. */
-  transform: (doc: PlainFirestoreDoc) => {
-    row: Record<string, unknown>;
-    unmappedFields: string[];
-    warnings: string[];
-  };
+  transform: (doc: PlainFirestoreDoc) => TransformResult;
 }
 
 export function decodeFirestoreValue(val: FirestoreValue | undefined): unknown {
@@ -198,10 +223,13 @@ function asIsoTimestamp(val: unknown, fallback?: string): string | null {
     return val;
   }
   if (val && typeof val === 'object') {
-    const seconds = (val as { seconds?: unknown; _seconds?: unknown }).seconds ??
+    const seconds =
+      (val as { seconds?: unknown; _seconds?: unknown }).seconds ??
       (val as { _seconds?: unknown })._seconds;
-    const nanos = (val as { nanoseconds?: unknown; _nanoseconds?: unknown }).nanoseconds ??
-      (val as { _nanoseconds?: unknown })._nanoseconds ?? 0;
+    const nanos =
+      (val as { nanoseconds?: unknown; _nanoseconds?: unknown }).nanoseconds ??
+      (val as { _nanoseconds?: unknown })._nanoseconds ??
+      0;
     if (typeof seconds === 'number' && Number.isFinite(seconds)) {
       const ms = seconds * 1000 + (typeof nanos === 'number' ? Math.floor(nanos / 1_000_000) : 0);
       return new Date(ms).toISOString();
@@ -221,10 +249,44 @@ function asPlainObject(val: unknown): Record<string, unknown> {
   return {};
 }
 
+function estimateBase64DecodedBytes(b64: string): number {
+  const cleaned = b64.replace(/\s+/g, '');
+  if (!cleaned) return 0;
+  const padding = cleaned.endsWith('==') ? 2 : cleaned.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
+}
+
+function normalizeSocialLinksJson(
+  raw: unknown,
+  warnings: string[],
+  incompatibleReasons: string[],
+): string {
+  if (raw === undefined || raw === null || raw === '') {
+    return '{}';
+  }
+  if (typeof raw === 'object') {
+    return JSON.stringify(raw);
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return JSON.stringify(parsed);
+    } catch {
+      warnings.push('socialLinksJson is not valid JSON; preserved verbatim without modification');
+      incompatibleReasons.push('site_settings.social_links_json is not valid JSON');
+      return raw;
+    }
+  }
+  incompatibleReasons.push('site_settings.social_links_json has unsupported type');
+  return '{}';
+}
+
 function findUnmappedFields(data: Record<string, unknown>, known: readonly string[]): string[] {
   const knownSet = new Set(known);
   return Object.keys(data).filter((k) => !knownSet.has(k));
 }
+
+const EMAIL_HASH_RE = /^[a-f0-9]{64}$/;
 
 export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappingSpec> = {
   posts: {
@@ -246,6 +308,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     transform: (doc) => {
       const d = doc.data;
       const warnings: string[] = [];
+      const incompatibleReasons: string[] = [];
       if (d.viewsCount === null || d.viewsCount === undefined) {
         warnings.push('viewsCount missing/null; defaulted to 0');
       }
@@ -253,13 +316,21 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
       if (slug !== doc.id) {
         warnings.push('slug differs from document ID');
       }
+      const status = asString(d.status, 'draft');
+      if (!ALLOWED_ENUMS.postStatus.has(status)) {
+        incompatibleReasons.push(`posts.status "${status}" is outside allowed values (draft, published, scheduled)`);
+      }
+      const content = asString(d.content);
+      if (!content) {
+        warnings.push('post content is empty');
+      }
       return {
         row: {
           id: doc.id,
           title: asString(d.title),
           slug,
           excerpt: asString(d.excerpt),
-          content: asString(d.content),
+          content,
           featured_image: asString(d.featuredImage),
           featured_image_alt: asString(d.featuredImageAlt),
           category_slug: asString(d.categorySlug),
@@ -271,7 +342,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           author_bio: asNullableString(d.authorBio),
           author_photo: asNullableString(d.authorPhoto),
           author_email: asString(d.authorEmail),
-          status: asString(d.status, 'draft'),
+          status,
           is_trending: asBoolean(d.isTrending),
           trending_started_at_ms: asInteger(d.trendingStartedAtMs),
           trending_expires_at_ms: asInteger(d.trendingExpiresAtMs),
@@ -289,6 +360,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.posts.knownSourceFields),
         warnings,
+        incompatibleReasons,
       };
     },
   },
@@ -314,6 +386,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.categories.knownSourceFields),
         warnings: [],
+        incompatibleReasons: [],
       };
     },
   },
@@ -337,6 +410,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.tags.knownSourceFields),
         warnings: [],
+        incompatibleReasons: [],
       };
     },
   },
@@ -350,12 +424,17 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     knownSourceFields: ['label', 'href', 'location', 'displayOrder', 'isActive', 'createdAt', 'updatedAt'],
     transform: (doc) => {
       const d = doc.data;
+      const incompatibleReasons: string[] = [];
+      const location = asString(d.location, 'header');
+      if (!ALLOWED_ENUMS.navigationLocation.has(location)) {
+        incompatibleReasons.push(`navigation.location "${location}" is outside allowed values (header, footer)`);
+      }
       return {
         row: {
           id: doc.id,
           label: asString(d.label),
           href: asString(d.href),
-          location: asString(d.location, 'header'),
+          location,
           display_order: asInteger(d.displayOrder),
           is_active: asBoolean(d.isActive, true),
           created_at: asIsoTimestamp(d.createdAt, doc.createTime),
@@ -363,6 +442,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.navigation.knownSourceFields),
         warnings: [],
+        incompatibleReasons,
       };
     },
   },
@@ -370,7 +450,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     key: 'settings',
     firestorePath: 'settings',
     isSubcollectionGroup: false,
-    supabaseTable: 'settings',
+    supabaseTable: 'site_settings',
     conflictColumns: ['id'],
     containsPrivateData: false,
     knownSourceFields: [
@@ -385,11 +465,16 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     transform: (doc) => {
       const d = doc.data;
       const warnings: string[] = [];
+      const incompatibleReasons: string[] = [];
+      if (doc.id !== 'site') {
+        incompatibleReasons.push(`site_settings requires id='site', got '${doc.id}'`);
+      }
       for (const field of ['ga4MeasurementId', 'gscVerificationTag', 'gscSiteUrl'] as const) {
         if (!(field in d)) {
           warnings.push(`${field} omitted in source doc (blueprint marks required, firestore.rules allows optional)`);
         }
       }
+      const socialLinksJson = normalizeSocialLinksJson(d.socialLinksJson, warnings, incompatibleReasons);
       return {
         row: {
           id: doc.id,
@@ -405,7 +490,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           newsletter_subheading: asString(d.newsletterSubheading),
           ticker_text: asString(d.tickerText),
           footer_about: asString(d.footerAbout),
-          social_links_json: asString(d.socialLinksJson, '{}'),
+          social_links_json: socialLinksJson,
           ga4_measurement_id: asString(d.ga4MeasurementId),
           gsc_verification_tag: asString(d.gscVerificationTag),
           gsc_site_url: asString(d.gscSiteUrl),
@@ -416,6 +501,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.settings.knownSourceFields),
         warnings,
+        incompatibleReasons,
       };
     },
   },
@@ -423,7 +509,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     key: 'media',
     firestorePath: 'media',
     isSubcollectionGroup: false,
-    supabaseTable: 'media',
+    supabaseTable: 'media_assets',
     conflictColumns: ['id'],
     containsPrivateData: true, // Admin-only list/get in firestore.rules
     knownSourceFields: [
@@ -447,6 +533,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.media.knownSourceFields),
         warnings: [],
+        incompatibleReasons: [],
       };
     },
   },
@@ -463,16 +550,37 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     transform: (doc) => {
       const d = doc.data;
       const warnings: string[] = [];
+      const incompatibleReasons: string[] = [];
+      // NEVER truncate dataBase64 — preserve verbatim and reject oversized records cleanly.
       const b64 = asString(d.dataBase64);
-      if (b64.length > 0 && asInteger(d.sizeBytes) === 0) {
+      const mimeType = asString(d.mimeType);
+      const sizeBytes = asInteger(d.sizeBytes);
+      const decodedBytes = estimateBase64DecodedBytes(b64);
+
+      if (!ALLOWED_ENUMS.uploadedImageMimeType.has(mimeType)) {
+        incompatibleReasons.push(`uploaded_images.mime_type "${mimeType}" is not an allowed image MIME type`);
+      }
+      if (sizeBytes < 1 || sizeBytes > MAX_UPLOADED_IMAGE_BYTES) {
+        incompatibleReasons.push(`uploaded_images.size_bytes (${sizeBytes}) violates 1..${MAX_UPLOADED_IMAGE_BYTES} byte constraint`);
+      }
+      if (decodedBytes > MAX_UPLOADED_IMAGE_BYTES) {
+        incompatibleReasons.push(`uploaded_images.data_base64 decoded payload (${decodedBytes} bytes) exceeds ${MAX_UPLOADED_IMAGE_BYTES} byte constraint`);
+      }
+      if (b64.length > MAX_UPLOADED_IMAGE_BASE64_CHARS) {
+        incompatibleReasons.push(`uploaded_images.data_base64 length (${b64.length}) exceeds ${MAX_UPLOADED_IMAGE_BASE64_CHARS} character constraint`);
+      }
+      if (b64.length > 0 && sizeBytes === 0) {
         warnings.push('sizeBytes missing/zero despite non-empty dataBase64');
+      }
+      if (b64.length > 0 && sizeBytes > 0 && Math.abs(decodedBytes - sizeBytes) > 4) {
+        warnings.push(`sizeBytes (${sizeBytes}) differs from decoded dataBase64 length (${decodedBytes})`);
       }
       return {
         row: {
           id: doc.id,
           filename: asString(d.filename),
-          mime_type: asString(d.mimeType),
-          size_bytes: asInteger(d.sizeBytes),
+          mime_type: mimeType,
+          size_bytes: sizeBytes,
           data_base64: b64,
           owner_uid: asString(d.ownerUid),
           created_at: asIsoTimestamp(d.createdAt, doc.createTime),
@@ -480,6 +588,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.uploaded_images.knownSourceFields),
         warnings,
+        incompatibleReasons,
       };
     },
   },
@@ -508,6 +617,108 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.contactInquiries.knownSourceFields),
         warnings: [],
+        incompatibleReasons: [],
+      };
+    },
+  },
+  admins: {
+    key: 'admins',
+    firestorePath: 'admins',
+    isSubcollectionGroup: false,
+    supabaseTable: 'admin_profiles',
+    conflictColumns: ['uid'],
+    containsPrivateData: true,
+    knownSourceFields: ['uid', 'email', 'fullName', 'title', 'bio', 'photoURL', 'createdAt', 'updatedAt'],
+    transform: (doc) => {
+      const d = doc.data;
+      const warnings: string[] = [];
+      const incompatibleReasons: string[] = [];
+      const uid = asString(d.uid, doc.id);
+      if (!uid) {
+        incompatibleReasons.push('admin_profiles.uid is required');
+      } else if (uid !== doc.id) {
+        warnings.push('admin uid field differs from Firestore document ID');
+      }
+      return {
+        row: {
+          uid,
+          email: asString(d.email),
+          full_name: asString(d.fullName),
+          title: asString(d.title),
+          bio: asString(d.bio),
+          photo_url: asNullableString(d.photoURL),
+          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
+          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+        },
+        unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.admins.knownSourceFields),
+        warnings,
+        incompatibleReasons,
+      };
+    },
+  },
+  users: {
+    key: 'users',
+    firestorePath: 'users',
+    isSubcollectionGroup: false,
+    supabaseTable: 'user_profiles',
+    conflictColumns: ['uid'],
+    containsPrivateData: true,
+    knownSourceFields: ['uid', 'email', 'displayName', 'createdAt', 'updatedAt'],
+    transform: (doc) => {
+      const d = doc.data;
+      const warnings: string[] = [];
+      const incompatibleReasons: string[] = [];
+      const uid = asString(d.uid, doc.id);
+      if (!uid) {
+        incompatibleReasons.push('user_profiles.uid is required');
+      } else if (uid !== doc.id) {
+        warnings.push('user uid field differs from Firestore document ID');
+      }
+      return {
+        row: {
+          uid,
+          email: asString(d.email),
+          display_name: asString(d.displayName),
+          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
+          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
+        },
+        unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.users.knownSourceFields),
+        warnings,
+        incompatibleReasons,
+      };
+    },
+  },
+  bookmarks: {
+    key: 'bookmarks',
+    firestorePath: 'bookmarks',
+    isSubcollectionGroup: true,
+    supabaseTable: 'user_bookmarks',
+    conflictColumns: ['user_id', 'id'],
+    containsPrivateData: true,
+    knownSourceFields: ['ownerId', 'articleSlug', 'articleTitle', 'categoryName', 'createdAt'],
+    transform: (doc) => {
+      const d = doc.data;
+      const warnings: string[] = [];
+      const incompatibleReasons: string[] = [];
+      const ownerId = asString(d.ownerId, doc.parentUserId || '');
+      if (!ownerId) {
+        incompatibleReasons.push('user_bookmarks requires user_id/owner_id from ownerId or parent users/{uid} path');
+      } else if (doc.parentUserId && ownerId !== doc.parentUserId) {
+        warnings.push('ownerId differs from parent users/{uid} path segment');
+      }
+      return {
+        row: {
+          user_id: ownerId,
+          owner_id: ownerId,
+          id: doc.id,
+          article_slug: asString(d.articleSlug, doc.id),
+          article_title: asString(d.articleTitle),
+          category_name: asString(d.categoryName),
+          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
+        },
+        unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.bookmarks.knownSourceFields),
+        warnings,
+        incompatibleReasons,
       };
     },
   },
@@ -515,7 +726,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     key: 'subscribers',
     firestorePath: 'subscribers',
     isSubcollectionGroup: false,
-    supabaseTable: 'subscribers',
+    supabaseTable: 'newsletter_subscribers',
     conflictColumns: ['id'],
     containsPrivateData: true,
     knownSourceFields: ['ownerId', 'email', 'createdAt'],
@@ -530,6 +741,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.subscribers.knownSourceFields),
         warnings: [],
+        incompatibleReasons: [],
       };
     },
   },
@@ -538,26 +750,34 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     firestorePath: 'newsletterSignups',
     isSubcollectionGroup: false,
     supabaseTable: 'newsletter_signups',
-    conflictColumns: ['id'],
+    conflictColumns: ['email_hash'],
     containsPrivateData: true,
     knownSourceFields: ['emailHash', 'email', 'source', 'createdAt'],
     transform: (doc) => {
       const d = doc.data;
       const warnings: string[] = [];
-      const emailHash = asString(d.emailHash, doc.id);
-      if (emailHash !== doc.id) {
+      const incompatibleReasons: string[] = [];
+      const emailHash = asString(d.emailHash, doc.id).trim().toLowerCase();
+      if (!EMAIL_HASH_RE.test(emailHash)) {
+        incompatibleReasons.push('newsletter_signups.email_hash must be a 64-character lowercase SHA-256 hex digest');
+      }
+      if (emailHash !== doc.id.toLowerCase()) {
         warnings.push('emailHash differs from document ID');
+      }
+      const source = asString(d.source, 'homepage');
+      if (!ALLOWED_ENUMS.newsletterSource.has(source)) {
+        incompatibleReasons.push(`newsletter_signups.source "${source}" is outside allowed values (homepage, footer, article)`);
       }
       return {
         row: {
-          id: doc.id,
           email_hash: emailHash,
           email: asString(d.email),
-          source: asString(d.source, 'homepage'),
+          source,
           created_at: asIsoTimestamp(d.createdAt, doc.createTime),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.newsletterSignups.knownSourceFields),
         warnings,
+        incompatibleReasons,
       };
     },
   },
@@ -575,14 +795,25 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     ],
     transform: (doc) => {
       const d = doc.data;
+      const incompatibleReasons: string[] = [];
+      const placement = asString(d.placement, 'leaderboard');
+      if (!ALLOWED_ENUMS.sponsorPlacement.has(placement)) {
+        incompatibleReasons.push(
+          `sponsors.placement "${placement}" is outside allowed values (top-banner, leaderboard, sidebar-rect, sidebar-tall, in-article)`,
+        );
+      }
+      const targetUrl = asString(d.targetUrl);
+      if (targetUrl && !targetUrl.startsWith('https://')) {
+        incompatibleReasons.push('sponsors.target_url must start with https://');
+      }
       return {
         row: {
           id: doc.id,
           title: asString(d.title),
-          placement: asString(d.placement, 'leaderboard'),
+          placement,
           image_url: asString(d.imageUrl),
           alt_text: asString(d.altText),
-          target_url: asString(d.targetUrl),
+          target_url: targetUrl,
           badge_text: asString(d.badgeText, 'Sponsored'),
           is_active: asBoolean(d.isActive),
           advertiser_name: asNullableString(d.advertiserName),
@@ -596,6 +827,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.sponsors.knownSourceFields),
         warnings: [],
+        incompatibleReasons,
       };
     },
   },
@@ -611,6 +843,11 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     ],
     transform: (doc) => {
       const d = doc.data;
+      const incompatibleReasons: string[] = [];
+      const status = asString(d.status, 'pending');
+      if (!ALLOWED_ENUMS.commentStatus.has(status)) {
+        incompatibleReasons.push(`comments.status "${status}" is outside allowed values (pending, approved, rejected)`);
+      }
       return {
         row: {
           id: doc.id,
@@ -618,94 +855,13 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           post_title: asString(d.postTitle),
           author_name: asString(d.authorName),
           body: asString(d.body),
-          status: asString(d.status, 'pending'),
+          status,
           created_at: asIsoTimestamp(d.createdAt, doc.createTime),
           updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.comments.knownSourceFields),
         warnings: [],
-      };
-    },
-  },
-  admins: {
-    key: 'admins',
-    firestorePath: 'admins',
-    isSubcollectionGroup: false,
-    supabaseTable: 'admins',
-    conflictColumns: ['id'],
-    containsPrivateData: true,
-    knownSourceFields: ['uid', 'email', 'fullName', 'title', 'bio', 'photoURL', 'createdAt', 'updatedAt'],
-    transform: (doc) => {
-      const d = doc.data;
-      return {
-        row: {
-          id: doc.id,
-          uid: asString(d.uid, doc.id),
-          email: asString(d.email),
-          full_name: asString(d.fullName),
-          title: asString(d.title),
-          bio: asString(d.bio),
-          photo_url: asNullableString(d.photoURL),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
-        },
-        unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.admins.knownSourceFields),
-        warnings: [],
-      };
-    },
-  },
-  users: {
-    key: 'users',
-    firestorePath: 'users',
-    isSubcollectionGroup: false,
-    supabaseTable: 'users',
-    conflictColumns: ['id'],
-    containsPrivateData: true,
-    knownSourceFields: ['uid', 'email', 'displayName', 'createdAt', 'updatedAt'],
-    transform: (doc) => {
-      const d = doc.data;
-      return {
-        row: {
-          id: doc.id,
-          uid: asString(d.uid, doc.id),
-          email: asString(d.email),
-          display_name: asString(d.displayName),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-          updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
-        },
-        unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.users.knownSourceFields),
-        warnings: [],
-      };
-    },
-  },
-  bookmarks: {
-    key: 'bookmarks',
-    firestorePath: 'bookmarks',
-    isSubcollectionGroup: true,
-    supabaseTable: 'bookmarks',
-    conflictColumns: ['owner_id', 'id'],
-    containsPrivateData: true,
-    knownSourceFields: ['ownerId', 'articleSlug', 'articleTitle', 'categoryName', 'createdAt'],
-    transform: (doc) => {
-      const d = doc.data;
-      const warnings: string[] = [];
-      const ownerId = asString(d.ownerId, doc.parentUserId || '');
-      if (!ownerId) {
-        warnings.push('missing ownerId and parent user path segment');
-      } else if (doc.parentUserId && ownerId !== doc.parentUserId) {
-        warnings.push('ownerId differs from parent users/{uid} path segment');
-      }
-      return {
-        row: {
-          id: doc.id,
-          owner_id: ownerId,
-          article_slug: asString(d.articleSlug, doc.id),
-          article_title: asString(d.articleTitle),
-          category_name: asString(d.categoryName),
-          created_at: asIsoTimestamp(d.createdAt, doc.createTime),
-        },
-        unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.bookmarks.knownSourceFields),
-        warnings,
+        incompatibleReasons,
       };
     },
   },
@@ -714,7 +870,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     firestorePath: 'activeSessions',
     isSubcollectionGroup: false,
     supabaseTable: 'active_sessions',
-    conflictColumns: ['id'],
+    conflictColumns: ['session_id'],
     containsPrivateData: true,
     knownSourceFields: [
       'sessionId', 'path', 'articleSlug', 'articleTitle', 'country', 'countryCode',
@@ -722,10 +878,21 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     ],
     transform: (doc) => {
       const d = doc.data;
+      const warnings: string[] = [];
+      const incompatibleReasons: string[] = [];
+      const sessionId = asString(d.sessionId, doc.id);
+      if (!sessionId) {
+        incompatibleReasons.push('active_sessions.session_id is required');
+      } else if (sessionId !== doc.id) {
+        warnings.push('sessionId field differs from Firestore document ID');
+      }
+      const deviceType = asString(d.deviceType, 'Desktop');
+      if (!ALLOWED_ENUMS.deviceType.has(deviceType)) {
+        incompatibleReasons.push(`active_sessions.device_type "${deviceType}" is outside allowed values (Mobile, Desktop)`);
+      }
       return {
         row: {
-          id: doc.id,
-          session_id: asString(d.sessionId, doc.id),
+          session_id: sessionId,
           path: asString(d.path, '/'),
           article_slug: asString(d.articleSlug),
           article_title: asString(d.articleTitle),
@@ -733,13 +900,14 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           country_code: asString(d.countryCode, 'XX'),
           city: asString(d.city, 'Unknown'),
           source: asString(d.source, 'Direct'),
-          device_type: asString(d.deviceType, 'Desktop'),
+          device_type: deviceType,
           last_seen_ms: asInteger(d.lastSeenMs),
           created_at: asIsoTimestamp(d.createdAt, doc.createTime),
           updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.activeSessions.knownSourceFields),
-        warnings: [],
+        warnings,
+        incompatibleReasons,
       };
     },
   },
@@ -756,6 +924,11 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     ],
     transform: (doc) => {
       const d = doc.data;
+      const incompatibleReasons: string[] = [];
+      const deviceType = asString(d.deviceType, 'Desktop');
+      if (!ALLOWED_ENUMS.deviceType.has(deviceType)) {
+        incompatibleReasons.push(`page_visits.device_type "${deviceType}" is outside allowed values (Mobile, Desktop)`);
+      }
       return {
         row: {
           id: doc.id,
@@ -767,7 +940,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           country_code: asString(d.countryCode, 'XX'),
           city: asString(d.city, 'Unknown'),
           source: asString(d.source, 'Direct'),
-          device_type: asString(d.deviceType, 'Desktop'),
+          device_type: deviceType,
           dwell_seconds: asInteger(d.dwellSeconds),
           visited_at_ms: asInteger(d.visitedAtMs),
           created_at: asIsoTimestamp(d.createdAt, doc.createTime),
@@ -775,6 +948,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.pageVisits.knownSourceFields),
         warnings: [],
+        incompatibleReasons,
       };
     },
   },
@@ -790,11 +964,20 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
     ],
     transform: (doc) => {
       const d = doc.data;
+      const incompatibleReasons: string[] = [];
+      const reportType = asString(d.reportType, doc.id);
+      if (!ALLOWED_ENUMS.seoReportType.has(reportType)) {
+        incompatibleReasons.push(`seo_reports.report_type "${reportType}" is outside allowed values`);
+      }
+      const status = asString(d.status, 'unconfigured');
+      if (!ALLOWED_ENUMS.seoReportStatus.has(status)) {
+        incompatibleReasons.push(`seo_reports.status "${status}" is outside allowed values`);
+      }
       return {
         row: {
           id: doc.id,
-          report_type: asString(d.reportType, doc.id),
-          status: asString(d.status, 'unconfigured'),
+          report_type: reportType,
+          status,
           synced_at_ms: asInteger(d.syncedAtMs),
           date_range: asString(d.dateRange),
           message: asString(d.message),
@@ -803,6 +986,7 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.seo_reports.knownSourceFields),
         warnings: [],
+        incompatibleReasons,
       };
     },
   },
@@ -820,9 +1004,10 @@ export function sanitizeMigrationError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || 'Unknown error');
   return raw
     .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/sb_(?:secret|publishable)_[A-Za-z0-9_\-]+/gi, '[REDACTED_SUPABASE_KEY]')
     .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED_API_KEY]')
     .replace(/eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]*/g, '[REDACTED_JWT]')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]')
-    .replace(/"dataBase64"\s*:\s*"[^"]+"/gi, '"dataBase64":"[REDACTED]"')
+    .replace(/"data_?[Bb]ase64"\s*:\s*"[^"]+"/g, '"dataBase64":"[REDACTED]"')
     .slice(0, 400);
 }

@@ -1,27 +1,33 @@
 /**
  * Repeatable, read-only-source Firestore -> Supabase PostgreSQL migration utility.
  *
+ * Target Supabase project ref: `nkmoxmdvkfrfqiyaeukq`
+ * Target schema migration: `20261224074508_trendkhabar_parallel_firestore_schema`
+ *
  * Safety guarantees:
  * - NEVER writes to, updates, or deletes any Firestore document.
+ * - Supports `--export-only` to capture a single local JSON export (0600 perms)
+ *   so repeated dry-runs and imports do NOT consume Firestore daily read quota.
  * - Defaults to `--dry-run` (writes zero rows to Supabase).
  * - Live imports require BOTH `--execute` and `--schema-verified` flags.
- * - Uses PostgREST upsert (`resolution=merge-duplicates`) for idempotency.
+ * - Refuses to silently discard unmapped fields or incompatible records.
+ * - Never truncates `uploaded_images.data_base64`.
+ * - Uses PostgREST upsert (`resolution=merge-duplicates`) with exact conflict keys.
  * - Supports pagination, batching, exponential-backoff retries, and resumable
  *   checkpoints stored locally in `.supabase-migration-state.json` (gitignored).
  * - Never prints credentials, emails, message bodies, or base64 payloads in logs.
  *
  * Usage:
- *   Dry-run from local JSON export:
- *     npx tsx scripts/migrate-firestore-to-supabase.ts --source-file=./.firestore-export.json --dry-run
+ *   1. Single quota-safe read-only export from Firestore to local JSON:
+ *      GOOGLE_SERVICE_ACCOUNT_JSON="$(cat sa.json)" \
+ *        npx tsx scripts/migrate-firestore-to-supabase.ts --source=firestore --export-only --export-out=.firestore-export-reviewed.json
  *
- *   Dry-run from live Firestore (read-only datastore.readonly OAuth scope):
- *     GOOGLE_SERVICE_ACCOUNT_JSON="$(cat sa.json)" \
- *       npx tsx scripts/migrate-firestore-to-supabase.ts --source=firestore --dry-run
+ *   2. Dry-run from local JSON export (zero Firestore reads, zero Supabase writes):
+ *      npx tsx scripts/migrate-firestore-to-supabase.ts --source-file=.firestore-export-reviewed.json --dry-run
  *
- *   Live idempotent upsert (ONLY after verifying PR #36 SQL DDL matches mapping):
- *     SUPABASE_URL="..." SUPABASE_SERVICE_ROLE_KEY="..." \
- *     GOOGLE_SERVICE_ACCOUNT_JSON="$(cat sa.json)" \
- *       npx tsx scripts/migrate-firestore-to-supabase.ts --source=firestore --execute --schema-verified
+ *   3. Live idempotent upsert (ONLY after reconciling SQL DDL and reviewing dry-run report):
+ *      SUPABASE_URL="..." SUPABASE_SERVICE_ROLE_KEY="..." \
+ *        npx tsx scripts/migrate-firestore-to-supabase.ts --source-file=.firestore-export-reviewed.json --execute --schema-verified --resume
  */
 
 import fs from 'node:fs';
@@ -44,10 +50,13 @@ import {
 const READONLY_DATASTORE_SCOPE = 'https://www.googleapis.com/auth/datastore.readonly';
 const DEFAULT_STATE_PATH = '.supabase-migration-state.json';
 const DEFAULT_REPORT_PATH = '.supabase-migration-report.json';
+const DEFAULT_EXPORT_OUT_PATH = '.firestore-export-reviewed.json';
 
 export interface MigrationOptions {
   source: 'firestore' | 'file';
   sourceFile?: string;
+  exportOnly?: boolean;
+  exportOutPath?: string;
   dryRun: boolean;
   execute: boolean;
   schemaVerified: boolean;
@@ -81,20 +90,25 @@ export interface MigrationStateFile {
 export interface CollectionReport {
   collection: FirestoreCollectionKey;
   supabaseTable: string;
+  conflictColumns: readonly string[];
   sourceCount: number;
   transformedCount: number;
   skippedResumedCount: number;
   importedCount: number;
   failedCount: number;
+  incompatibleCount: number;
   warningCount: number;
   unmappedFieldNames: string[];
+  incompatibleRecords: Array<{ recordKey: string; reasons: string[] }>;
   failedRecords: Array<{ recordKey: string; error: string }>;
   supabaseCountAfter: number | null;
   reconciled: boolean;
 }
 
 export interface MigrationReport {
-  mode: 'dry-run' | 'execute';
+  mode: 'export-only' | 'dry-run' | 'execute';
+  supabaseProjectRef: string;
+  supabaseMigrationName: string;
   startedAtIso: string;
   finishedAtIso: string;
   schemaVerifiedFlag: boolean;
@@ -105,6 +119,7 @@ export interface MigrationReport {
     skippedResumedCount: number;
     importedCount: number;
     failedCount: number;
+    incompatibleCount: number;
     warningCount: number;
   };
   allReconciled: boolean;
@@ -284,7 +299,7 @@ async function fetchFirestoreCollectionReadonly(
 export type LocalExportData = Partial<Record<FirestoreCollectionKey, PlainFirestoreDoc[] | Record<string, unknown>[]>>;
 
 export function normalizeExportedDocs(
-  spec: CollectionMappingSpec,
+  _spec: CollectionMappingSpec,
   rawList: unknown,
 ): PlainFirestoreDoc[] {
   if (!Array.isArray(rawList)) return [];
@@ -338,6 +353,11 @@ function saveStateFile(statePath: string, state: MigrationStateFile): void {
 function saveReportFile(reportPath: string, report: MigrationReport): void {
   const resolved = resolveSafeLocalPath(reportPath);
   fs.writeFileSync(resolved, JSON.stringify(report, null, 2), { encoding: 'utf8', mode: 0o600 });
+}
+
+function saveExportFile(exportOutPath: string, data: LocalExportData): void {
+  const resolved = resolveSafeLocalPath(exportOutPath);
+  fs.writeFileSync(resolved, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
 }
 
 function normalizeSupabaseBaseUrl(rawUrl: string): string {
@@ -421,11 +441,12 @@ export async function runFirestoreToSupabaseMigration(
   const log = options.logger ?? ((line: string) => console.log(line));
   const fetchImpl = options.fetchImpl ?? fetch;
   const startedAtIso = new Date().toISOString();
-  const effectiveDryRun = options.dryRun || !options.execute;
+  const isExportOnly = Boolean(options.exportOnly);
+  const effectiveDryRun = isExportOnly || options.dryRun || !options.execute;
 
-  if (options.execute && !options.schemaVerified) {
+  if (options.execute && !isExportOnly && !options.schemaVerified) {
     throw new Error(
-      'Safety gate blocked live migration: pass --schema-verified only after reconciling scripts/firestore-supabase-mapping.ts against PR #36 SQL DDL.',
+      'Safety gate blocked live migration: pass --schema-verified only after reconciling scripts/firestore-supabase-mapping.ts against the live SQL DDL for migration 20261224074508_trendkhabar_parallel_firestore_schema.',
     );
   }
 
@@ -448,6 +469,11 @@ export async function runFirestoreToSupabaseMigration(
     const resolvedSource = resolveSafeLocalPath(options.sourceFile);
     localExport = JSON.parse(fs.readFileSync(resolvedSource, 'utf8')) as LocalExportData;
   } else if (options.source === 'firestore') {
+    if (!isExportOnly) {
+      log(
+        '[migration] NOTE: Reading live Firestore consumes daily read quota. Prefer running once with --export-only and then using --source-file=<export.json> for dry-runs and import.',
+      );
+    }
     if (!options.serviceAccountJson) {
       throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON is required when using --source=firestore.');
     }
@@ -456,11 +482,19 @@ export async function runFirestoreToSupabaseMigration(
 
   const projectId = options.firestoreProjectId || firebaseConfig.projectId;
   const databaseId = options.firestoreDatabaseId || firebaseConfig.firestoreDatabaseId;
-  const state = options.resume ? loadStateFile(options.statePath) : { version: 1 as const, collections: {} };
+  const state = options.resume && !isExportOnly
+    ? loadStateFile(options.statePath)
+    : { version: 1 as const, collections: {} };
 
-  log(`[migration] Mode: ${effectiveDryRun ? 'DRY-RUN (no Supabase writes)' : 'EXECUTE (upsert)'}`);
+  const mode: MigrationReport['mode'] = isExportOnly
+    ? 'export-only'
+    : effectiveDryRun
+      ? 'dry-run'
+      : 'execute';
+  log(`[migration] Mode: ${mode.toUpperCase()} | Project: ${SCHEMA_ALIGNMENT_STATUS.supabaseProjectRef}`);
   log(`[migration] Collections: ${options.collections.length} | Batch size: ${options.batchSize} | Resume: ${options.resume}`);
 
+  const exportedSnapshot: LocalExportData = {};
   const collectionReports: CollectionReport[] = [];
 
   for (const colKey of options.collections) {
@@ -478,9 +512,14 @@ export async function runFirestoreToSupabaseMigration(
         )
       : normalizeExportedDocs(spec, localExport[colKey]);
 
+    if (isExportOnly) {
+      exportedSnapshot[colKey] = sourceDocs;
+    }
+
     const completedSet = new Set(state.collections[colKey]?.completedKeys || []);
     const unmappedSet = new Set<string>();
     let warningCount = 0;
+    const incompatibleRecords: Array<{ recordKey: string; reasons: string[] }> = [];
     const failedRecords: Array<{ recordKey: string; error: string }> = [];
     const pendingRows: Array<{ recordKey: string; row: Record<string, unknown> }> = [];
     let skippedResumedCount = 0;
@@ -492,8 +531,16 @@ export async function runFirestoreToSupabaseMigration(
         transformedCount += 1;
         warningCount += result.warnings.length;
         for (const f of result.unmappedFields) unmappedSet.add(f);
-        const recordKey = buildRecordKey(spec, result.row);
-        if (options.resume && completedSet.has(recordKey)) {
+        const recordKey = buildRecordKey(spec, result.row) || doc.id || 'unknown';
+        if (result.incompatibleReasons.length > 0) {
+          incompatibleRecords.push({
+            recordKey,
+            reasons: result.incompatibleReasons.map((r) => sanitizeMigrationError(r)),
+          });
+          // Never upsert incompatible records silently — preserve them in report for manual review.
+          continue;
+        }
+        if (options.resume && !isExportOnly && completedSet.has(recordKey)) {
           skippedResumedCount += 1;
           continue;
         }
@@ -569,31 +616,40 @@ export async function runFirestoreToSupabaseMigration(
       : null;
 
     const effectiveAccounted = effectiveDryRun
-      ? transformedCount + skippedResumedCount
+      ? transformedCount + skippedResumedCount - incompatibleRecords.length
       : importedCount + skippedResumedCount;
     const reconciled =
       failedRecords.length === 0 &&
+      incompatibleRecords.length === 0 &&
       effectiveAccounted === sourceDocs.length &&
       (supabaseCountAfter === null || supabaseCountAfter >= sourceDocs.length);
 
     collectionReports.push({
       collection: colKey,
       supabaseTable: spec.supabaseTable,
+      conflictColumns: spec.conflictColumns,
       sourceCount: sourceDocs.length,
       transformedCount,
       skippedResumedCount,
       importedCount,
       failedCount: failedRecords.length,
+      incompatibleCount: incompatibleRecords.length,
       warningCount,
       unmappedFieldNames: Array.from(unmappedSet).sort(),
+      incompatibleRecords,
       failedRecords,
       supabaseCountAfter,
       reconciled,
     });
 
     log(
-      `[migration] ${colKey} -> ${spec.supabaseTable}: source=${sourceDocs.length}, transformed=${transformedCount}, skipped=${skippedResumedCount}, imported=${importedCount}, failed=${failedRecords.length}, warnings=${warningCount}, reconciled=${reconciled}`,
+      `[migration] ${colKey} -> ${spec.supabaseTable} (${spec.conflictColumns.join(',')}): source=${sourceDocs.length}, transformed=${transformedCount}, skipped=${skippedResumedCount}, imported=${importedCount}, incompatible=${incompatibleRecords.length}, failed=${failedRecords.length}, warnings=${warningCount}, reconciled=${reconciled}`,
     );
+  }
+
+  if (isExportOnly && options.exportOutPath) {
+    saveExportFile(options.exportOutPath, exportedSnapshot);
+    log(`[migration] Saved read-only Firestore export to ${options.exportOutPath} (mode 0600).`);
   }
 
   const totals = collectionReports.reduce(
@@ -603,6 +659,7 @@ export async function runFirestoreToSupabaseMigration(
       skippedResumedCount: acc.skippedResumedCount + r.skippedResumedCount,
       importedCount: acc.importedCount + r.importedCount,
       failedCount: acc.failedCount + r.failedCount,
+      incompatibleCount: acc.incompatibleCount + r.incompatibleCount,
       warningCount: acc.warningCount + r.warningCount,
     }),
     {
@@ -611,12 +668,15 @@ export async function runFirestoreToSupabaseMigration(
       skippedResumedCount: 0,
       importedCount: 0,
       failedCount: 0,
+      incompatibleCount: 0,
       warningCount: 0,
     },
   );
 
   const report: MigrationReport = {
-    mode: effectiveDryRun ? 'dry-run' : 'execute',
+    mode,
+    supabaseProjectRef: SCHEMA_ALIGNMENT_STATUS.supabaseProjectRef,
+    supabaseMigrationName: SCHEMA_ALIGNMENT_STATUS.supabaseMigrationName,
     startedAtIso,
     finishedAtIso: new Date().toISOString(),
     schemaVerifiedFlag: options.schemaVerified,
@@ -650,7 +710,9 @@ function parseCliArgs(argv: string[]): MigrationOptions {
     throw new Error('--source must be "firestore" or "file".');
   }
 
-  const execute = Boolean(args.get('execute'));
+  const exportOnly = Boolean(args.get('export-only'));
+  const exportOutPath = typeof args.get('export-out') === 'string' ? String(args.get('export-out')) : DEFAULT_EXPORT_OUT_PATH;
+  const execute = Boolean(args.get('execute')) && !exportOnly;
   const dryRun = execute ? false : true;
   const schemaVerified = Boolean(args.get('schema-verified'));
   const resume = Boolean(args.get('resume'));
@@ -676,6 +738,8 @@ function parseCliArgs(argv: string[]): MigrationOptions {
   return {
     source: sourceArg,
     sourceFile,
+    exportOnly,
+    exportOutPath,
     dryRun,
     execute,
     schemaVerified,
@@ -703,7 +767,7 @@ if (isDirectExecution) {
     const opts = parseCliArgs(process.argv.slice(2));
     const report = await runFirestoreToSupabaseMigration(opts);
     console.log(
-      `[migration] Done. mode=${report.mode} source=${report.totals.sourceCount} imported=${report.totals.importedCount} failed=${report.totals.failedCount} allReconciled=${report.allReconciled}`,
+      `[migration] Done. mode=${report.mode} source=${report.totals.sourceCount} imported=${report.totals.importedCount} incompatible=${report.totals.incompatibleCount} failed=${report.totals.failedCount} allReconciled=${report.allReconciled}`,
     );
     if (!report.allReconciled) {
       process.exitCode = 1;

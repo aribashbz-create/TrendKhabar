@@ -36,6 +36,15 @@ import {
   runFullSeoSync,
   submitSitemapsToGsc,
 } from '../server/googleAnalyticsGsc.ts';
+import {
+  ADMIN_READABLE_TABLES,
+  SupabaseAdapterError,
+  createSupabaseParallelAdapter,
+  resolveSupabaseStatusPayload,
+  verifyFirebaseIdTokenFromHeader,
+  type AdminReadableSupabaseTable,
+  type SupabaseEnvMap,
+} from '../server/supabaseAdapter.ts';
 
 type PagesContext = {
   request: Request;
@@ -701,6 +710,75 @@ async function handleApi(context: PagesContext): Promise<Response> {
   if (pathname.startsWith('/api/admin/indexing')) {
     return json({ error: 'Google Indexing API does not support ordinary news articles. Use XML sitemaps and Search Console crawling.' }, 410);
   }
+  const supabaseEnv = (context.env || {}) as SupabaseEnvMap;
+  if (pathname === '/api/admin/supabase/status' && request.method === 'GET') {
+    const admin = await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined);
+    if (!admin) {
+      return json({ error: 'Unauthorized: authorized Firebase admin token required.' }, 401);
+    }
+    const status = await resolveSupabaseStatusPayload(supabaseEnv);
+    return json(status);
+  }
+  if (pathname === '/api/admin/supabase/posts' && request.method === 'GET') {
+    const adapter = createSupabaseParallelAdapter({ env: supabaseEnv });
+    const rawLimit = Number(url.searchParams.get('limit') || 200);
+    try {
+      const rows = await adapter.listAdminPosts(
+        request.headers.get('Authorization') || undefined,
+        Number.isFinite(rawLimit) ? rawLimit : 200,
+      );
+      return json({ rows });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to load parallel posts.' }, 502);
+    }
+  }
+  const supaTableMatch = pathname.match(/^\/api\/admin\/supabase\/table\/([a-z_]+)$/);
+  if (supaTableMatch && request.method === 'GET') {
+    const tableName = supaTableMatch[1];
+    if (!ADMIN_READABLE_TABLES.has(tableName)) {
+      return json({ error: 'Unsupported admin table.' }, 400);
+    }
+    const adapter = createSupabaseParallelAdapter({ env: supabaseEnv });
+    const rawLimit = Number(url.searchParams.get('limit') || 200);
+    try {
+      const rows = await adapter.listAdminTable(
+        request.headers.get('Authorization') || undefined,
+        tableName as AdminReadableSupabaseTable,
+        Number.isFinite(rawLimit) ? rawLimit : 200,
+      );
+      return json({ rows });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to load parallel admin records.' }, 502);
+    }
+  }
+  if (pathname === '/api/user/supabase/bookmarks' && request.method === 'GET') {
+    const authHeader = request.headers.get('Authorization') || undefined;
+    const user = await verifyFirebaseIdTokenFromHeader(authHeader);
+    if (!user || user.isAnonymous || !user.emailVerified) {
+      return json({ error: 'Verified Firebase user session required.' }, 401);
+    }
+    const adapter = createSupabaseParallelAdapter({ env: supabaseEnv });
+    const rawLimit = Number(url.searchParams.get('limit') || 50);
+    try {
+      const rows = await adapter.listUserBookmarks(
+        authHeader,
+        user.uid,
+        Number.isFinite(rawLimit) ? rawLimit : 50,
+      );
+      return json({ rows });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to load parallel bookmarks.' }, 502);
+    }
+  }
   const mediaMatch = pathname.match(/^\/api\/media\/([a-z0-9-]+)$/);
   if (mediaMatch && (request.method === 'GET' || request.method === 'HEAD')) {
     const imageId = mediaMatch[1];
@@ -724,7 +802,14 @@ async function handleApi(context: PagesContext): Promise<Response> {
       }
     }
     try {
-      const docData = await fetchUploadedImageDoc(imageId);
+      const supabaseStatus = await resolveSupabaseStatusPayload(supabaseEnv);
+      let docData: { mimeType: string; dataBase64: string } | null = null;
+      if (supabaseStatus.activeBackend === 'supabase-parallel') {
+        const adapter = createSupabaseParallelAdapter({ env: supabaseEnv });
+        docData = await adapter.getUploadedImageById(imageId);
+      } else {
+        docData = await fetchUploadedImageDoc(imageId);
+      }
       if (!docData) {
         return new Response('Image not found.', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       }

@@ -1,17 +1,19 @@
 /**
- * Parallel server-side Supabase PostgreSQL adapter (Phase 1 — OFF by default).
+ * Parallel server-side Supabase PostgreSQL adapter (OFF by default).
+ *
+ * Target Supabase project ref: `nkmoxmdvkfrfqiyaeukq`
+ * Schema migration: `20261224074508_trendkhabar_parallel_firestore_schema`
  *
  * Design guarantees:
  * - Never imported by browser/client bundles (guards against `window` execution).
  * - Controlled by `ENABLE_SUPABASE_PARALLEL` (strictly defaults to `false`).
- * - Firebase Authentication remains the sole identity provider.
- *   ID tokens are verified server-side via Google's RS256 JWKS endpoint.
+ * - Firebase Authentication (`focused-theorem-b6t0w`) remains the sole identity
+ *   provider. ID tokens are verified server-side via RS256 JWKS (signature,
+ *   issuer, audience, expiry, issued-at, and UID checks).
  * - Firebase Storage remains the media storage provider.
- * - Existing Firestore/Storage rules and live routes remain untouched.
- * - Private tables (admins, users, bookmarks, contact_inquiries, subscribers,
- *   newsletter_signups, active_sessions, page_visits, seo_reports, media,
- *   non-published posts, unapproved comments, inactive sponsors) require
- *   explicit verified Firebase Auth identity and role/ownership checks.
+ * - Service-role key bypasses RLS on Supabase, so EVERY private table and
+ *   owner-scoped read enforces explicit server-side Firebase Auth checks.
+ * - Compatible with both Node.js (Express) and Cloudflare Pages Functions.
  */
 
 import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
@@ -29,6 +31,7 @@ export interface SupabaseRuntimeConfig {
   configured: boolean;
   supabaseUrl: string;
   serviceRoleKey: string;
+  storageBucket: string;
 }
 
 export interface VerifiedFirebaseUser {
@@ -38,8 +41,41 @@ export interface VerifiedFirebaseUser {
   isAnonymous: boolean;
 }
 
+export interface UploadedImageRow {
+  mimeType: string;
+  dataBase64: string;
+  sizeBytes: number;
+}
+
+export interface SupabaseStorageUploadResult {
+  bucket: string;
+  path: string;
+  publicUrl: string;
+  contentType: string;
+  sizeBytes: number;
+}
+
+export type AdminReadableSupabaseTable =
+  | 'admin_profiles'
+  | 'user_profiles'
+  | 'user_bookmarks'
+  | 'contact_inquiries'
+  | 'newsletter_subscribers'
+  | 'newsletter_signups'
+  | 'active_sessions'
+  | 'page_visits'
+  | 'seo_reports'
+  | 'media_assets';
+
 export class SupabaseAdapterError extends Error {
-  readonly code: 'browser_forbidden' | 'disabled' | 'unconfigured' | 'unauthorized' | 'forbidden' | 'invalid_input' | 'upstream_error';
+  readonly code:
+    | 'browser_forbidden'
+    | 'disabled'
+    | 'unconfigured'
+    | 'unauthorized'
+    | 'forbidden'
+    | 'invalid_input'
+    | 'upstream_error';
   readonly status: number;
 
   constructor(
@@ -59,26 +95,47 @@ const FIREBASE_SECURETOKEN_JWK_URL =
 
 const SLUG_RE = /^[a-z0-9-]+$/;
 const ID_RE = /^[a-zA-Z0-9_-]+$/;
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
 
-const TABLE_ALLOWLIST = new Set([
+export const SUPABASE_TABLES = [
   'posts',
   'categories',
   'tags',
   'navigation',
-  'settings',
-  'media',
+  'site_settings',
+  'media_assets',
   'uploaded_images',
   'contact_inquiries',
-  'subscribers',
+  'admin_profiles',
+  'user_profiles',
+  'user_bookmarks',
+  'newsletter_subscribers',
   'newsletter_signups',
   'sponsors',
   'comments',
-  'admins',
-  'users',
-  'bookmarks',
   'active_sessions',
   'page_visits',
   'seo_reports',
+] as const;
+
+const TABLE_ALLOWLIST = new Set<string>(SUPABASE_TABLES);
+
+export const ADMIN_READABLE_TABLES = new Set<string>([
+  'admin_profiles',
+  'user_profiles',
+  'user_bookmarks',
+  'contact_inquiries',
+  'newsletter_subscribers',
+  'newsletter_signups',
+  'active_sessions',
+  'page_visits',
+  'seo_reports',
+  'media_assets',
 ]);
 
 type FirebaseJwk = JsonWebKey & { kid?: string; alg?: string; use?: string };
@@ -115,17 +172,18 @@ export function isSupabaseParallelEnabledValue(raw?: string): boolean {
 
 /**
  * Resolves parallel Supabase settings exclusively from server-side bindings or `process.env`.
- * Never reads `VITE_*` variables and never returns secret values in error logs.
+ * Never reads `VITE_*` variables and never returns secret values in status payloads or logs.
  */
 export async function resolveSupabaseRuntimeConfig(
   env?: SupabaseEnvMap,
 ): Promise<SupabaseRuntimeConfig> {
   assertServerSideOnly();
   const source: SupabaseEnvMap = env ?? (typeof process !== 'undefined' ? (process.env as unknown as SupabaseEnvMap) : {});
-  const [rawFlag, rawUrl, rawKey] = await Promise.all([
+  const [rawFlag, rawUrl, rawKey, rawBucket] = await Promise.all([
     resolveBinding(source.ENABLE_SUPABASE_PARALLEL),
     resolveBinding(source.SUPABASE_URL),
     resolveBinding(source.SUPABASE_SERVICE_ROLE_KEY),
+    resolveBinding(source.SUPABASE_STORAGE_BUCKET),
   ]);
 
   const enabled = isSupabaseParallelEnabledValue(rawFlag);
@@ -140,12 +198,30 @@ export async function resolveSupabaseRuntimeConfig(
       validUrl = '';
     }
   }
+  const storageBucket = /^[a-z0-9._-]+$/i.test(rawBucket) ? rawBucket : 'media';
 
   return {
     enabled,
     configured: Boolean(validUrl && rawKey),
     supabaseUrl: validUrl,
     serviceRoleKey: rawKey,
+    storageBucket,
+  };
+}
+
+/**
+ * Safe non-secret status summary for admin-authenticated health checks.
+ */
+export async function resolveSupabaseStatusPayload(env?: SupabaseEnvMap): Promise<{
+  enabled: boolean;
+  configured: boolean;
+  activeBackend: 'supabase-parallel' | 'firestore';
+}> {
+  const cfg = await resolveSupabaseRuntimeConfig(env);
+  return {
+    enabled: cfg.enabled,
+    configured: cfg.configured,
+    activeBackend: cfg.enabled && cfg.configured ? 'supabase-parallel' : 'firestore',
   };
 }
 
@@ -163,11 +239,14 @@ function decodeBase64UrlJson<T>(input: string): T {
   return JSON.parse(new TextDecoder().decode(decodeBase64UrlBytes(input))) as T;
 }
 
-async function fetchFirebaseJwks(forceRefresh: boolean): Promise<Map<string, FirebaseJwk>> {
+async function fetchFirebaseJwks(
+  forceRefresh: boolean,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Map<string, FirebaseJwk>> {
   if (!forceRefresh && cachedUserJwks && Date.now() < cachedUserJwks.expiresAtMs) {
     return cachedUserJwks.keysByKid;
   }
-  const res = await fetch(FIREBASE_SECURETOKEN_JWK_URL);
+  const res = await fetchImpl(FIREBASE_SECURETOKEN_JWK_URL);
   if (!res.ok) {
     throw new Error(`Unable to fetch Firebase public keys (${res.status}).`);
   }
@@ -183,12 +262,20 @@ async function fetchFirebaseJwks(forceRefresh: boolean): Promise<Map<string, Fir
   return keysByKid;
 }
 
+export interface VerifyFirebaseTokenOptions {
+  projectId?: string;
+  nowMs?: number;
+  getJwks?: (forceRefresh: boolean) => Promise<Map<string, FirebaseJwk>>;
+}
+
 /**
  * Verifies any Firebase Auth ID token server-side using RS256 JWKS verification.
+ * Validates signature, algorithm, audience, issuer, expiry, issued-at, and UID.
  * Keeps Firebase Auth as the sole authentication provider during parallel migration.
  */
 export async function verifyFirebaseIdTokenFromHeader(
   authHeader: string | undefined,
+  options: VerifyFirebaseTokenOptions = {},
 ): Promise<VerifiedFirebaseUser | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
@@ -200,10 +287,11 @@ export async function verifyFirebaseIdTokenFromHeader(
     const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
     if (header.alg !== 'RS256' || !header.kid) return null;
 
-    let keys = await fetchFirebaseJwks(false);
+    const getJwks = options.getJwks ?? ((force) => fetchFirebaseJwks(force));
+    let keys = await getJwks(false);
     let jwk = keys.get(header.kid);
     if (!jwk) {
-      keys = await fetchFirebaseJwks(true);
+      keys = await getJwks(true);
       jwk = keys.get(header.kid);
     }
     if (!jwk) return null;
@@ -234,12 +322,14 @@ export async function verifyFirebaseIdTokenFromHeader(
       firebase?: { sign_in_provider?: string };
     }>(payloadB64);
 
-    const projectId = firebaseConfig.projectId || '';
-    const nowSec = Math.floor(Date.now() / 1000);
+    const projectId = options.projectId || firebaseConfig.projectId || '';
+    const nowSec = Math.floor((options.nowMs ?? Date.now()) / 1000);
     if (
+      !projectId ||
       payload.aud !== projectId ||
       payload.iss !== `https://securetoken.google.com/${projectId}` ||
       !payload.sub ||
+      payload.sub.length > 128 ||
       !ID_RE.test(payload.sub) ||
       typeof payload.exp !== 'number' ||
       payload.exp <= nowSec ||
@@ -268,16 +358,34 @@ export interface SupabaseAdapterDeps {
 }
 
 export interface SupabaseParallelAdapter {
-  getConfigStatus(): Promise<{ enabled: boolean; configured: boolean }>;
+  getConfigStatus(): Promise<{ enabled: boolean; configured: boolean; activeBackend: 'supabase-parallel' | 'firestore' }>;
   listPublishedPosts(limit?: number): Promise<Record<string, unknown>[]>;
   getPublishedPostBySlug(slug: string): Promise<Record<string, unknown> | null>;
+  getPublicSiteSettings(): Promise<Record<string, unknown> | null>;
+  listPublicCategories(limit?: number): Promise<Record<string, unknown>[]>;
+  listPublicTags(limit?: number): Promise<Record<string, unknown>[]>;
+  listPublicNavigation(limit?: number): Promise<Record<string, unknown>[]>;
+  listActiveSponsors(limit?: number): Promise<Record<string, unknown>[]>;
+  listApprovedCommentsByPostSlug(postSlug: string, limit?: number): Promise<Record<string, unknown>[]>;
+  getUploadedImageById(imageId: string): Promise<UploadedImageRow | null>;
   listAdminPosts(authHeader: string | undefined, limit?: number): Promise<Record<string, unknown>[]>;
-  listUserBookmarks(authHeader: string | undefined, ownerUid: string, limit?: number): Promise<Record<string, unknown>[]>;
+  getAdminProfile(authHeader: string | undefined, uid: string): Promise<Record<string, unknown> | null>;
+  getUserProfile(authHeader: string | undefined, uid: string): Promise<Record<string, unknown> | null>;
+  listUserBookmarks(authHeader: string | undefined, userId: string, limit?: number): Promise<Record<string, unknown>[]>;
   listAdminTable(
     authHeader: string | undefined,
-    table: 'admins' | 'contact_inquiries' | 'subscribers' | 'newsletter_signups' | 'active_sessions' | 'page_visits' | 'seo_reports' | 'media',
+    table: AdminReadableSupabaseTable,
     limit?: number,
   ): Promise<Record<string, unknown>[]>;
+  uploadStorageObject(
+    authHeader: string | undefined,
+    objectPath: string,
+    bytes: Uint8Array,
+    contentType: string,
+    cacheControl?: string,
+  ): Promise<SupabaseStorageUploadResult>;
+  deleteStorageObject(authHeader: string | undefined, objectPath: string): Promise<void>;
+  getStoragePublicUrl(objectPath: string): Promise<string>;
 }
 
 export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): SupabaseParallelAdapter {
@@ -337,10 +445,25 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
     return String(Math.min(max, Math.max(1, n)));
   }
 
+  function assertValidSlug(slug: string, maxLen = 128): string {
+    const clean = slug.trim().toLowerCase();
+    if (!clean || clean.length > maxLen || !SLUG_RE.test(clean)) {
+      throw new SupabaseAdapterError('invalid_input', 'Invalid slug.', 400);
+    }
+    return clean;
+  }
+
+  function assertValidId(id: string): string {
+    const clean = id.trim();
+    if (!clean || clean.length > 128 || !ID_RE.test(clean)) {
+      throw new SupabaseAdapterError('invalid_input', 'Invalid identifier.', 400);
+    }
+    return clean;
+  }
+
   return {
     async getConfigStatus() {
-      const cfg = await resolveSupabaseRuntimeConfig(deps.env);
-      return { enabled: cfg.enabled, configured: cfg.configured };
+      return resolveSupabaseStatusPayload(deps.env);
     },
 
     async listPublishedPosts(limit = 50) {
@@ -354,10 +477,7 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
     },
 
     async getPublishedPostBySlug(slug: string) {
-      const clean = slug.trim().toLowerCase();
-      if (!clean || clean.length > 128 || !SLUG_RE.test(clean)) {
-        throw new SupabaseAdapterError('invalid_input', 'Invalid article slug.', 400);
-      }
+      const clean = assertValidSlug(slug, 128);
       const params = new URLSearchParams({
         select: '*',
         slug: `eq.${clean}`,
@@ -366,6 +486,84 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
       });
       const rows = await queryTable('posts', params);
       return rows[0] ?? null;
+    },
+
+    async getPublicSiteSettings() {
+      const params = new URLSearchParams({
+        select: '*',
+        id: 'eq.site',
+        limit: '1',
+      });
+      const rows = await queryTable('site_settings', params);
+      return rows[0] ?? null;
+    },
+
+    async listPublicCategories(limit = 100) {
+      const params = new URLSearchParams({
+        select: '*',
+        order: 'display_order.asc',
+        limit: clampLimit(limit, 200),
+      });
+      return queryTable('categories', params);
+    },
+
+    async listPublicTags(limit = 200) {
+      const params = new URLSearchParams({
+        select: '*',
+        order: 'name.asc',
+        limit: clampLimit(limit, 500),
+      });
+      return queryTable('tags', params);
+    },
+
+    async listPublicNavigation(limit = 100) {
+      const params = new URLSearchParams({
+        select: '*',
+        is_active: 'eq.true',
+        order: 'display_order.asc',
+        limit: clampLimit(limit, 200),
+      });
+      return queryTable('navigation', params);
+    },
+
+    async listActiveSponsors(limit = 50) {
+      const params = new URLSearchParams({
+        select: '*',
+        is_active: 'eq.true',
+        limit: clampLimit(limit, 100),
+      });
+      return queryTable('sponsors', params);
+    },
+
+    async listApprovedCommentsByPostSlug(postSlug: string, limit = 100) {
+      const clean = assertValidSlug(postSlug, 128);
+      const params = new URLSearchParams({
+        select: 'id,post_slug,post_title,author_name,body,status,created_at,updated_at',
+        post_slug: `eq.${clean}`,
+        status: 'eq.approved',
+        order: 'created_at.desc',
+        limit: clampLimit(limit, 200),
+      });
+      return queryTable('comments', params);
+    },
+
+    async getUploadedImageById(imageId: string) {
+      const clean = assertValidSlug(imageId, 128);
+      const params = new URLSearchParams({
+        select: 'mime_type,data_base64,size_bytes',
+        id: `eq.${clean}`,
+        limit: '1',
+      });
+      const rows = await queryTable('uploaded_images', params);
+      const row = rows[0];
+      if (!row) return null;
+      const mimeType = typeof row.mime_type === 'string' ? row.mime_type : '';
+      const dataBase64 = typeof row.data_base64 === 'string' ? row.data_base64 : '';
+      const sizeBytes = typeof row.size_bytes === 'number' ? row.size_bytes : 0;
+      if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType) || !dataBase64) {
+        return null;
+      }
+      return { mimeType, dataBase64, sizeBytes };
     },
 
     async listAdminPosts(authHeader, limit = 200) {
@@ -381,11 +579,44 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
       return queryTable('posts', params);
     },
 
-    async listUserBookmarks(authHeader, ownerUid, limit = 50) {
-      const cleanUid = ownerUid.trim();
-      if (!cleanUid || cleanUid.length > 128 || !ID_RE.test(cleanUid)) {
-        throw new SupabaseAdapterError('invalid_input', 'Invalid user ID.', 400);
+    async getAdminProfile(authHeader, uid) {
+      const cleanUid = assertValidId(uid);
+      const admin = await verifyAdmin(authHeader);
+      if (!admin) {
+        throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
       }
+      if (admin.uid !== cleanUid) {
+        throw new SupabaseAdapterError('forbidden', 'Cannot access another admin profile.', 403);
+      }
+      const params = new URLSearchParams({
+        select: '*',
+        uid: `eq.${cleanUid}`,
+        limit: '1',
+      });
+      const rows = await queryTable('admin_profiles', params);
+      return rows[0] ?? null;
+    },
+
+    async getUserProfile(authHeader, uid) {
+      const cleanUid = assertValidId(uid);
+      const user = await verifyUser(authHeader);
+      if (!user || user.isAnonymous || !user.emailVerified) {
+        throw new SupabaseAdapterError('unauthorized', 'Verified Firebase user session required.', 401);
+      }
+      if (user.uid !== cleanUid) {
+        throw new SupabaseAdapterError('forbidden', 'Cannot access another user profile.', 403);
+      }
+      const params = new URLSearchParams({
+        select: '*',
+        uid: `eq.${cleanUid}`,
+        limit: '1',
+      });
+      const rows = await queryTable('user_profiles', params);
+      return rows[0] ?? null;
+    },
+
+    async listUserBookmarks(authHeader, userId, limit = 50) {
+      const cleanUid = assertValidId(userId);
       const user = await verifyUser(authHeader);
       if (!user || user.isAnonymous || !user.emailVerified) {
         throw new SupabaseAdapterError('unauthorized', 'Verified Firebase user session required.', 401);
@@ -395,11 +626,11 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
       }
       const params = new URLSearchParams({
         select: '*',
-        owner_id: `eq.${cleanUid}`,
+        user_id: `eq.${cleanUid}`,
         order: 'created_at.desc',
         limit: clampLimit(limit, 100),
       });
-      return queryTable('bookmarks', params);
+      return queryTable('user_bookmarks', params);
     },
 
     async listAdminTable(authHeader, table, limit = 200) {
@@ -407,11 +638,111 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
       if (!admin) {
         throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
       }
+      if (!ADMIN_READABLE_TABLES.has(table)) {
+        throw new SupabaseAdapterError('invalid_input', 'Unsupported admin table reference.', 400);
+      }
       const params = new URLSearchParams({
         select: '*',
         limit: clampLimit(limit, 500),
       });
       return queryTable(table, params);
+    },
+
+    async uploadStorageObject(
+      authHeader,
+      objectPath,
+      bytes,
+      contentType,
+      cacheControl = 'public, max-age=31536000, immutable',
+    ) {
+      const admin = await verifyAdmin(authHeader);
+      if (!admin) {
+        throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
+      }
+      const cleanPath = objectPath.trim();
+      if (
+        !cleanPath ||
+        cleanPath.startsWith('/') ||
+        cleanPath.includes('\\') ||
+        cleanPath.split('/').some((s) => !s || s === '.' || s === '..')
+      ) {
+        throw new SupabaseAdapterError('invalid_input', 'Invalid storage object path.', 400);
+      }
+      const cleanMime = contentType.trim().toLowerCase();
+      if (!ALLOWED_IMAGE_MIME_TYPES.has(cleanMime)) {
+        throw new SupabaseAdapterError('invalid_input', 'Unsupported image MIME type.', 400);
+      }
+      if (bytes.byteLength <= 0 || bytes.byteLength > 8 * 1024 * 1024) {
+        throw new SupabaseAdapterError('invalid_input', 'Image size must be between 1 byte and 8 MB.', 400);
+      }
+      const cfg = await requireActiveConfig();
+      const encodedPath = cleanPath.split('/').map(encodeURIComponent).join('/');
+      const uploadUrl = `${cfg.supabaseUrl}/storage/v1/object/${encodeURIComponent(cfg.storageBucket)}/${encodedPath}`;
+      const res = await fetchImpl(uploadUrl, {
+        method: 'POST',
+        headers: {
+          apikey: cfg.serviceRoleKey,
+          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+          'Content-Type': cleanMime,
+          'x-upsert': 'true',
+          'Cache-Control': cacheControl,
+        },
+        body: bytes as BodyInit,
+      });
+      if (!res.ok) {
+        throw new SupabaseAdapterError('upstream_error', `Supabase Storage upload failed (HTTP ${res.status}).`, 502);
+      }
+      return {
+        bucket: cfg.storageBucket,
+        path: cleanPath,
+        publicUrl: `${cfg.supabaseUrl}/storage/v1/object/public/${encodeURIComponent(cfg.storageBucket)}/${encodedPath}`,
+        contentType: cleanMime,
+        sizeBytes: bytes.byteLength,
+      };
+    },
+
+    async deleteStorageObject(authHeader, objectPath) {
+      const admin = await verifyAdmin(authHeader);
+      if (!admin) {
+        throw new SupabaseAdapterError('unauthorized', 'Authorized Firebase admin session required.', 401);
+      }
+      const cleanPath = objectPath.trim();
+      if (
+        !cleanPath ||
+        cleanPath.startsWith('/') ||
+        cleanPath.includes('\\') ||
+        cleanPath.split('/').some((s) => !s || s === '.' || s === '..')
+      ) {
+        throw new SupabaseAdapterError('invalid_input', 'Invalid storage object path.', 400);
+      }
+      const cfg = await requireActiveConfig();
+      const encodedPath = cleanPath.split('/').map(encodeURIComponent).join('/');
+      const deleteUrl = `${cfg.supabaseUrl}/storage/v1/object/${encodeURIComponent(cfg.storageBucket)}/${encodedPath}`;
+      const res = await fetchImpl(deleteUrl, {
+        method: 'DELETE',
+        headers: {
+          apikey: cfg.serviceRoleKey,
+          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+        },
+      });
+      if (!res.ok && res.status !== 404) {
+        throw new SupabaseAdapterError('upstream_error', `Supabase Storage delete failed (HTTP ${res.status}).`, 502);
+      }
+    },
+
+    async getStoragePublicUrl(objectPath) {
+      const cleanPath = objectPath.trim();
+      if (
+        !cleanPath ||
+        cleanPath.startsWith('/') ||
+        cleanPath.includes('\\') ||
+        cleanPath.split('/').some((s) => !s || s === '.' || s === '..')
+      ) {
+        throw new SupabaseAdapterError('invalid_input', 'Invalid storage object path.', 400);
+      }
+      const cfg = await requireActiveConfig();
+      const encodedPath = cleanPath.split('/').map(encodeURIComponent).join('/');
+      return `${cfg.supabaseUrl}/storage/v1/object/public/${encodeURIComponent(cfg.storageBucket)}/${encodedPath}`;
     },
   };
 }
