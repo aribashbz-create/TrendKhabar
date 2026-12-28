@@ -2212,7 +2212,7 @@ export function routeExistsInSnapshot(
     return true;
   }
 
-  const articleMatch = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
+  const articleMatch = pathname.match(/^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([^/]+)$/);
   if (articleMatch) {
     const slug = safeDecodeSegment(articleMatch[1] || '').toLowerCase();
     if (isSlugDeleted(slug)) return false;
@@ -2248,7 +2248,7 @@ export function resolveRouteHttpStatus(
   const clean = rawPathname.split('?')[0] || '/';
   const decodedPath = safeDecodeSegment(clean);
   const pathname = (decodedPath.length > 1 ? decodedPath.replace(/\/+$/, '') : decodedPath || '/').toLowerCase();
-  const articleMatch = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
+  const articleMatch = pathname.match(/^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([^/]+)$/);
   if (articleMatch) {
     const slug = safeDecodeSegment(articleMatch[1] || '').toLowerCase();
     if (isSlugDeleted(slug)) {
@@ -2569,9 +2569,9 @@ export function buildSsrPayloadForRequest(
       };
       route = { kind: 'author', slug, page, data };
     }
-  } else if (/^\/(post|news|article|blog)\/[^/]+/.test(pathname)) {
+  } else if (/^\/(post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/[^/]+/.test(pathname)) {
     const slug = safeDecodeSegment(
-      pathname.replace(/^\/(post|news|article|blog)\//, '').split('/')[0] || '',
+      pathname.replace(/^\/(post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\//, '').split('/')[0] || '',
     ).toLowerCase();
     const targetPost = snap.posts.find((p) => p.slug === slug) || null;
     if (!targetPost) {
@@ -2751,8 +2751,8 @@ export function buildRouteHeadMetadata(
     return buildNotFoundSeo('page', '', snap.settings, baseUrl);
   }
 
-  // Article Route (/post/:slug, /news/:slug, /article/:slug, /blog/:slug)
-  const articleMatch = cleanPath.match(/^\/(post|news|article|blog)\/([^/]+)/);
+  // Article Route (canonical and legacy article URL prefixes)
+  const articleMatch = cleanPath.match(/^\/(post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([^/]+)/);
   if (articleMatch) {
     const slug = safeDecodeSegment(articleMatch[2]).toLowerCase();
     const post = snap.posts.find((p) => p.slug === slug);
