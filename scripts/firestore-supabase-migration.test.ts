@@ -840,6 +840,35 @@ async function main() {
     assert.equal(pubUrl, 'https://example.supabase.co/storage/v1/object/public/media/article-images/pic.webp');
   });
 
+
+  await runTest('Firebase Storage inventory accepts an authenticated gcloud OAuth access token', async () => {
+    let authorization = '';
+    const report = await runFirebaseStorageToSupabaseMigration({
+      source: 'firebase-storage',
+      dryRun: true,
+      execute: false,
+      bucketVerified: false,
+      resume: false,
+      maxRetries: 0,
+      retryBaseDelayMs: 1,
+      statePath: '',
+      reportPath: '',
+      firebaseBucket: 'focused-theorem-b6t0w.firebasestorage.app',
+      accessToken: 'cloud-shell-user-access-token',
+      fetchImpl: (async (_url: string, init?: RequestInit) => {
+        authorization = new Headers(init?.headers).get('Authorization') || '';
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch,
+      logger: () => {},
+    });
+    assert.equal(authorization, 'Bearer cloud-shell-user-access-token');
+    assert.equal(report.totals.listedObjects, 0);
+    assert.equal(report.allReconciled, true);
+  });
+
   console.log('Summary: All Firestore->Supabase DB, Storage, token, auth & route tests passed.');
 }
 
