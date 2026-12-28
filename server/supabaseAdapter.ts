@@ -108,6 +108,21 @@ export interface SupabaseSyncOutcome {
   recordId: string;
 }
 
+
+/**
+ * Opaque sb_secret keys are API keys, not JWTs, and must be sent on apikey only.
+ * Legacy service_role JWTs continue to use both apikey and Authorization.
+ */
+function buildSupabaseApiKeyHeaders(serviceRoleKey: string): Record<string, string> {
+  const key = serviceRoleKey.trim();
+  if (!key || key.startsWith('sb_publishable_')) {
+    throw new Error('SUPABASE_SERVICE_ROLE_KEY must be a server-side Supabase secret key or legacy service_role key.');
+  }
+  return key.startsWith('sb_secret_')
+    ? { apikey: key }
+    : { apikey: key, Authorization: `Bearer ${key}` };
+}
+
 export class SupabaseAdapterError extends Error {
   readonly code:
     | 'browser_forbidden'
@@ -533,8 +548,7 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
     const res = await fetchImpl(url, {
       method: 'GET',
       headers: {
-        apikey: cfg.serviceRoleKey,
-        Authorization: `Bearer ${cfg.serviceRoleKey}`,
+        ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
         Accept: 'application/json',
       },
     });
@@ -790,8 +804,7 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
       const res = await fetchImpl(uploadUrl, {
         method: 'POST',
         headers: {
-          apikey: cfg.serviceRoleKey,
-          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+          ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
           'Content-Type': cleanMime,
           'x-upsert': 'true',
           'Cache-Control': cacheControl,
@@ -830,8 +843,7 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
       const res = await fetchImpl(deleteUrl, {
         method: 'DELETE',
         headers: {
-          apikey: cfg.serviceRoleKey,
-          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+          ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
         },
       });
       if (!res.ok && res.status !== 404) {
@@ -866,8 +878,7 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
       const res = await fetchImpl(url, {
         method: 'POST',
         headers: {
-          apikey: cfg.serviceRoleKey,
-          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+          ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
           'Content-Type': 'application/json',
           Prefer: 'resolution=merge-duplicates,return=minimal',
         },
@@ -898,8 +909,7 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
       const res = await fetchImpl(url, {
         method: 'DELETE',
         headers: {
-          apikey: cfg.serviceRoleKey,
-          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+          ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
         },
       });
       if (!res.ok && res.status !== 404) {
@@ -934,8 +944,7 @@ export function createSupabaseParallelAdapter(deps: SupabaseAdapterDeps = {}): S
       const res = await fetchImpl(url, {
         method: 'POST',
         headers: {
-          apikey: cfg.serviceRoleKey,
-          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+          ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
           'Content-Type': 'application/json',
           Prefer: 'resolution=merge-duplicates,return=minimal',
         },
@@ -1012,8 +1021,7 @@ export async function syncPostToSupabase(options: {
       const res = await fetchImpl(`${cfg.supabaseUrl}/rest/v1/posts?${params.toString()}`, {
         method: 'DELETE',
         headers: {
-          apikey: cfg.serviceRoleKey,
-          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+          ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
         },
       });
       if (!res.ok && res.status !== 404) {
@@ -1044,8 +1052,7 @@ export async function syncPostToSupabase(options: {
     const res = await fetchImpl(`${cfg.supabaseUrl}/rest/v1/posts?on_conflict=id`, {
       method: 'POST',
       headers: {
-        apikey: cfg.serviceRoleKey,
-        Authorization: `Bearer ${cfg.serviceRoleKey}`,
+        ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
         'Content-Type': 'application/json',
         Prefer: 'resolution=merge-duplicates,return=minimal',
       },
@@ -1119,8 +1126,7 @@ export async function syncSeoReportToSupabase(options: {
     const res = await fetchImpl(`${cfg.supabaseUrl}/rest/v1/seo_reports?on_conflict=id`, {
       method: 'POST',
       headers: {
-        apikey: cfg.serviceRoleKey,
-        Authorization: `Bearer ${cfg.serviceRoleKey}`,
+        ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
         'Content-Type': 'application/json',
         Prefer: 'resolution=merge-duplicates,return=minimal',
       },
