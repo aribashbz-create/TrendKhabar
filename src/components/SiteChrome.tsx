@@ -48,16 +48,39 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
     }
   };
 
-  // Drive primary navigation strictly from live Admin navigation or Firestore categories
+  // Drive primary navigation from active CMS links when configured.
+  // Otherwise use real Firestore categories in a stable editorial order so
+  // navigation never points at stale hardcoded category routes.
+  const preferredCategoryOrder = [
+    'pakistan',
+    'world',
+    'business',
+    'technology',
+    'sports',
+    'entertainment',
+    'health',
+    'politics',
+    'science',
+    'education',
+    'environment',
+    'lifestyle',
+  ];
+  const categoryBySlug = new Map(categories.map((category) => [category.slug, category]));
+  const fallbackCategoryNav = [
+    ...preferredCategoryOrder
+      .map((slug) => categoryBySlug.get(slug))
+      .filter((category): category is (typeof categories)[number] => Boolean(category)),
+    ...categories.filter((category) => !preferredCategoryOrder.includes(category.slug)),
+  ].map((category) => ({
+    label: category.name,
+    href: `/category/${category.slug}`,
+  }));
   const navItems: Array<{ label: string; href: string }> =
     headerNav.length > 0
       ? headerNav
           .filter((item) => item.href && item.href !== '/')
           .map((item) => ({ label: item.label, href: item.href }))
-      : categories.map((cat) => ({
-          label: cat.name,
-          href: `/category/${cat.slug}`,
-        }));
+      : fallbackCategoryNav;
 
   // Show only genuine breaking articles from Firestore (never fake headlines or dead slugs)
   const tickerItems = breaking;
