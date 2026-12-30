@@ -1969,7 +1969,7 @@ export function buildNewsSitemapResult(
         newsXmlRows,
         '</urlset>',
         '',
-      ].join('\\n')
+      ].join('\n')
     : buildSitemapXml(normalizedBaseUrl, snap);
   return {
     xml,
@@ -2049,7 +2049,7 @@ export function auditXmlSitemapsAndRobots(
   const newsUsesRegularFallback = newsSitemapResult.stats.isEmpty && !newsHasGoogleNewsNamespace;
   const newsHasRoot = newsXml.includes('<?xml') && newsXml.includes('<urlset') &&
     (newsHasGoogleNewsNamespace || (newsUsesRegularFallback && newsLocs.length > 0));
-  const newsHasUnescapedAmp = /&(?!(?:amp|lt|gt|quot|apos|#\\d+|#x[0-9a-fA-F]+);)/.test(newsXml);
+  const newsHasUnescapedAmp = /&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/.test(newsXml);
   if (!newsHasRoot) issues.push('/news-sitemap.xml is missing a valid XML root or URL entries.');
   if (newsHasUnescapedAmp) issues.push('/news-sitemap.xml contains unescaped XML ampersand characters.');
   if (newsLocs.length !== uniqueNews.size) issues.push('/news-sitemap.xml contains duplicate URLs.');
