@@ -207,16 +207,18 @@ export function ArticleComments({
         </form>
       ) : (
         <div className="aurora-card p-5 text-sm text-[#777489]">
-          Comments are currently closed for this edition.
+          Comments are closed for this article.
         </div>
       )}
 
       {loading ? (
-        <p className="text-sm text-[#777489]">Loading comments...</p>
+        commentsEnabled ? <p className="text-sm text-[#777489]">Loading comments...</p> : null
       ) : comments.length === 0 ? (
-        <p className="text-sm text-[#777489]">
-          No approved comments yet. Be the first to join the discussion.
-        </p>
+        commentsEnabled ? (
+          <p className="text-sm text-[#777489]">
+            No approved comments yet. Be the first to join the discussion.
+          </p>
+        ) : null
       ) : (
         <div className="space-y-4">
           {comments.map((comment) => {

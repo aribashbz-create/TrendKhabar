@@ -157,7 +157,7 @@ export function HomePage({ bootstrap }: { bootstrap: BootstrapData | null }) {
               The <span className="aurora-text-gradient">Morning Dispatch</span>
             </h2>
             <p className="text-[17px] sm:text-[18px] text-white/75 leading-relaxed max-w-xl">
-              Essential global reporting, 10-day trending investigations, and curated geopolitical intelligence delivered directly to your inbox every morning.
+              Key updates on Pakistan affairs, economy, policy, technology, and major global trends delivered directly to your inbox.
             </p>
           </div>
 

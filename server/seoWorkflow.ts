@@ -459,7 +459,7 @@ export async function executePublishingSeoWorkflow(
         headMeta.canonicalUrl === canonicalUrl &&
         !headMeta.noIndex &&
         jsonLdRaw.includes('NewsArticle') &&
-        jsonLdRaw.includes('NewsMediaOrganization'),
+        (jsonLdRaw.includes('"Organization"') || jsonLdRaw.includes('"NewsMediaOrganization"')),
     );
   } else {
     ssrVerified = routeHttpStatus === 404 || routeHttpStatus === 410;

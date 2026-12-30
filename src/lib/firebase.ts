@@ -47,12 +47,13 @@ export function isAllowedAdminLoginEmail(email: string): boolean {
   return email.trim().toLowerCase() === AUTHORIZED_ADMIN_EMAIL;
 }
 
-export const PUBLIC_EDITORIAL_EMAIL = 'Admin@trendkhabar.com';
+export const PUBLIC_EDITORIAL_EMAIL = 'admin@trendkhabar.com';
 
 export function sanitizePublicEmail(email?: string | null): string {
   if (!email) return PUBLIC_EDITORIAL_EMAIL;
   const trimmed = email.trim();
-  if (trimmed.toLowerCase() === 'aribashbz@gmail.com') {
+  const lower = trimmed.toLowerCase();
+  if (lower === 'aribashbz@gmail.com' || lower === 'admin@trendkhabar.com') {
     return PUBLIC_EDITORIAL_EMAIL;
   }
   return trimmed;

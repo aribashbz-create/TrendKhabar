@@ -37,11 +37,14 @@ import {
   DEFAULT_SITE_SETTINGS_PUBLIC,
   estimateReadingTimeMinutes,
   formatMetaDescription,
+  matchesCategorySlugOrName,
   normalizeAssetUrl,
+  normalizeCategorySlug,
   normalizeSingleSpaces,
   normalizeTagList,
   resolvePublicAuthor,
   sanitizePublicEmail,
+  toTitleCase,
 } from '../src/lib/sharedUtils.ts';
 import type {
   ArticleDetailData,
@@ -692,7 +695,7 @@ export interface SharedSnapshotCacheAdapter {
 }
 
 const MAX_SSR_HTML_CACHE_ENTRIES = 60;
-const SSR_HTML_CACHE_TTL_MS = 2 * 60_000;
+const SSR_HTML_CACHE_TTL_MS = 30_000;
 const ssrHtmlCache = new Map<string, { html: string; cachedAtMs: number }>();
 
 let cachedSnapshot: PublicCatalogSnapshot | null = null;
@@ -700,8 +703,8 @@ let lastKnownGoodSnapshot: PublicCatalogSnapshot | null = null;
 let inFlightSnapshot: Promise<PublicCatalogSnapshot> | null = null;
 let quotaCooldownUntilMs = 0;
 let lastQuotaWarningAtMs = 0;
-const SNAPSHOT_TTL_MS = 30 * 60_000;
-const SNAPSHOT_DEGRADED_TTL_MS = 60_000;
+const SNAPSHOT_TTL_MS = 60_000;
+const SNAPSHOT_DEGRADED_TTL_MS = 30_000;
 const STALE_FALLBACK_MAX_AGE_MS = 24 * 60 * 60_000;
 const QUOTA_COOLDOWN_DEFAULT_MS = 2 * 60_000;
 const QUOTA_COOLDOWN_MIN_MS = 30_000;
@@ -1197,7 +1200,10 @@ export function mapSupabaseRowToFirestorePost(
     content,
     featuredImage: (typeof row.featured_image === 'string' ? row.featured_image : '').trim(),
     featuredImageAlt: normalizeSingleSpaces(typeof row.featured_image_alt === 'string' ? row.featured_image_alt : ''),
-    categorySlug: (typeof row.category_slug === 'string' ? row.category_slug : '').trim().toLowerCase(),
+    categorySlug: normalizeCategorySlug(
+      typeof row.category_slug === 'string' ? row.category_slug : '',
+      typeof row.category_name === 'string' ? row.category_name : '',
+    ),
     categoryName: normalizeSingleSpaces(typeof row.category_name === 'string' ? row.category_name : ''),
     tagSlugs,
     tagNames,
@@ -1430,11 +1436,12 @@ async function loadPublicSeoSnapshotFromFirestore(
     for (const row of rows) {
       const f = row.document?.fields;
       if (!f) continue;
-      const slug = readStr(f, 'slug') || (row.document?.name?.split('/').pop() || '');
+      const rawSlug = readStr(f, 'slug') || (row.document?.name?.split('/').pop() || '');
+      const slug = normalizeCategorySlug(rawSlug, readStr(f, 'name', ''));
       if (!slug) continue;
       categories.push({
         id: slug,
-        name: normalizeSingleSpaces(readStr(f, 'name', slug)) || slug,
+        name: toTitleCase(normalizeSingleSpaces(readStr(f, 'name', slug)) || slug),
         slug,
         description: normalizeSingleSpaces(readStr(f, 'description', '')),
         displayOrder: readNum(f, 'displayOrder', 0),
@@ -1521,7 +1528,7 @@ async function loadPublicSeoSnapshotFromFirestore(
         content,
         featuredImage: readStr(f, 'featuredImage', '').trim(),
         featuredImageAlt: normalizeSingleSpaces(readStr(f, 'featuredImageAlt', '')),
-        categorySlug: readStr(f, 'categorySlug', '').trim().toLowerCase(),
+        categorySlug: normalizeCategorySlug(readStr(f, 'categorySlug', ''), readStr(f, 'categoryName', '')),
         categoryName: normalizeSingleSpaces(readStr(f, 'categoryName', '')),
         tagSlugs: readStrArray(f, 'tagSlugs'),
         tagNames: readStrArray(f, 'tagNames'),
@@ -1684,6 +1691,7 @@ export function buildRobotsTxt(_baseUrl?: string): string {
     'Allow: /api/media/',
     'Allow: /cdn-cgi/image/',
     'Disallow: /cdn-cgi/',
+    'Disallow: /admin',
     'Disallow: /admin/',
     'Disallow: /api/',
     '',
@@ -1693,6 +1701,7 @@ export function buildRobotsTxt(_baseUrl?: string): string {
     'Allow: /api/media/',
     'Allow: /cdn-cgi/image/',
     'Disallow: /cdn-cgi/',
+    'Disallow: /admin',
     'Disallow: /admin/',
     'Disallow: /api/',
     '',
@@ -1702,6 +1711,7 @@ export function buildRobotsTxt(_baseUrl?: string): string {
     'Allow: /api/media/',
     'Allow: /cdn-cgi/image/',
     'Disallow: /cdn-cgi/',
+    'Disallow: /admin',
     'Disallow: /admin/',
     'Disallow: /api/',
     '',
@@ -1711,6 +1721,7 @@ export function buildRobotsTxt(_baseUrl?: string): string {
     'Allow: /api/media/',
     'Allow: /cdn-cgi/image/',
     'Disallow: /cdn-cgi/',
+    'Disallow: /admin',
     'Disallow: /admin/',
     'Disallow: /api/',
     '',
@@ -1720,6 +1731,7 @@ export function buildRobotsTxt(_baseUrl?: string): string {
     'Allow: /api/media/',
     'Allow: /cdn-cgi/image/',
     'Disallow: /cdn-cgi/',
+    'Disallow: /admin',
     'Disallow: /admin/',
     'Disallow: /api/',
     '',
@@ -1734,7 +1746,6 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
   const staticUrls = [
     { path: '/', lastmod: snap.posts[0]?.updatedAtIso || todayIso, changefreq: 'hourly', priority: '1.0' },
     { path: '/latest', lastmod: snap.posts[0]?.updatedAtIso || todayIso, changefreq: 'hourly', priority: '0.9' },
-    { path: '/trending', lastmod: snap.posts[0]?.updatedAtIso || todayIso, changefreq: 'hourly', priority: '0.9' },
     { path: '/about', lastmod: todayIso, changefreq: 'monthly', priority: '0.6' },
     { path: '/editorial-policy', lastmod: todayIso, changefreq: 'monthly', priority: '0.6' },
     { path: '/contact', lastmod: todayIso, changefreq: 'monthly', priority: '0.5' },
@@ -1743,24 +1754,32 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
     { path: '/disclaimer', lastmod: todayIso, changefreq: 'monthly', priority: '0.4' },
   ];
 
-  const categoryUrls = snap.categories
-    .filter((cat) => Boolean(cat.slug && VALID_POST_SLUG_RE.test(cat.slug.trim().toLowerCase())))
-    .map((cat) => {
-      const catSlug = cat.slug.trim().toLowerCase();
-      return {
-        path: `/category/${encodeURIComponent(catSlug)}`,
-        lastmod: snap.posts.find((p) => p.categorySlug === catSlug)?.updatedAtIso || todayIso,
-        changefreq: 'daily',
-        priority: '0.8',
-      };
-    });
-
   const publishedPosts = snap.posts.filter((post) => {
     const status = typeof post.status === 'string' ? post.status.trim().toLowerCase() : '';
     if (status && status !== 'published') return false;
     const slug = typeof post.slug === 'string' ? post.slug.trim().toLowerCase() : '';
     return Boolean(slug && VALID_POST_SLUG_RE.test(slug) && !isSlugDeleted(slug));
   });
+
+  // Include only active categories that have at least 1 published post
+  const categoryUrls = snap.categories
+    .filter((cat) => {
+      const catSlug = (cat.slug || '').trim().toLowerCase();
+      if (!catSlug || !VALID_POST_SLUG_RE.test(catSlug)) return false;
+      return publishedPosts.some((p) => matchesCategorySlugOrName(p, catSlug, cat.name));
+    })
+    .map((cat) => {
+      const catSlug = cat.slug.trim().toLowerCase();
+      const latestInCat = publishedPosts.find((p) =>
+        matchesCategorySlugOrName(p, catSlug, cat.name),
+      );
+      return {
+        path: `/category/${encodeURIComponent(catSlug)}`,
+        lastmod: latestInCat?.updatedAtIso || latestInCat?.publishedAtIso || todayIso,
+        changefreq: 'daily',
+        priority: '0.8',
+      };
+    });
 
   const authorsSeen = new Map<string, string>();
   for (const post of publishedPosts) {
@@ -2191,14 +2210,16 @@ export function buildLlmsTxt(baseUrl: string, snap: PublicCatalogSnapshot): stri
     `- [About ${siteName}](${baseUrl}/about): Publication overview, mission, coverage desks, and editorial leadership.`,
     `- [Editorial Policy & Standards](${baseUrl}/editorial-policy): Primary-source verification, attribution rules, independence charter, and corrections policy.`,
     `- [Contact the Newsroom](${baseUrl}/contact): Press office, corrections desk, and editorial inquiries (${snap.settings.contactEmail}).`,
-    `- [Trending Index](${baseUrl}/trending): Rolling 10-day editorial showcase of high-impact global dispatches.`,
+    `- [Latest News](${baseUrl}/latest): Chronological archive of all published articles.`,
     '',
     '## Coverage Categories',
     '',
-    ...snap.categories.map(
-      (cat) =>
-        `- [${cat.name}](${baseUrl}/category/${cat.slug}): ${cat.description || `${cat.name} news and reporting.`}`,
-    ),
+    ...snap.categories
+      .filter((cat) => snap.posts.some((p) => matchesCategorySlugOrName(p, cat.slug, cat.name)))
+      .map(
+        (cat) =>
+          `- [${toTitleCase(cat.name)}](${baseUrl}/category/${cat.slug}): ${cat.description || `${toTitleCase(cat.name)} news and reporting.`}`,
+      ),
     '',
     '## Latest News Headlines',
     '',
@@ -2374,13 +2395,15 @@ export function resolveRouteHttpStatus(
   return 404;
 }
 
-function toPublicCategory(cat: FirestoreCategory): Category {
+function toPublicCategory(cat: FirestoreCategory, postCount?: number): Category {
+  const cleanSlug = normalizeCategorySlug(cat.slug, cat.name);
   return {
-    id: cat.id || cat.slug,
-    name: cat.name,
-    slug: cat.slug,
+    id: cat.id || cleanSlug,
+    name: toTitleCase(cat.name || cleanSlug.replace(/-/g, ' ')),
+    slug: cleanSlug,
     description: cat.description,
     displayOrder: cat.displayOrder,
+    ...(typeof postCount === 'number' ? { postCount } : {}),
   };
 }
 
@@ -2481,9 +2504,26 @@ function buildBootstrapFromSnapshot(
   snap: PublicCatalogSnapshot,
   articles: Article[],
 ): BootstrapData {
-  const categories = snap.categories.map(toPublicCategory);
+  // Compute published post count per category and hide empty categories from public nav/footer/ribbon
+  const activeCategories = snap.categories
+    .map((cat) => {
+      const count = articles.filter((a) => matchesCategorySlugOrName(a, cat.slug, cat.name)).length;
+      return toPublicCategory(cat, count);
+    })
+    .filter((cat) => (cat.postCount || 0) > 0);
+  const activeCatSlugs = new Set(activeCategories.map((c) => c.slug));
+
   const navigation: NavItem[] = snap.navigation
-    .filter((n) => !/^\/admin(?:\/|$)/i.test((n.href || '').trim()))
+    .filter((n) => {
+      const href = (n.href || '').trim();
+      if (/^\/admin(?:\/|$)/i.test(href)) return false;
+      const catMatch = href.match(/^\/category\/([^/?#]+)/i);
+      if (catMatch) {
+        const catSlug = normalizeCategorySlug(safeDecodeSegment(catMatch[1]));
+        if (!activeCatSlugs.has(catSlug)) return false;
+      }
+      return true;
+    })
     .map((n) => ({
       id: n.id,
       label: n.label,
@@ -2497,7 +2537,7 @@ function buildBootstrapFromSnapshot(
     siteName: snap.settings.siteName,
     tagline: snap.settings.tagline,
     logoText: snap.settings.logoText,
-    contactEmail: snap.settings.contactEmail,
+    contactEmail: sanitizePublicEmail(snap.settings.contactEmail),
     defaultSeoTitle: snap.settings.defaultSeoTitle,
     defaultSeoDescription: snap.settings.defaultSeoDescription,
     twitterHandle: snap.settings.twitterHandle,
@@ -2521,12 +2561,17 @@ function buildBootstrapFromSnapshot(
     if (s.endAtMs && s.endAtMs <= nowMs) return false;
     return true;
   });
+  const latestPublishedAtMs = articles.reduce(
+    (max, a) => Math.max(max, a.publishedAtMs || 0),
+    0,
+  );
   return {
     settings,
-    categories,
+    categories: activeCategories,
     navigation,
     breaking: articles.filter((a) => a.isBreaking).slice(0, 5),
     activeSponsors,
+    latestPublishedAtMs,
   };
 }
 
@@ -2637,19 +2682,28 @@ export function buildSsrPayloadForRequest(
     const items = activeTrending.slice((page - 1) * pageSize, page * pageSize);
     route = { kind: 'trending', sort, page, data: { items, total, page, totalPages } };
   } else if (pathname.startsWith('/category/')) {
-    const slug = safeDecodeSegment(pathname.replace('/category/', '').split('/')[0] || '').toLowerCase();
+    const slug = normalizeCategorySlug(safeDecodeSegment(pathname.replace('/category/', '').split('/')[0] || ''));
     const page = parsePageParam(params);
     const category = catMap.get(slug) || null;
     if (!category) {
       route = { kind: 'category', slug, page, data: null };
     } else {
-      const matching = published.filter((a) => a.categorySlug === slug);
+      const matching = published.filter((a) =>
+        matchesCategorySlugOrName(a, category.slug, category.name),
+      );
       const popular = [...matching].sort((a, b) => b.viewsCount - a.viewsCount).slice(0, 5);
       const pageSize = 9;
       const total = matching.length;
       const totalPages = Math.max(1, Math.ceil(total / pageSize));
       const items = matching.slice((page - 1) * pageSize, page * pageSize);
-      const data: CategoryDetailData = { category, items, popular, total, page, totalPages };
+      const data: CategoryDetailData = {
+        category: { ...category, postCount: total },
+        items,
+        popular,
+        total,
+        page,
+        totalPages,
+      };
       route = { kind: 'category', slug, page, data };
     }
   } else if (pathname.startsWith('/author/')) {
@@ -2881,14 +2935,19 @@ export function buildRouteHeadMetadata(
 
   // Category Route (/category/:slug)
   if (cleanPath.startsWith('/category/')) {
-    const slug = safeDecodeSegment(cleanPath.replace('/category/', '').split('/')[0]).toLowerCase();
-    const cat = snap.categories.find((c) => c.slug === slug);
+    const slug = normalizeCategorySlug(safeDecodeSegment(cleanPath.replace('/category/', '').split('/')[0] || ''));
+    const cat = snap.categories.find((c) => normalizeCategorySlug(c.slug, c.name) === slug);
     if (!cat) {
       return buildNotFoundSeo('category', slug, snap.settings, baseUrl);
     }
-    const firstPost = snap.posts.find((p) => p.categorySlug === slug);
+    const matchingPosts = snap.posts.filter((p) =>
+      matchesCategorySlugOrName(p, cat.slug, cat.name),
+    );
+    const firstPost = matchingPosts[0];
     return buildCategorySeo(cat, {
       page,
+      total: matchingPosts.length,
+      noIndex: matchingPosts.length === 0,
       leadArticle: firstPost
         ? { title: firstPost.title, featuredImage: firstPost.featuredImage }
         : null,
@@ -3057,8 +3116,10 @@ export function injectFallbackCanonicalIntoHtml(html: string, reqPath: string): 
   }
 
   const additions = [`<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`];
-  if (isAdminRoute || isSearchRoute) {
-    additions.push('<meta name="robots" content="noindex,follow" />');
+  if (isAdminRoute) {
+    additions.push('<meta name="robots" content="noindex, nofollow" />');
+  } else if (isSearchRoute) {
+    additions.push('<meta name="robots" content="noindex, follow" />');
   }
   return out.replace('</head>', `    ${additions.join('\n    ')}\n  </head>`);
 }
@@ -3123,8 +3184,9 @@ export async function injectSeoIntoHtml(
     `<meta name="twitter:image" content="${escapeHtmlAttr(meta.twitterImage)}" />`,
   ];
 
-  if (meta.noIndex) {
-    headAdditions.push('<meta name="robots" content="noindex,follow" />');
+  if (meta.noIndex || meta.robotsContent) {
+    const robotsValue = meta.robotsContent || 'noindex, follow';
+    headAdditions.push(`<meta name="robots" content="${escapeHtmlAttr(robotsValue)}" />`);
   }
 
   if (twitterSite) {

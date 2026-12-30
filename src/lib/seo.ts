@@ -1,7 +1,9 @@
 import {
   normalizeSingleSpaces,
+  PUBLIC_EDITORIAL_EMAIL,
   resolvePublicAuthor,
   stripHtmlToPlainText,
+  toTitleCase,
   truncateAtWordBoundary,
 } from './sharedUtils.ts';
 import type { Article, Category, SiteSettings } from '../types/news.ts';
@@ -44,6 +46,7 @@ export interface SeoMetadata {
   author?: string;
   tags?: string[];
   noIndex?: boolean;
+  robotsContent?: string;
   schemaData?: Record<string, unknown> | Record<string, unknown>[];
 }
 
@@ -432,12 +435,15 @@ function buildOrgSchema(
   settings?: Partial<SiteSettings> | null,
 ): Record<string, unknown> {
   const sameAs = buildSocialSameAs(settings);
+  const rawEmail = normalizeSingleSpaces(settings?.contactEmail).toLowerCase();
+  const email = rawEmail && rawEmail !== 'aribashbz@gmail.com' ? rawEmail : PUBLIC_EDITORIAL_EMAIL;
   return {
     '@context': 'https://schema.org',
-    '@type': 'NewsMediaOrganization',
+    '@type': 'Organization',
     name: siteName,
     url: origin,
     description,
+    email,
     logo: {
       '@type': 'ImageObject',
       url: `${origin}${DEFAULT_OG_IMAGE_PATH}`,
@@ -445,7 +451,7 @@ function buildOrgSchema(
       height: 321,
     },
     publishingPrinciples: `${origin}/editorial-policy`,
-    ...(sameAs.length > 0 ? { sameAs } : {}),
+    sameAs,
   };
 }
 
@@ -464,6 +470,7 @@ function finalizeMetadata(input: {
   author?: string;
   tags?: string[];
   noIndex?: boolean;
+  robotsContent?: string;
   schemaData?: Record<string, unknown> | Record<string, unknown>[];
 }): SeoMetadata {
   const canonicalPath = normalizeCanonicalPath(input.canonicalPath);
@@ -493,6 +500,7 @@ function finalizeMetadata(input: {
     ...(input.author ? { author: input.author } : {}),
     ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {}),
     ...(input.noIndex ? { noIndex: true } : {}),
+    ...(input.robotsContent ? { robotsContent: input.robotsContent } : {}),
     ...(input.schemaData ? { schemaData: input.schemaData } : {}),
   };
 }
@@ -513,22 +521,22 @@ export function buildHomeSeo(
 
   const preferredTitle =
     !rawDefaultTitle || rawDefaultTitle === LEGACY_HOME_TITLE
-      ? `Global News, Breaking Stories & Trends — ${siteName}`
+      ? `Pakistan News, Economy, Policy & Global Trends — ${siteName}`
       : rawDefaultTitle;
 
   const title = optimizeSeoTitle(preferredTitle, {
     siteName,
-    qualifiers: ['Global News & Trends', 'Breaking Reporting', 'World & Tech News'],
+    qualifiers: ['Pakistan & Global News', 'Economy & Policy', 'Technology Trends'],
   });
 
   const preferredDesc =
     !rawDefaultDesc || rawDefaultDesc === LEGACY_HOME_DESC
-      ? `Explore breaking global news, verified investigations, and in-depth reporting across world affairs, technology, business, and culture on ${siteName}.`
+      ? `Independent digital newsroom covering Pakistan affairs, economy, policy, technology, and major global trends with clear sourcing on ${siteName}.`
       : rawDefaultDesc;
 
   const description = optimizeSeoDescription(preferredDesc, {
     contextAdditions: [
-      `Follow verified breaking dispatches, trending investigations, and global desk analysis on ${siteName}.`,
+      `Follow Pakistan policy guides, market updates, and major international news on ${siteName}.`,
     ],
   });
 
@@ -751,7 +759,7 @@ export function buildArticleSeo(
     origin,
     optimizeSeoDescription(settings?.defaultSeoDescription, {
       contextAdditions: [
-        `Independent international newsroom delivering verified reporting and investigative depth on ${siteName}.`,
+        `Independent digital newsroom covering Pakistan affairs, economy, policy, technology, and major global trends on ${siteName}.`,
       ],
     }),
     settings,
@@ -775,11 +783,39 @@ export function buildArticleSeo(
   });
 }
 
+const CATEGORY_META_DESCRIPTIONS: Record<string, string> = {
+  world:
+    'Major international news, diplomacy, geopolitical shifts, and global economic developments analyzed with clear context.',
+  pakistan:
+    'Pakistan news covering national policy, taxes, energy, solar regulations, economy, governance, and public-interest guides.',
+  politics:
+    'Political developments, parliamentary policy, elections, and regulatory decisions across Pakistan and major global capitals.',
+  business:
+    'Business and economy reporting on markets, trade, inflation, taxation, energy costs, and consumer finance trends.',
+  technology:
+    'Technology news covering AI tools, software, cybersecurity, digital infrastructure, smartphones, and consumer tech guides.',
+  science:
+    'Science reporting covering space exploration, research breakthroughs, physics, and evidence-based explainers.',
+  sports:
+    'Sports coverage featuring Pakistan cricket, international tournaments, football highlights, schedules, and match analysis.',
+  entertainment:
+    'Entertainment news spanning cinema, streaming releases, television, music, and cultural trends.',
+  health:
+    'Public health updates, medical guidance, nutrition research, and healthcare policy developments.',
+  lifestyle:
+    'Practical lifestyle guides, consumer advice, urban living, travel, and cultural features.',
+  education:
+    'Education policy, scholarships, university admissions, exam updates, and skills development reporting.',
+  environment:
+    'Climate change, renewable energy, solar policy, smog monitoring, water resources, and sustainability reporting.',
+};
+
 export function buildCategorySeo(
   category: Pick<Category, 'name' | 'slug' | 'description'>,
   options?: {
     page?: number;
     total?: number;
+    noIndex?: boolean;
     leadArticle?: Pick<Article, 'title' | 'featuredImage'> | null;
     settings?: Partial<SiteSettings> | null;
     origin?: string;
@@ -788,39 +824,42 @@ export function buildCategorySeo(
   const origin = getCanonicalOrigin(options?.origin);
   const siteName = normalizeSingleSpaces(options?.settings?.siteName) || 'Trend Khabar';
   const page = Math.max(1, options?.page || 1);
-  const catName = normalizeSingleSpaces(category.name) || category.slug;
-  const canonicalPath = page > 1 ? `/category/${category.slug}?page=${page}` : `/category/${category.slug}`;
+  const catSlug = category.slug.trim().toLowerCase();
+  const catName = toTitleCase(category.name || catSlug.replace(/-/g, ' ')) || catSlug;
+  const canonicalPath = page > 1 ? `/category/${catSlug}?page=${page}` : `/category/${catSlug}`;
   const canonicalUrl = `${origin}${canonicalPath}`;
+  const isEmpty = options?.noIndex === true || (typeof options?.total === 'number' && options.total === 0);
 
   const rawTitle =
     page > 1
-      ? `${catName} News & Analysis — Page ${page} | ${siteName}`
-      : `${catName} News, Global Reports & Updates — ${siteName}`;
+      ? `${catName} News & Reports — Page ${page} | ${siteName}`
+      : `${catName} News & Reports — ${siteName}`;
 
   const title = optimizeSeoTitle(rawTitle, {
     siteName,
     qualifiers:
       page > 1
-        ? [`Page ${page} Archive`, `${catName} Reports`, 'Latest Updates']
-        : ['Breaking News & Analysis', 'Latest Dispatches & Reports', 'Top Stories'],
+        ? [`Page ${page} Archive`, `${catName} Reports`]
+        : ['Latest Updates', 'Reports & Guides'],
   });
 
+  const uniqueCatDesc =
+    CATEGORY_META_DESCRIPTIONS[catSlug] ||
+    normalizeSingleSpaces(category.description) ||
+    `Read ${catName} news, policy explainers, and in-depth reports on ${siteName}.`;
   const leadHeadline = normalizeSingleSpaces(options?.leadArticle?.title);
   const pageContext =
     page > 1
-      ? `Browse page ${page} of the ${catName} news archive on ${siteName} with verified dispatches, analysis, and key investigative updates.`
-      : `Explore latest ${catName.toLowerCase()} news, breaking dispatches, and expert desk analysis from global correspondents on ${siteName}.`;
+      ? `Browse page ${page} of the ${catName} news archive on ${siteName}. ${uniqueCatDesc}`
+      : uniqueCatDesc;
 
-  const description = optimizeSeoDescription(
-    page > 1 ? pageContext : normalizeSingleSpaces(category.description),
-    {
-      secondaryText: page > 1 ? normalizeSingleSpaces(category.description) : pageContext,
-      contextAdditions: [
-        leadHeadline ? `Featured coverage includes ${leadHeadline}.` : '',
-        `Follow verified ${catName.toLowerCase()} updates and investigative features on ${siteName}.`,
-      ],
-    },
-  );
+  const description = optimizeSeoDescription(pageContext, {
+    secondaryText: page > 1 ? normalizeSingleSpaces(category.description) : undefined,
+    contextAdditions: [
+      leadHeadline ? `Featured story: ${leadHeadline}.` : '',
+      `Updated ${catName.toLowerCase()} coverage on ${siteName}.`,
+    ],
+  });
 
   const schemaData = [
     {
@@ -836,7 +875,7 @@ export function buildCategorySeo(
       '@type': 'BreadcrumbList',
       itemListElement: [
         { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
-        { '@type': 'ListItem', position: 2, name: catName, item: `${origin}/category/${category.slug}` },
+        { '@type': 'ListItem', position: 2, name: catName, item: `${origin}/category/${catSlug}` },
       ],
     },
   ];
@@ -850,6 +889,8 @@ export function buildCategorySeo(
     siteName,
     origin,
     twitterSite: options?.settings?.twitterHandle,
+    noIndex: isEmpty,
+    robotsContent: isEmpty ? 'noindex, follow' : undefined,
     schemaData,
   });
 }
@@ -860,6 +901,8 @@ export function buildAuthorSeo(
     slug: string;
     bio?: string;
     photo?: string;
+    jobTitle?: string;
+    sameAs?: string[];
   },
   options?: {
     page?: number;
@@ -906,7 +949,22 @@ export function buildAuthorSeo(
     },
   );
 
+  const authorJobTitle = normalizeSingleSpaces(author.jobTitle);
+  const authorSameAs = Array.isArray(author.sameAs)
+    ? author.sameAs.filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
+    : [];
+  const personEntity: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'Person',
+    name: authorName,
+    url: `${origin}/author/${author.slug}`,
+    description: normalizeSingleSpaces(author.bio) || description,
+    ...(authorJobTitle ? { jobTitle: authorJobTitle } : {}),
+    ...(authorSameAs.length > 0 ? { sameAs: authorSameAs } : {}),
+    worksFor: { '@type': 'Organization', name: siteName, url: origin },
+  };
   const schemaData = [
+    personEntity,
     {
       '@context': 'https://schema.org',
       '@type': 'ProfilePage',
@@ -915,8 +973,6 @@ export function buildAuthorSeo(
         '@type': 'Person',
         name: authorName,
         url: `${origin}/author/${author.slug}`,
-        description: normalizeSingleSpaces(author.bio) || description,
-        worksFor: { '@type': 'NewsMediaOrganization', name: siteName, url: origin },
       },
     },
     {
@@ -1164,6 +1220,7 @@ export function buildSearchSeo(options?: {
     origin,
     twitterSite: options?.settings?.twitterHandle,
     noIndex: true,
+    robotsContent: 'noindex, follow',
     schemaData: [buildOrgSchema(siteName, origin, description, options?.settings)],
   });
 }
@@ -1175,16 +1232,18 @@ export function buildStaticPageSeo(
 ): SeoMetadata {
   const origin = getCanonicalOrigin(fallbackOrigin);
   const siteName = normalizeSingleSpaces(settings?.siteName) || 'Trend Khabar';
-  const contactEmail = normalizeSingleSpaces(settings?.contactEmail) || 'Admin@trendkhabar.com';
+  const rawContact = normalizeSingleSpaces(settings?.contactEmail).toLowerCase();
+  const contactEmail =
+    rawContact && rawContact !== 'aribashbz@gmail.com' ? rawContact : PUBLIC_EDITORIAL_EMAIL;
 
   const specs: Record<
     StaticPageSlug,
     { rawTitle: string; rawDescription: string; qualifiers: string[] }
   > = {
     about: {
-      rawTitle: `Independent Global Newsroom & Mission — About ${siteName}`,
-      rawDescription: `Learn about ${siteName}'s independent digital newsroom mission, global coverage desks, single-publisher accountability, and 10-day trending editorial model.`,
-      qualifiers: ['About Us', 'Global Journalism'],
+      rawTitle: `About ${siteName} — Independent Digital Newsroom`,
+      rawDescription: `Learn about ${siteName}, an independent digital newsroom covering Pakistan affairs, economy, policy, technology, and major global trends.`,
+      qualifiers: ['About Us', 'Editorial Mission'],
     },
     'editorial-policy': {
       rawTitle: `Editorial Policy, Fact-Checking & Standards — ${siteName}`,
@@ -1318,6 +1377,7 @@ export function buildNotFoundSeo(
     origin,
     twitterSite: settings?.twitterHandle,
     noIndex: true,
+    robotsContent: 'noindex, follow',
     schemaData: [buildOrgSchema(siteName, origin, description, settings)],
   });
 }
@@ -1343,5 +1403,6 @@ export function buildAdminSeo(sectionTitle: string, rawDescription: string): Seo
     siteName,
     origin,
     noIndex: true,
+    robotsContent: 'noindex, nofollow',
   });
 }

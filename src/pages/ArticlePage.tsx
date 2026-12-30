@@ -412,21 +412,17 @@ export function ArticlePage({
               <Link to="/" className="hover:text-[#F62970] transition-colors">
                 Home
               </Link>
-              <span aria-hidden="true" className="text-black/20">/</span>
               {article.category && (
                 <>
+                  <span aria-hidden="true" className="text-black/20">/</span>
                   <Link
                     to={`/category/${article.category.slug}`}
                     className="text-[#F62970] hover:underline"
                   >
                     {article.category.name}
                   </Link>
-                  <span aria-hidden="true" className="text-black/20">/</span>
                 </>
               )}
-              <span className="truncate font-semibold normal-case tracking-normal text-[#17152B]">
-                {article.title}
-              </span>
             </nav>
 
             {/* Kicker badges */}
@@ -502,10 +498,14 @@ export function ArticlePage({
                       <Clock className="w-3.5 h-3.5 text-[#F62970]" />
                       {article.readingTimeMinutes} min read
                     </span>
-                    <span aria-hidden="true" className="text-black/20">·</span>
-                    <span className="font-tabular font-semibold">
-                      {article.viewsCount.toLocaleString('en-US')} reads
-                    </span>
+                    {article.viewsCount >= 500 && (
+                      <>
+                        <span aria-hidden="true" className="text-black/20">·</span>
+                        <span className="font-tabular font-semibold">
+                          {article.viewsCount.toLocaleString('en-US')} reads
+                        </span>
+                      </>
+                    )}
                   </div>
               </div>
 
@@ -596,17 +596,21 @@ export function ArticlePage({
               )}
 
               {article.tags && article.tags.length > 0 && (
-                <div className="mt-12 pt-6 border-t border-black/8 flex flex-wrap items-center gap-2 text-xs font-bold text-[#777489]">
-                  <span className="text-[#17152B] mr-1">Topics:</span>
-                  {article.tags.map((t) => (
-                    <Link
-                      key={t.id}
-                      to={`/search?tag=${encodeURIComponent(t.slug)}`}
-                      className="px-3 py-1 rounded-full bg-white border border-black/8 text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] transition-colors"
-                    >
-                      #{t.name}
-                    </Link>
-                  ))}
+                <div className="mt-12 pt-6 border-t border-black/8 flex flex-wrap items-center gap-2.5 text-xs font-semibold text-[#777489]">
+                  <span className="text-[#17152B] font-bold mr-0.5">Topics:</span>
+                  {article.tags.map((t) => {
+                    const cleanTag = t.name.replace(/^#+/, '').trim();
+                    if (!cleanTag) return null;
+                    return (
+                      <Link
+                        key={t.id}
+                        to={`/search?tag=${encodeURIComponent(t.slug)}`}
+                        className="inline-flex items-center px-3 py-1.5 rounded-full bg-white border border-black/10 text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] transition-colors whitespace-nowrap"
+                      >
+                        #{cleanTag}
+                      </Link>
+                    );
+                  })}
                 </div>
               )}
 

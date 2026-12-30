@@ -263,7 +263,7 @@ async function main(): Promise<void> {
       assert.match(html, /SSR Crawlable News Article Headline/);
       assert.match(html, /<h1[\s>]/);
       assert.match(html, /"@type":"NewsArticle"/);
-      assert.match(html, /"@type":"NewsMediaOrganization"/);
+      assert.match(html, /"@type":"Organization"/);
       assert.match(html, /"@type":"BreadcrumbList"/);
       assert.match(html, /property="og:type" content="article"/);
       assert.doesNotMatch(html, /<meta name="robots" content="noindex/);

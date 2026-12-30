@@ -1473,7 +1473,9 @@ async function startServer() {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': isAdmin ? 'no-store, private' : 'no-store',
         };
-        if (httpStatus === 404 || httpStatus === 410) {
+        if (isAdmin) {
+          devHeaders['X-Robots-Tag'] = 'noindex, nofollow';
+        } else if (httpStatus === 404 || httpStatus === 410) {
           devHeaders['X-Robots-Tag'] = 'noindex, follow';
         }
         res
@@ -1551,14 +1553,16 @@ async function startServer() {
         if (shouldCacheResponse && snap) {
           const etag = `W/"${snap.fetchedAtMs}-${Buffer.from(normalizedKey).toString('base64url').slice(0, 16)}"`;
           headers['ETag'] = etag;
-          headers['Cache-Control'] = 'public, max-age=0, s-maxage=60, stale-while-revalidate=120, must-revalidate';
+          headers['Cache-Control'] = 'public, max-age=0, s-maxage=30, stale-while-revalidate=60, must-revalidate';
           if (req.headers['if-none-match'] === etag) {
             res.status(304).set(headers).end();
             return;
           }
         } else {
           headers['Cache-Control'] = isAdmin ? 'no-store, private' : 'no-store';
-          if (httpStatus === 404 || httpStatus === 410) {
+          if (isAdmin) {
+            headers['X-Robots-Tag'] = 'noindex, nofollow';
+          } else if (httpStatus === 404 || httpStatus === 410) {
             headers['X-Robots-Tag'] = 'noindex, follow';
           }
         }

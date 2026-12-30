@@ -100,9 +100,20 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
   const socialYouTubeUrl = safeExternalUrl(socialLinks.youtube);
 
   const referenceNowMs = ssrData?.nowMs ?? Date.now();
-  const todayFormatted = formatEditorialFullDate(referenceNowMs);
-  const currentYear = new Date(referenceNowMs).getUTCFullYear();
+  const [clientNowMs, setClientNowMs] = useState<number>(referenceNowMs);
+  useEffect(() => {
+    setClientNowMs(Date.now());
+  }, [pathname]);
+  const todayFormatted = formatEditorialFullDate(clientNowMs);
+  const currentYear = new Date(clientNowMs).getUTCFullYear();
   const cleanSiteName = normalizeSingleSpaces(settings?.siteName) || 'Trend Khabar';
+
+  const latestPublishedAtMs =
+    bootstrap?.latestPublishedAtMs ||
+    breaking.reduce((max, a) => Math.max(max, a.publishedAtMs || 0), 0);
+  const hasRecentUpdate24h =
+    latestPublishedAtMs > 0 && clientNowMs - latestPublishedAtMs <= 24 * 60 * 60 * 1000;
+  const hasSocialLinks = Boolean(socialXUrl || socialLinkedInUrl || socialYouTubeUrl);
 
   const isHome = pathname === '/';
 
@@ -111,14 +122,16 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
       {/* 1. Top Aurora Information Bar */}
       <div className="tk-ticker-bar bg-[#100B24] border-b border-white/8 text-white text-xs relative z-50">
         <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-10 h-10 flex items-center justify-between gap-4">
-          {/* Left: Live Updates pill + Ticker headlines */}
+          {/* Left: Breaking/Latest pill + Ticker headlines */}
           <div className="flex items-center gap-3 overflow-hidden min-w-0">
             <Link
-              to="/trending"
+              to="/latest"
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F62970] text-white text-[11px] font-bold tracking-wide shadow-sm shadow-[#F62970]/50 shrink-0 hover:brightness-110 transition-all"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-              <span>Live Updates</span>
+              {hasRecentUpdate24h && (
+                <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+              )}
+              <span>{hasRecentUpdate24h ? 'Live Updates' : 'Latest News'}</span>
             </Link>
 
             {/* Desktop Ticker with Separators */}
@@ -147,7 +160,7 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
               </div>
             ) : (
               <span className="hidden md:inline truncate text-white/70 text-[13px] font-medium">
-                {settings?.tickerText?.trim() || 'Independent global reporting & verified newsroom dispatches'}
+                {settings?.tickerText?.trim() || 'Pakistan affairs, economy, policy, technology, and major global trends'}
               </span>
             )}
 
@@ -163,7 +176,7 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
                 </Link>
               ) : (
                 <span className="text-white/75">
-                  {settings?.tickerText?.trim() || 'Verified global reporting'}
+                  {settings?.tickerText?.trim() || 'Pakistan & global newsroom'}
                 </span>
               )}
             </div>
@@ -285,15 +298,15 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
                   <div className="py-2 space-y-2 text-xs">
                     <p className="text-white/90 font-medium">
                       {categories.length > 0
-                        ? `Live reporting active across ${categories.length} coverage ${categories.length === 1 ? 'desk' : 'desks'}.`
-                        : 'Verified reporting from the Trend Khabar newsroom.'}
+                        ? `Active coverage across ${categories.length} ${categories.length === 1 ? 'desk' : 'desks'}.`
+                        : 'Independent reporting from the Trend Khabar newsroom.'}
                     </p>
                     <Link
-                      to="/trending"
+                      to="/latest"
                       onClick={() => setNotificationsOpen(false)}
                       className="inline-block text-[#F62970] hover:underline font-bold text-[11px]"
                     >
-                      View 10-Day Trending Index →
+                      Browse Latest Articles →
                     </Link>
                   </div>
                 </div>
@@ -444,7 +457,7 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
               </Link>
               <p className="text-[15px] text-white/70 leading-relaxed max-w-sm">
                 {settings?.footerAbout ||
-                  'An independent digital newsroom delivering verifiable international reporting, high-impact investigative depth, and 10-day trending dispatches.'}
+                  'An independent digital newsroom covering Pakistan affairs, economy, policy, technology, and major global trends with clear sourcing and practical context.'}
               </p>
               <div className="text-sm text-white/60">
                 Editorial Desk:{' '}
@@ -502,55 +515,52 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
               </ul>
             </div>
 
-            {/* Col 4: Connect & Admin */}
-            <div className="md:col-span-2">
-              <h3 className="text-xs font-bold uppercase tracking-[0.16em] text-[#F62970] mb-5">
-                Connect & Admin
-              </h3>
-              <ul className="space-y-3 text-sm">
-                {socialXUrl && (
-                  <li>
-                    <a
-                      href={socialXUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-white/70 hover:text-white transition-colors"
-                    >
-                      X (Twitter)
-                    </a>
-                  </li>
-                )}
-                {socialLinkedInUrl && (
-                  <li>
-                    <a
-                      href={socialLinkedInUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-white/70 hover:text-white transition-colors"
-                    >
-                      LinkedIn
-                    </a>
-                  </li>
-                )}
-                {socialYouTubeUrl && (
-                  <li>
-                    <a
-                      href={socialYouTubeUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-white/70 hover:text-white transition-colors"
-                    >
-                      YouTube
-                    </a>
-                  </li>
-                )}
-                <li>
-                  <Link to="/admin" className="text-white/70 hover:text-white transition-colors">
-                    Admin Login
-                  </Link>
-                </li>
-              </ul>
-            </div>
+            {/* Col 4: Connect (only shown when real social links are configured; Admin Login intentionally removed) */}
+            {hasSocialLinks && (
+              <div className="md:col-span-2">
+                <h3 className="text-xs font-bold uppercase tracking-[0.16em] text-[#F62970] mb-5">
+                  Connect
+                </h3>
+                <ul className="space-y-3 text-sm">
+                  {socialXUrl && (
+                    <li>
+                      <a
+                        href={socialXUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-white/70 hover:text-white transition-colors"
+                      >
+                        X (Twitter)
+                      </a>
+                    </li>
+                  )}
+                  {socialLinkedInUrl && (
+                    <li>
+                      <a
+                        href={socialLinkedInUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-white/70 hover:text-white transition-colors"
+                      >
+                        LinkedIn
+                      </a>
+                    </li>
+                  )}
+                  {socialYouTubeUrl && (
+                    <li>
+                      <a
+                        href={socialYouTubeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-white/70 hover:text-white transition-colors"
+                      >
+                        YouTube
+                      </a>
+                    </li>
+                  )}
+                </ul>
+              </div>
+            )}
           </div>
 
           {/* Bottom Copyright and Legal */}

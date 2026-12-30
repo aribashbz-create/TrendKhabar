@@ -5,6 +5,7 @@ export interface Category {
   description: string;
   displayOrder: number;
   createdAt?: string;
+  postCount?: number;
 }
 
 export interface Tag {
@@ -128,6 +129,7 @@ export interface BootstrapData {
   categories: Category[];
   breaking: Article[];
   activeSponsors?: SponsorBanner[];
+  latestPublishedAtMs?: number;
 }
 
 export interface HomeData {

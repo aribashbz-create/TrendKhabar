@@ -50,9 +50,12 @@ import {
   cleanImageCaption,
   DEFAULT_PUBLIC_AUTHOR,
   isGenericAdminAuthor,
+  matchesCategorySlugOrName,
+  normalizeCategorySlug,
   normalizeSingleSpaces,
   normalizeTagList,
   resolvePublicAuthor,
+  toTitleCase,
 } from './sharedUtils.ts';
 import {
   appendContextualLinksToBodyHtml,
@@ -147,25 +150,21 @@ function toSafeId(raw: string): string {
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   id: 'site',
   siteName: 'Trend Khabar',
-  tagline: 'Independent Global Journalism & Trending Investigations',
+  tagline: 'Pakistan Affairs, Economy, Policy, Technology & Global Trends',
   logoText: 'Trend Khabar',
   contactEmail: PUBLIC_EDITORIAL_EMAIL,
-  defaultSeoTitle: 'Global News, Breaking Stories & Trends — Trend Khabar',
+  defaultSeoTitle: 'Pakistan News, Economy, Policy & Global Trends — Trend Khabar',
   defaultSeoDescription:
-    'Explore breaking global news, verified investigations, and in-depth reporting across world affairs, technology, business, and culture on Trend Khabar.',
-  twitterHandle: '@trendkhabar',
+    'Independent digital newsroom covering Pakistan affairs, economy, policy, technology, and major global trends with primary-source context on Trend Khabar.',
+  twitterHandle: '',
   commentsEnabled: false,
   newsletterHeading: 'The Morning Dispatch',
   newsletterSubheading:
-    'Essential global reporting and trending investigations delivered every weekday morning.',
+    'Key Pakistan policy, economy, technology, and global trend briefings delivered when major stories break.',
   tickerText: '',
   footerAbout:
-    'An independent international newsroom dedicated to verifiable reporting, investigative depth, and clear daily coverage of global affairs.',
-  socialLinksJson: JSON.stringify({
-    x: 'https://x.com',
-    linkedin: 'https://linkedin.com',
-    youtube: 'https://youtube.com',
-  }),
+    'An independent digital newsroom covering Pakistan affairs, economy, policy, technology, and major global trends with clear sourcing and practical context.',
+  socialLinksJson: '{}',
   ga4MeasurementId: '',
   gscVerificationTag: '',
   gscSiteUrl: 'https://www.trendkhabar.com/',
@@ -184,7 +183,7 @@ export const DEFAULT_CATEGORIES_SEED: {
     name: 'World',
     slug: 'world',
     description:
-      'International diplomacy, geopolitical shifts, and cross-border reporting from global bureaus.',
+      'Major international developments, diplomacy, trade, and geopolitical trends analyzed for readers.',
     displayOrder: 1,
   },
   {
@@ -377,11 +376,12 @@ function hydrateArticle(
   const remainingHours = isTrendingActive ? Math.ceil(diffMs / (60 * 60 * 1000)) : 0;
   const remainingDays = isTrendingActive ? Math.ceil(diffMs / DAY_MS) : 0;
 
-  const categoryObj: Category | null = raw.categorySlug
-    ? catLookup.get(raw.categorySlug) || {
-        id: raw.categorySlug,
-        name: raw.categoryName || raw.categorySlug,
-        slug: raw.categorySlug,
+  const normalizedCatSlug = normalizeCategorySlug(raw.categorySlug, raw.categoryName);
+  const categoryObj: Category | null = normalizedCatSlug
+    ? catLookup.get(normalizedCatSlug) || {
+        id: normalizedCatSlug,
+        name: toTitleCase(raw.categoryName || normalizedCatSlug.replace(/-/g, ' ')),
+        slug: normalizedCatSlug,
         description: '',
         displayOrder: 0,
       }
@@ -413,9 +413,9 @@ function hydrateArticle(
     content: raw.content,
     featuredImage: normalizeAssetUrl(raw.featuredImage),
     featuredImageAlt: cleanImageCaption(raw.featuredImageAlt),
-    categoryId: raw.categorySlug || null,
-    categorySlug: raw.categorySlug || '',
-    categoryName: normalizeSingleSpaces(raw.categoryName || ''),
+    categoryId: normalizedCatSlug || null,
+    categorySlug: normalizedCatSlug,
+    categoryName: toTitleCase(normalizeSingleSpaces(raw.categoryName || categoryObj?.name || '')),
     authorUid: raw.authorUid,
     authorName: resolvedAuthor.name,
     authorEmail: raw.authorEmail,
@@ -453,7 +453,7 @@ function sortByPublishedDesc(a: Article, b: Article): number {
   return (b.publishedAtMs || 0) - (a.publishedAtMs || 0);
 }
 
-const PUBLIC_READ_CACHE_TTL_MS = 5 * 60_000;
+const PUBLIC_READ_CACHE_TTL_MS = 60_000;
 
 interface TimedCache<T> {
   value: T;
@@ -958,28 +958,58 @@ export async function getPublicBootstrap(options?: {
   }
 
   let breaking: Article[] = [];
+  let published: Article[] = [];
   try {
-    const published = await fetchPublishedPosts(catMap, settings, forceRefresh);
+    published = await fetchPublishedPosts(catMap, settings, forceRefresh);
     breaking = published.filter((a) => a.isBreaking).slice(0, 5);
   } catch {
     breaking = [];
+    published = [];
   }
+
+  const baseCategories =
+    categoriesList.length > 0
+      ? categoriesList
+      : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug }));
+
+  const activeCategories = baseCategories
+    .map((cat) => {
+      const slug = normalizeCategorySlug(cat.slug, cat.name);
+      const count = published.filter((a) => matchesCategorySlugOrName(a, slug, cat.name)).length;
+      return { ...cat, slug, name: toTitleCase(cat.name || slug.replace(/-/g, ' ')), postCount: count };
+    })
+    .filter((cat) => (cat.postCount || 0) > 0);
+  const activeCatSlugs = new Set(activeCategories.map((c) => c.slug));
+
+  const baseNavigation =
+    navList.length > 0
+      ? navList
+      : DEFAULT_NAVIGATION_SEED.map((n) => ({ ...n, isActive: true }));
+  const filteredNavigation = baseNavigation.filter((n) => {
+    const href = (n.href || '').trim();
+    if (/^\/admin(?:\/|$)/i.test(href)) return false;
+    const catMatch = href.match(/^\/category\/([^/?#]+)/i);
+    if (catMatch) {
+      const catSlug = normalizeCategorySlug(decodeURIComponent(catMatch[1]));
+      if (!activeCatSlugs.has(catSlug)) return false;
+    }
+    return true;
+  });
 
   const activeSponsors =
     sponsorsResult.status === 'fulfilled' ? sponsorsResult.value : [];
+  const latestPublishedAtMs = published.reduce(
+    (max, a) => Math.max(max, a.publishedAtMs || 0),
+    0,
+  );
 
   return {
     settings,
-    categories:
-      categoriesList.length > 0
-        ? categoriesList
-        : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug })),
-    navigation:
-      navList.length > 0
-        ? navList
-        : DEFAULT_NAVIGATION_SEED.map((n) => ({ ...n, isActive: true })),
+    categories: activeCategories,
+    navigation: filteredNavigation,
     breaking,
     activeSponsors,
+    latestPublishedAtMs,
   };
 }
 
@@ -1074,7 +1104,7 @@ export async function getCategoryArticles(opts: {
   page?: number;
   limit?: number;
 }) {
-  const cleanSlug = opts.slug.trim().toLowerCase();
+  const cleanSlug = normalizeCategorySlug(opts.slug);
   const { map: catMap } = await fetchCategoriesMap();
   let category: Category | null = catMap.get(cleanSlug) || null;
 
@@ -1088,7 +1118,9 @@ export async function getCategoryArticles(opts: {
   if (!category) return null;
 
   const published = await fetchPublishedPosts(catMap);
-  const matching = published.filter((a) => a.categorySlug === cleanSlug);
+  const matching = published.filter((a) =>
+    matchesCategorySlugOrName(a, category!.slug, category!.name),
+  );
   const popular = [...matching].sort((a, b) => b.viewsCount - a.viewsCount).slice(0, 5);
 
   const pageSize = opts.limit || 9;
@@ -1097,7 +1129,14 @@ export async function getCategoryArticles(opts: {
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const items = matching.slice((page - 1) * pageSize, page * pageSize);
 
-  return { category, items, popular, total, page, totalPages };
+  return {
+    category: { ...category, name: toTitleCase(category.name), postCount: total },
+    items,
+    popular,
+    total,
+    page,
+    totalPages,
+  };
 }
 
 export async function getAuthorArticles(opts: {

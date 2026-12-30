@@ -1660,18 +1660,20 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           status: 304,
           headers: {
             ETag: etag,
-            'Cache-Control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=120, must-revalidate',
+            'Cache-Control': 'public, max-age=0, s-maxage=30, stale-while-revalidate=60, must-revalidate',
             ...securityHeaders,
           },
         });
       }
       headers.set('ETag', etag);
-      headers.set('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=120, must-revalidate');
-      headers.set('CDN-Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+      headers.set('Cache-Control', 'public, max-age=0, s-maxage=30, stale-while-revalidate=60, must-revalidate');
+      headers.set('CDN-Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
       headers.set('X-TrendKhabar-Cache', 'MISS');
     } else {
       headers.set('Cache-Control', isAdminPath ? 'no-store, private' : 'no-store');
-      if (httpStatus === 404 || httpStatus === 410) {
+      if (isAdminPath) {
+        headers.set('X-Robots-Tag', 'noindex, nofollow');
+      } else if (httpStatus === 404 || httpStatus === 410) {
         headers.set('X-Robots-Tag', 'noindex, follow');
       }
     }
