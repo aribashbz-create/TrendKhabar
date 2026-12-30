@@ -19,6 +19,7 @@
 import assert from 'node:assert/strict';
 import { onRequest } from '../functions/[[path]].ts';
 import { validateArticleForPublishing } from '../src/lib/articleSeoValidation.ts';
+import { resolvePublicAuthor } from '../src/lib/sharedUtils.ts';
 import {
   clearGoogleTokenCacheForTesting,
   cleanupStaleSeoRecords,
@@ -810,6 +811,47 @@ async function main(): Promise<void> {
       assert.ok(emptyBody.errors.some((e) => /no readable text/i.test(e)));
       assert.ok(emptyBody.errors.some((e) => /generic admin/i.test(e)));
       assert.ok(emptyBody.errors.some((e) => /data\/blob/i.test(e)));
+
+      const incompleteTaxGuide = validateArticleForPublishing({
+        slug: 'fbr-tax-guide',
+        title: 'FBR Income Tax Filing Guide for Pakistan',
+        content: '<p>Steps for understanding an income tax return.</p>',
+        categorySlug: 'tax',
+        categoryName: 'Tax',
+        authorName: 'Reporter One',
+        authorBio: 'Reporter covering public policy and Pakistan tax administration.',
+        status: 'published',
+      });
+      assert.equal(incompleteTaxGuide.canPublish, false);
+      assert.ok(incompleteTaxGuide.errors.some((e) => /official government|regulator/i.test(e)));
+      assert.ok(incompleteTaxGuide.errors.some((e) => /last verified/i.test(e)));
+      assert.ok(incompleteTaxGuide.errors.some((e) => /reviewed by/i.test(e)));
+      assert.ok(incompleteTaxGuide.errors.some((e) => /how we verified|original evidence/i.test(e)));
+
+      const verifiedTaxGuide = validateArticleForPublishing({
+        slug: 'fbr-tax-guide-verified',
+        title: 'FBR Income Tax Filing Guide for Pakistan',
+        content: '<p>Use the current process described by FBR.</p><p>Last verified: 2026-12-30</p><p>Reviewed by: Sana Malik</p><h2>How we verified</h2><p>We checked the official FBR instructions against the live portal and recorded the steps that were available on the verification date.</p><p><a href="https://www.fbr.gov.pk/">Federal Board of Revenue official guidance</a></p>',
+        categorySlug: 'tax',
+        categoryName: 'Tax',
+        authorName: 'Reporter One',
+        authorBio: 'Reporter covering public policy and Pakistan tax administration with editorial experience.',
+        status: 'published',
+      });
+      assert.equal(verifiedTaxGuide.canPublish, true, verifiedTaxGuide.errors.join(' | '));
+
+      const authorWithoutBio = resolvePublicAuthor({
+        authorName: 'A real contributor',
+        authorBio: '',
+        categoryName: 'Tax',
+      });
+      assert.equal(authorWithoutBio.bio, '', 'Missing author bio must not generate experience claims.');
+      const authorWithPhoto = resolvePublicAuthor({
+        authorName: 'A real contributor',
+        authorBio: 'Verified role and reporting background supplied by the newsroom.',
+        authorPhoto: 'https://www.trendkhabar.com/media/author.jpg',
+      });
+      assert.equal(authorWithPhoto.photo, 'https://www.trendkhabar.com/media/author.jpg');
 
       const robots = buildRobotsTxt(PRODUCTION_CANONICAL_ORIGIN);
       assert.match(robots, /User-agent:\s*Googlebot\b[\s\S]*Allow:\s*\//);

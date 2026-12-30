@@ -95,7 +95,20 @@ Suggested four-week calendar. These are candidate topics, not confirmed-volume k
 2. Net metering vs net billing guide: re-check all rates and legal claims against the current NEPRA legal register, not just the original February 2026 regulations. NEPRA lists later amendments including S.R.O. 709(I)/2026 dated 28 April 2026 and S.R.O. 1330(I)/2026 dated 6 August 2026. Distinguish existing agreements from new applications and show all calculation assumptions.
 3. Other news explainers: preserve pages already earning clicks. Use GSC before rewriting; consolidate only when two URLs demonstrably target the same intent.
 
-## 6. Data already represented in the website code
+## 6. Editorial-accountability and evidence publish gate
+
+The CMS now preserves a supplied author profile photo and does not invent biographies, reporting beats, job titles or experience when profile details are missing. The author archive and article attribution surface a supplied profile photo and display a transparent message when no biography has been provided. Editors must confirm author names, biographies, profile images and reviewer identities against real newsroom records; schema markup does not make an unverified claim true.
+
+For tax, FBR, solar, net-metering/net-billing, electricity-bill and NEPRA guides, publishing is blocked until the visible article body contains:
+- A link to a relevant official government, regulator or central-bank source.
+- An ISO-format “Last verified: YYYY-MM-DD” (or last checked/reviewed) date that reflects the actual verification.
+- A named human “Reviewed by: Full Name” line. An AI system is not the reviewer.
+- A visible “How we verified”, “What we checked”, “Original evidence” or “Calculation method” section explaining the real checks, screenshots, steps or calculations performed.
+- A substantive author biography supplied from verified newsroom facts.
+
+This is a minimum editorial gate, not proof that a source was interpreted correctly or a first-hand check really occurred. The editor remains accountable for confirming the underlying evidence, removing private information from screenshots, and refusing to claim testing that was not performed. Existing published content is not silently rewritten; these gates apply when a draft is published or a story is updated through the CMS.
+
+## 7. Data already represented in the website code
 
 These are capabilities represented by application types/integrations, not proof that credentials are connected or every report is populated.
 
@@ -103,6 +116,7 @@ These are capabilities represented by application types/integrations, not proof 
 - Clicks, impressions, CTR, average position and daily trend.
 - Top queries and pages.
 - Country and device breakdown.
+- Query × page × country intersections for identifying which existing URL receives a specific search query in each market. Use this to decide between refreshing a matching URL and commissioning a genuinely new intent.
 - URL inspection status, Google-selected canonical and last crawl time.
 - Sitemap status, discovered/indexed counts and recent submissions.
 - SEO workflow events, sitemap health, technical issues and retries.
@@ -135,6 +149,7 @@ These are capabilities represented by application types/integrations, not proof 
 
 Export these from GSC and GA4 using consistent date windows:
 - GSC query × page performance: clicks, impressions, CTR, position; last 28/90 days and 16-month trend.
+- GSC query × page × country rows to separate Pakistan demand from other markets and stop duplicate/cannibalising topic creation.
 - GSC countries and devices, preferably segmented by landing page.
 - GSC indexing: indexed, crawled-not-indexed, discovered-not-indexed, duplicate, soft 404, blocked.
 - GSC sitemaps: status, last read, discovered URLs and errors.
@@ -148,7 +163,7 @@ Export these from GSC and GA4 using consistent date windows:
 
 Use the internal SEO report first when its connections are healthy. Otherwise export the same reports manually. Sitemap submission is not proof of indexing.
 
-## 8. Technical improvement backlog
+## 9. Technical improvement backlog
 
 | Priority | Action | Status |
 |---|---|---|
