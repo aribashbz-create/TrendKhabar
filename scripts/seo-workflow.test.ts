@@ -51,6 +51,8 @@ import {
   runScheduledSeoMaintenance,
 } from '../server/seoWorkflow.ts';
 import { DEFAULT_SITE_SETTINGS_PUBLIC } from '../src/lib/sharedUtils.ts';
+import { buildGuaranteedRelatedArticles } from '../src/lib/internalLinking.ts';
+import type { Article } from '../src/types/news.ts';
 import cronWorker, { resetWorkerSyncStateForTesting } from '../workers/seo-cron-worker.ts';
 
 let passed = 0;
@@ -162,10 +164,69 @@ const MOCK_SUPABASE_ENV = {
   SUPABASE_SERVICE_ROLE_KEY: 'supabase-service-role-secret-for-test',
 };
 
+function makeRelatedTestArticle(overrides: Partial<Article> = {}): Article {
+  return {
+    id: 'target',
+    title: 'How to Check FBR Active Taxpayer List Status',
+    slug: 'fbr-active-taxpayer-list-status',
+    excerpt: 'FBR ATL online verification and income tax filer status in Pakistan.',
+    categorySlug: 'pakistan',
+    categoryName: 'Pakistan',
+    tags: [{ id: 'fbr', name: 'FBR', slug: 'fbr' }],
+    publishedAtMs: 1,
+    ...overrides,
+  } as unknown as Article;
+}
+
 async function main(): Promise<void> {
   const origFetch = globalThis.fetch;
 
   try {
+    await runTest('Related coverage excludes unrelated recent posts', () => {
+      const target = makeRelatedTestArticle();
+      const tagMatch = makeRelatedTestArticle({
+        id: 'tax-guide',
+        slug: 'tax-guide',
+        title: 'Pakistan Tax Guide for Individuals',
+        excerpt: 'How FBR filing and taxpayer records work.',
+        categorySlug: 'business',
+        categoryName: 'Business',
+        publishedAtMs: 2,
+      });
+      const keywordMatch = makeRelatedTestArticle({
+        id: 'atl-help',
+        slug: 'atl-help',
+        title: 'FBR Active Taxpayer List Verification Guide',
+        excerpt: 'Steps to verify active taxpayer status through the FBR portal.',
+        categorySlug: 'technology',
+        categoryName: 'Technology',
+        tags: [],
+        publishedAtMs: 3,
+      });
+      const unrelatedRecent = makeRelatedTestArticle({
+        id: 'psl-cricket',
+        slug: 'psl-cricket',
+        title: 'PSL Cricket Team Announces New Squad',
+        excerpt: 'A cricket team has announced its latest tournament squad.',
+        categorySlug: 'sports',
+        categoryName: 'Sports',
+        tags: [{ id: 'cricket', name: 'Cricket', slug: 'cricket' }],
+        publishedAtMs: 999,
+      });
+
+      const related = buildGuaranteedRelatedArticles(
+        target,
+        [target, tagMatch, keywordMatch, unrelatedRecent],
+        3,
+        4,
+      );
+      const slugs = related.map((article) => article.slug);
+      assert.ok(slugs.includes('tax-guide'));
+      assert.ok(slugs.includes('atl-help'));
+      assert.ok(!slugs.includes('psl-cricket'));
+      assert.equal(related.length, 2);
+    });
+
     // TEST A: Publishing article executes validation, Supabase sync, sitemaps, GSC ping & telemetry
     await runTest('Test A: Publish workflow validates metadata, syncs Supabase, updates main + news sitemaps, and notifies GSC', async () => {
       const nowMs = Date.now();
