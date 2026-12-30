@@ -1,0 +1,51 @@
+name: Temporary Bun Lockfile Regeneration
+
+on:
+  push:
+    branches:
+      - fix/restore-preferred-category-order-20261230
+
+permissions:
+  contents: read
+
+jobs:
+  regenerate:
+    name: Regenerate bun.lock with Bun 1.5.0
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repair branch
+        uses: actions/checkout@v4
+
+      - name: Set up Bun 1.5.0
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Regenerate lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(bun --version)" = "1.5.0"
+          bun install --ignore-scripts
+          test -f bun.lock
+          grep -F '"@types/sanitize-html": "^2.16.2"' bun.lock
+          grep -F '"sanitize-html": "^2.19.0"' bun.lock
+          git diff --check
+          if git diff --quiet -- bun.lock; then
+            echo "Expected bun.lock to change, but Bun produced no lockfile diff."
+            exit 1
+          fi
+          rm -rf node_modules
+          bun install --frozen-lockfile --ignore-scripts
+          mkdir -p /tmp/bun-lockfile-output
+          cp bun.lock /tmp/bun-lockfile-output/bun.lock
+          git diff -- bun.lock > /tmp/bun-lockfile-output/bun-lockfile.diff
+
+      - name: Upload generated lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-bun-lockfile
+          path: /tmp/bun-lockfile-output/
+          if-no-files-found: error
+          retention-days: 2
