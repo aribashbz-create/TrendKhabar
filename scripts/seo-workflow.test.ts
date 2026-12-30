@@ -318,6 +318,21 @@ async function main(): Promise<void> {
       assert.equal(healthAudit.healthy, true);
       assert.equal(healthAudit.expiredInNewsCount, 0);
       assert.equal(healthAudit.duplicateCount, 0);
+
+      // With no articles in the 48-hour News window, the endpoint must still return
+      // a parseable, non-empty regular sitemap instead of an empty <urlset>.
+      const noRecentSnap = makeSnapshot([olderPost]);
+      const fallbackRes = buildNewsSitemapResult(PRODUCTION_CANONICAL_ORIGIN, noRecentSnap, nowMs);
+      assert.equal(fallbackRes.stats.recentNewsCount, 0);
+      assert.equal(fallbackRes.stats.isEmpty, true);
+      assert.match(fallbackRes.xml, /<urlset[^>]*>/);
+      assert.match(fallbackRes.xml, /<url>\s*<loc>/);
+      assert.doesNotMatch(fallbackRes.xml, /<news:news>/);
+      assert.match(fallbackRes.xml, new RegExp(`/post/${olderPost.slug}</loc>`));
+
+      const fallbackAudit = auditXmlSitemapsAndRobots(PRODUCTION_CANONICAL_ORIGIN, noRecentSnap, nowMs);
+      assert.equal(fallbackAudit.newsSitemapOk, true);
+      assert.equal(fallbackAudit.healthy, true);
     });
 
     // TEST E: GSC API reuse + Prohibition of Google Indexing API

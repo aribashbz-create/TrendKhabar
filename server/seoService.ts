@@ -1643,12 +1643,6 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function sanitizeXmlComment(value: string): string {
-  return value
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
-    .replace(/--/g, '- -')
-    .trim();
-}
 
 function escapeHtmlAttr(value: string): string {
   return value
@@ -1954,20 +1948,23 @@ export function buildNewsSitemapResult(
   const isEmpty = recentNewsCount === 0;
 
   const diagnostic = publishedEligibleCount === 0
-    ? 'No published eligible article URLs found in Firestore posts collection. The News Sitemap is intentionally empty.'
+    ? 'No published eligible news articles found. Serving the regular sitemap as a valid fallback.'
     : isEmpty
-      ? `No articles published within the last 48 hours. ${olderPublishedCount} older article(s) remain in /sitemap.xml.`
+      ? `No articles published within the last 48 hours. Serving the regular sitemap as a valid fallback; ${olderPublishedCount} older article(s) remain in /sitemap.xml.`
       : `OK: ${recentNewsCount} article(s) published within the last 48 hours; ${olderPublishedCount} older article(s) remain exclusively in /sitemap.xml.`;
 
-  const xml = [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">',
-    ...(newsXmlRows
-      ? [newsXmlRows]
-      : [`  <!-- ${sanitizeXmlComment(diagnostic)} -->`]),
-    '</urlset>',
-    '',
-  ].join('\n');
+  // A Google News sitemap must contain only articles published in the last 48 hours.
+  // When there are no qualifying stories, serve the regular sitemap instead of an
+  // empty <urlset>; Search Console rejects empty sitemaps because they contain no <url>.
+  const xml = recentNewsPosts.length > 0
+    ? [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">',
+        newsXmlRows,
+        '</urlset>',
+        '',
+      ].join('\n')
+    : buildSitemapXml(normalizedBaseUrl, snap);
   return {
     xml,
     stats: {
@@ -2009,7 +2006,8 @@ export function auditXmlSitemapsAndRobots(
   const normalizedBaseUrl = (baseUrl || PRODUCTION_CANONICAL_ORIGIN).replace(/\/+$/, '');
   const issues: string[] = [];
   const mainXml = buildSitemapXml(normalizedBaseUrl, snap);
-  const { xml: newsXml } = buildNewsSitemapResult(normalizedBaseUrl, snap, nowMs);
+  const newsSitemapResult = buildNewsSitemapResult(normalizedBaseUrl, snap, nowMs);
+  const { xml: newsXml } = newsSitemapResult;
   const robotsTxt = buildRobotsTxt(normalizedBaseUrl);
 
   const extractLocs = (xml: string): string[] => {
@@ -2041,9 +2039,12 @@ export function auditXmlSitemapsAndRobots(
 
   const newsLocs = extractLocs(newsXml);
   const uniqueNews = new Set(newsLocs);
-  const newsHasRoot = newsXml.includes('<?xml') && newsXml.includes('<urlset') && newsXml.includes('sitemap-news/0.9');
+  const newsHasGoogleNewsNamespace = newsXml.includes('sitemap-news/0.9');
+  const newsUsesRegularFallback = newsSitemapResult.stats.isEmpty && !newsHasGoogleNewsNamespace;
+  const newsHasRoot = newsXml.includes('<?xml') && newsXml.includes('<urlset') &&
+    (newsHasGoogleNewsNamespace || (newsUsesRegularFallback && newsLocs.length > 0));
   const newsHasUnescapedAmp = /&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/.test(newsXml);
-  if (!newsHasRoot) issues.push('/news-sitemap.xml is missing Google News namespace or root <urlset>.');
+  if (!newsHasRoot) issues.push('/news-sitemap.xml is missing a valid XML root or URL entries.');
   if (newsHasUnescapedAmp) issues.push('/news-sitemap.xml contains unescaped XML ampersand characters.');
   if (newsLocs.length !== uniqueNews.size) issues.push('/news-sitemap.xml contains duplicate URLs.');
 
@@ -2060,7 +2061,8 @@ export function auditXmlSitemapsAndRobots(
   if (newsSitemapExpiredCount > 0) {
     issues.push(`/news-sitemap.xml contains ${newsSitemapExpiredCount} article(s) outside the 48-hour freshness window.`);
   }
-  if (newsLocs.length > 0 && (!newsXml.includes('<news:name>') || !newsXml.includes('<news:language>en</news:language>'))) {
+  if (!newsUsesRegularFallback && newsLocs.length > 0 &&
+      (!newsXml.includes('<news:name>') || !newsXml.includes('<news:language>en</news:language>'))) {
     issues.push('/news-sitemap.xml entries missing publication name or language metadata.');
   }
 

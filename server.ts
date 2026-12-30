@@ -1275,7 +1275,7 @@ app.get('/news-sitemap.xml', async (req, res) => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/xml; charset=utf-8',
       'Cache-Control': 'public, max-age=300, s-maxage=300, must-revalidate',
-      'X-News-Sitemap-Status': stats.isEmpty ? 'empty' : 'ok',
+      'X-News-Sitemap-Status': stats.isEmpty ? 'fallback' : 'ok',
       'X-News-Sitemap-Count': String(stats.recentNewsCount),
       'X-News-Sitemap-Recent': String(stats.recentNewsCount),
       'X-News-Sitemap-Older': String(stats.olderPublishedCount),
