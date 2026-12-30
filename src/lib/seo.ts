@@ -491,6 +491,7 @@ function buildOrgSchema(
   return {
     '@context': 'https://schema.org',
     '@type': 'Organization',
+    '@id': `${origin}/#organization`,
     name: siteName,
     url: origin,
     description,
@@ -502,7 +503,7 @@ function buildOrgSchema(
       height: 321,
     },
     publishingPrinciples: `${origin}/editorial-policy`,
-    sameAs,
+    ...(sameAs.length > 0 ? { sameAs } : {}),
   };
 }
 
@@ -597,8 +598,10 @@ export function buildHomeSeo(
   const websiteSchema: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'WebSite',
+    '@id': `${origin}/#website`,
     name: siteName,
     url: origin,
+    publisher: { '@id': `${origin}/#organization` },
     potentialAction: {
       '@type': 'SearchAction',
       target: `${origin}/search?q={search_term_string}`,
@@ -763,18 +766,14 @@ export function buildArticleSeo(
     isAccessibleForFree: true,
     author: {
       '@type': 'Person',
+      '@id': `${origin}/author/${resolvedAuthor.slug}#person`,
       name: resolvedAuthor.name,
       url: `${origin}/author/${resolvedAuthor.slug}`,
       description: resolvedAuthor.bio,
+      worksFor: { '@id': `${origin}/#organization` },
       ...(resolvedAuthor.photo ? { image: resolveSeoImageUrl(resolvedAuthor.photo, origin) } : {}),
     },
-    publisher: {
-      '@type': 'Organization',
-      name: siteName,
-      url: origin,
-      logo: publisherLogo,
-      ...(sameAs.length > 0 ? { sameAs } : {}),
-    },
+    publisher: { '@id': `${origin}/#organization` },
     ...(categoryName ? { articleSection: categoryName } : {}),
     ...(tagList.length > 0 ? { keywords: tagList.join(', ') } : {}),
     mainEntityOfPage: {
@@ -1002,6 +1001,8 @@ export function buildAuthorSeo(
     },
   );
 
+  const authorUrl = `${origin}/author/${author.slug}`;
+  const authorId = `${authorUrl}#person`;
   const authorJobTitle = normalizeSingleSpaces(author.jobTitle);
   const authorSameAs = Array.isArray(author.sameAs)
     ? author.sameAs.filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
@@ -1009,24 +1010,23 @@ export function buildAuthorSeo(
   const personEntity: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'Person',
+    '@id': authorId,
     name: authorName,
-    url: `${origin}/author/${author.slug}`,
+    url: authorUrl,
     description: normalizeSingleSpaces(author.bio) || description,
+    ...(author.photo ? { image: resolveSeoImageUrl(author.photo, origin) } : {}),
     ...(authorJobTitle ? { jobTitle: authorJobTitle } : {}),
     ...(authorSameAs.length > 0 ? { sameAs: authorSameAs } : {}),
-    worksFor: { '@type': 'Organization', name: siteName, url: origin },
+    worksFor: { '@id': `${origin}/#organization` },
   };
   const schemaData = [
     personEntity,
     {
       '@context': 'https://schema.org',
       '@type': 'ProfilePage',
+      '@id': canonicalUrl,
       url: canonicalUrl,
-      mainEntity: {
-        '@type': 'Person',
-        name: authorName,
-        url: `${origin}/author/${author.slug}`,
-      },
+      mainEntity: { '@id': authorId },
     },
     {
       '@context': 'https://schema.org',
