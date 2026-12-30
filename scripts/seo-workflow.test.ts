@@ -30,11 +30,14 @@ import {
 } from '../server/googleAnalyticsGsc.ts';
 import {
   auditXmlSitemapsAndRobots,
+  buildLlmsFullTxt,
   buildNewsSitemapResult,
   buildRobotsTxt,
+  buildRssXml,
   buildSitemapXml,
   clearDeletedSlug,
   injectSeoIntoHtml,
+  mapSupabaseRowToFirestorePost,
   markSlugDeleted,
   PRODUCTION_CANONICAL_ORIGIN,
   resetSeoSnapshotStateForTesting,
@@ -42,6 +45,7 @@ import {
   type FirestorePost,
   type PublicCatalogSnapshot,
 } from '../server/seoService.ts';
+import { buildCategorySeo, buildHomeSeo, optimizeSeoTitle } from '../src/lib/seo.ts';
 import {
   executePublishingSeoWorkflow,
   runScheduledSeoMaintenance,
@@ -708,6 +712,86 @@ async function main(): Promise<void> {
       assert.match(robots, /User-agent:\s*Googlebot-News\b[\s\S]*Allow:\s*\//);
       assert.match(robots, /Sitemap:\s*https:\/\/www\.trendkhabar\.com\/sitemap\.xml/);
       assert.match(robots, /Sitemap:\s*https:\/\/www\.trendkhabar\.com\/news-sitemap\.xml/);
+    });
+
+    // TEST K: Production audit regressions (brand-safe titles, /admin X-Robots-Tag, llms-full, static lastmod, published_at fallback, RSS tombstones)
+    await runTest('Test K: Preserves full brand in titles, enforces /admin X-Robots-Tag, filters empty llms-full categories, avoids static lastmod churn, and maps Supabase published_at', async () => {
+      // 1. Homepage title never cuts off "Trend Khabar" even if legacy 61-char title is stored
+      const homeSeo = buildHomeSeo({
+        siteName: 'Trend Khabar',
+        defaultSeoTitle: 'Pakistan News, Economy, Policy & Global Trends — Trend Khabar',
+      });
+      assert.ok(homeSeo.title.endsWith('— Trend Khabar'), `Expected untruncated brand suffix, got: ${homeSeo.title}`);
+      assert.ok(homeSeo.title.length >= 50 && homeSeo.title.length <= 60, `Expected 50..60 chars, got ${homeSeo.title.length}: ${homeSeo.title}`);
+
+      // 2. Category title keeps brand suffix at the very end (not "— Trend Khabar: Latest Updates")
+      const catSeo = buildCategorySeo({ name: 'world', slug: 'world', description: 'World news.' });
+      assert.ok(catSeo.title.endsWith('— Trend Khabar'), `Expected qualifier before brand suffix, got: ${catSeo.title}`);
+      assert.ok(!catSeo.title.includes('Trend Khabar:'), `Unexpected suffix after brand: ${catSeo.title}`);
+      const trimmedLong = optimizeSeoTitle('Major Energy Reform Across South Asian Power Grids — Trend Khabar', {
+        siteName: 'Trend Khabar',
+      });
+      assert.ok(trimmedLong.endsWith('— Trend Khabar'), `Long branded title lost brand suffix: ${trimmedLong}`);
+      assert.ok(trimmedLong.length <= 60);
+
+      // 3. /admin HTTP header includes X-Robots-Tag: noindex, nofollow even when snapshot is skipped
+      const adminRes = await onRequest({
+        request: new Request('https://www.trendkhabar.com/admin', { method: 'GET' }),
+        env: {},
+        next: async () =>
+          new Response(SHELL_HTML, {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Access-Control-Allow-Origin': '*',
+            },
+          }),
+      });
+      assert.equal(adminRes.status, 200);
+      assert.equal(adminRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+      assert.equal(adminRes.headers.get('Cache-Control'), 'no-store, private');
+      assert.equal(adminRes.headers.get('Access-Control-Allow-Origin'), null);
+
+      // 4. llms-full.txt excludes empty categories
+      const post = makePost({ slug: 'world-audit-post', categorySlug: 'world', categoryName: 'World' });
+      const snap = makeSnapshot([post]);
+      snap.categories = [
+        { id: 'world', name: 'World', slug: 'world', description: 'World news.', displayOrder: 1 },
+        { id: 'politics', name: 'Politics', slug: 'politics', description: 'Empty desk.', displayOrder: 2 },
+      ];
+      const llmsFull = buildLlmsFullTxt(PRODUCTION_CANONICAL_ORIGIN, snap);
+      assert.match(llmsFull, /\*\*World\*\*/);
+      assert.doesNotMatch(llmsFull, /\*\*Politics\*\*/);
+
+      // 5. Static pages in /sitemap.xml omit churning <lastmod>
+      const mainXml = buildSitemapXml(PRODUCTION_CANONICAL_ORIGIN, snap);
+      const aboutBlock = mainXml.match(/<url>\s*<loc>https:\/\/www\.trendkhabar\.com\/about<\/loc>[\s\S]*?<\/url>/)?.[0] || '';
+      assert.ok(aboutBlock.length > 0);
+      assert.doesNotMatch(aboutBlock, /<lastmod>/);
+
+      // 6. Supabase mapping falls back to published_at ISO when published_at_ms is absent/0
+      const isoPub = new Date(Date.now() - 2 * 3_600_000).toISOString();
+      const mapped = mapSupabaseRowToFirestorePost({
+        id: 'iso-fallback-post',
+        slug: 'iso-fallback-post',
+        title: 'ISO Published Fallback Story',
+        status: 'published',
+        content: '<p>Full body copy for ISO published fallback check.</p>',
+        published_at_ms: 0,
+        published_at: isoPub,
+        created_at: new Date(Date.now() - 7 * 86_400_000).toISOString(),
+      });
+      assert.ok(mapped);
+      assert.equal(mapped.publishedAtMs, Date.parse(isoPub));
+
+      // 7. RSS excludes deleted slugs
+      markSlugDeleted('world-audit-post');
+      try {
+        const rss = buildRssXml(PRODUCTION_CANONICAL_ORIGIN, snap);
+        assert.doesNotMatch(rss, /world-audit-post/);
+      } finally {
+        clearDeletedSlug('world-audit-post');
+      }
     });
   } finally {
     globalThis.fetch = origFetch;

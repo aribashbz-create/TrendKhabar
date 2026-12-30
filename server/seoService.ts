@@ -1180,7 +1180,16 @@ export function mapSupabaseRowToFirestorePost(
       : createdAtIso;
 
   const rawPublishedMs = Number(row.published_at_ms);
-  const publishedAtMs = Number.isFinite(rawPublishedMs) && rawPublishedMs > 0 ? Math.floor(rawPublishedMs) : 0;
+  const rawPublishedIsoMs =
+    typeof row.published_at === 'string' && Number.isFinite(Date.parse(row.published_at))
+      ? Date.parse(row.published_at)
+      : 0;
+  const publishedAtMs =
+    Number.isFinite(rawPublishedMs) && rawPublishedMs > 0
+      ? Math.floor(rawPublishedMs)
+      : rawPublishedIsoMs > 0
+        ? Math.floor(rawPublishedIsoMs)
+        : 0;
   const publishedAtIso = publishedAtMs > 0 ? new Date(publishedAtMs).toISOString() : createdAtIso;
   const content = typeof row.content === 'string' ? row.content : '';
   const rawReadTime = Math.floor(Number(row.reading_time_minutes || 0));
@@ -1737,15 +1746,16 @@ export function buildRobotsTxt(_baseUrl?: string): string {
 export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, page?: number): string {
   const normalizedBaseUrl = (baseUrl || PRODUCTION_CANONICAL_ORIGIN).replace(/\/+$/, '');
   const todayIso = new Date().toISOString();
-  const staticUrls = [
-    { path: '/', lastmod: snap.posts[0]?.updatedAtIso || todayIso, changefreq: 'hourly', priority: '1.0' },
-    { path: '/latest', lastmod: snap.posts[0]?.updatedAtIso || todayIso, changefreq: 'hourly', priority: '0.9' },
-    { path: '/about', lastmod: todayIso, changefreq: 'monthly', priority: '0.6' },
-    { path: '/editorial-policy', lastmod: todayIso, changefreq: 'monthly', priority: '0.6' },
-    { path: '/contact', lastmod: todayIso, changefreq: 'monthly', priority: '0.5' },
-    { path: '/privacy-policy', lastmod: todayIso, changefreq: 'monthly', priority: '0.4' },
-    { path: '/terms', lastmod: todayIso, changefreq: 'monthly', priority: '0.4' },
-    { path: '/disclaimer', lastmod: todayIso, changefreq: 'monthly', priority: '0.4' },
+  const latestContentModIso = snap.posts[0]?.updatedAtIso || snap.posts[0]?.publishedAtIso || '';
+  const staticUrls: Array<{ path: string; lastmod?: string; changefreq: string; priority: string }> = [
+    { path: '/', lastmod: latestContentModIso || undefined, changefreq: 'hourly', priority: '1.0' },
+    { path: '/latest', lastmod: latestContentModIso || undefined, changefreq: 'hourly', priority: '0.9' },
+    { path: '/about', changefreq: 'monthly', priority: '0.6' },
+    { path: '/editorial-policy', changefreq: 'monthly', priority: '0.6' },
+    { path: '/contact', changefreq: 'monthly', priority: '0.5' },
+    { path: '/privacy-policy', changefreq: 'monthly', priority: '0.4' },
+    { path: '/terms', changefreq: 'monthly', priority: '0.4' },
+    { path: '/disclaimer', changefreq: 'monthly', priority: '0.4' },
   ];
 
   const publishedPosts = snap.posts.filter((post) => {
@@ -1797,7 +1807,7 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
   }));
 
   const seenLocs = new Set<string>();
-  const entries: Array<{ path: string; lastmod: string; changefreq: string; priority: string }> = [];
+  const entries: Array<{ path: string; lastmod?: string; changefreq: string; priority: string }> = [];
   for (const item of [...staticUrls, ...categoryUrls, ...authorUrls, ...articleUrls]) {
     const loc = `${normalizedBaseUrl}${item.path}`;
     if (seenLocs.has(loc)) continue;
@@ -1828,10 +1838,12 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
     : entries.slice(Math.max(0, page) * sitemapPageSize, (Math.max(0, page) + 1) * sitemapPageSize);
 
   const xmlRows = sitemapEntries
-    .map(
-      (entry) =>
-        `  <url>\n    <loc>${escapeXml(`${normalizedBaseUrl}${entry.path}`)}</loc>\n    <lastmod>${escapeXml(entry.lastmod)}</lastmod>\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>\n  </url>`,
-    )
+    .map((entry) => {
+      const lastmodLine = entry.lastmod
+        ? `\n    <lastmod>${escapeXml(entry.lastmod)}</lastmod>`
+        : '';
+      return `  <url>\n    <loc>${escapeXml(`${normalizedBaseUrl}${entry.path}`)}</loc>${lastmodLine}\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>\n  </url>`;
+    })
     .join('\n');
 
   return [
@@ -1895,8 +1907,6 @@ export function buildNewsSitemapResult(
 
     // Never advertise an image-only or empty article as a fresh Google News story.
     const readableBody = stripHtmlToPlainText(typeof post.content === 'string' ? post.content : '');
-    const visibleImageOnly = /<img\b/i.test(typeof post.content === 'string' ? post.content : '');
-    if (readableBody.length === 0 || (visibleImageOnly && readableBody.length === 0)) continue;
     if (!readableBody) continue;
 
     const slug = typeof post.slug === 'string' ? post.slug.trim().toLowerCase() : '';
@@ -2128,7 +2138,7 @@ export function buildRssXml(baseUrl: string, snap: PublicCatalogSnapshot): strin
       if (status && status !== 'published') return false;
       const slug = typeof post.slug === 'string' ? post.slug.trim().toLowerCase() : '';
       const title = typeof post.title === 'string' ? normalizeNewsText(post.title) : '';
-      return Boolean(slug && VALID_POST_SLUG_RE.test(slug) && title);
+      return Boolean(slug && VALID_POST_SLUG_RE.test(slug) && !isSlugDeleted(slug) && title);
     })
     .slice(0, 50);
 
@@ -2277,9 +2287,12 @@ export function buildLlmsFullTxt(baseUrl: string, snap: PublicCatalogSnapshot): 
     '',
     '## Editorial Sections',
     '',
-    ...snap.categories.map(
-      (cat) => `- **${cat.name}** (${baseUrl}/category/${cat.slug}): ${cat.description}`,
-    ),
+    ...snap.categories
+      .filter((cat) => snap.posts.some((p) => matchesCategorySlugOrName(p, cat.slug, cat.name)))
+      .map(
+        (cat) =>
+          `- **${toTitleCase(cat.name)}** (${baseUrl}/category/${cat.slug}): ${cat.description || `${toTitleCase(cat.name)} news and reporting.`}`,
+      ),
     '',
     '## Full Article Archive Digest',
     '',

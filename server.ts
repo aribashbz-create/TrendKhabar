@@ -1372,6 +1372,9 @@ const CRAWLER_PATHS = new Set([
 const STATIC_ASSET_EXT_RE =
   /\.(?:ico|png|jpe?g|webp|avif|gif|svg|js|mjs|css|map|json|woff2?|ttf|otf|txt|xml)$/i;
 
+const ARTICLE_ROUTE_RE =
+  /^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\//i;
+
 function shouldSkipSeoSnapshot(cleanPath: string): boolean {
   const lower = cleanPath.toLowerCase();
   if (lower === '/admin' || lower.startsWith('/admin/')) return true;
@@ -1452,7 +1455,7 @@ async function startServer() {
           res.redirect(301, `/author/${targetAuthorSlug}${suffix}`);
           return;
         }
-        if (!snap && cleanPath.startsWith('/post/')) {
+        if (!snap && ARTICLE_ROUTE_RE.test(cleanPath)) {
           res
             .status(503)
             .set({
@@ -1520,7 +1523,7 @@ async function startServer() {
           res.redirect(301, `/author/${targetAuthorSlug}${suffix}`);
           return;
         }
-        if (!snap && cleanPath.startsWith('/post/')) {
+        if (!snap && ARTICLE_ROUTE_RE.test(cleanPath)) {
           res
             .status(503)
             .set({
@@ -1571,10 +1574,15 @@ async function startServer() {
           .set(headers)
           .end(finalHtml);
       } catch {
+        const isAdminFallback = cleanPath.toLowerCase() === '/admin' || cleanPath.toLowerCase().startsWith('/admin/');
         const rawHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
         res
           .status(200)
-          .set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+          .set({
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': isAdminFallback ? 'no-store, private' : 'no-store',
+            ...(isAdminFallback ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
+          })
           .end(injectFallbackCanonicalIntoHtml(rawHtml, req.originalUrl));
       }
     });

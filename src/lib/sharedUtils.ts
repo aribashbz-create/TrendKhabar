@@ -734,7 +734,7 @@ export const DEFAULT_SITE_SETTINGS_PUBLIC: SiteSettings = {
   tagline: 'Pakistan Affairs, Economy, Policy, Technology & Global Trends',
   logoText: 'Trend Khabar',
   contactEmail: PUBLIC_EDITORIAL_EMAIL,
-  defaultSeoTitle: 'Pakistan News, Economy, Policy & Global Trends — Trend Khabar',
+  defaultSeoTitle: 'Pakistan News, Policy & Global Trends — Trend Khabar',
   defaultSeoDescription:
     'Independent digital newsroom covering Pakistan affairs, economy, policy, technology, and major global trends with primary-source context on Trend Khabar.',
   twitterHandle: '',

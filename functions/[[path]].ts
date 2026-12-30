@@ -1220,7 +1220,15 @@ async function handleApi(context: PagesContext): Promise<Response> {
     if (imageId.length > 128) return json({ error: 'Invalid media ID.' }, 400);
     const etag = `"${imageId}"`;
     if (request.headers.get('If-None-Match') === etag) {
-      return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'public, max-age=31536000, immutable' } });
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Cross-Origin-Resource-Policy': 'cross-origin',
+          ...securityHeaders,
+        },
+      });
     }
     const edgeCache =
       typeof caches !== 'undefined' && 'default' in caches
@@ -1243,7 +1251,10 @@ async function handleApi(context: PagesContext): Promise<Response> {
         docData = await fetchUploadedImageDoc(imageId);
       }
       if (!docData) {
-        return new Response('Image not found.', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+        return new Response('Image not found.', {
+          status: 404,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8', ...securityHeaders },
+        });
       }
       const binary = atob(docData.dataBase64);
       const bytes = new Uint8Array(binary.length);
@@ -1274,10 +1285,14 @@ async function handleApi(context: PagesContext): Promise<Response> {
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'no-store',
             'Retry-After': String(getSeoQuotaRetryAfterSeconds()),
+            ...securityHeaders,
           },
         });
       }
-      return new Response('Unable to load image.', { status: 502, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      return new Response('Unable to load image.', {
+        status: 502,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', ...securityHeaders },
+      });
     }
   }
   return json({ error: 'API route not found.' }, 404);
@@ -1609,14 +1624,18 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const fallbackHtml = injectFallbackCanonicalIntoHtml(rawHtml, `${pathname}${url.search}`);
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
-    headers.set('Cache-Control', 'no-store');
+    headers.set('Cache-Control', isAdminPath ? 'no-store, private' : 'no-store');
+    if (isAdminPath) {
+      headers.delete('Access-Control-Allow-Origin');
+      headers.set('X-Robots-Tag', 'noindex, nofollow');
+    }
     return applySecurityHeaders(new Response(fallbackHtml, { status: assetResponse.status, headers }), pathname);
   }
 
   try {
     let httpStatus = resolveRouteHttpStatus(pathname, snapshot);
     if (httpStatus === 404 && edgeCache) {
-      const slugMatch = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
+      const slugMatch = pathname.match(/^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([^/]+)$/i);
       if (slugMatch) {
         const deletedCheck = await edgeCache
           .match(`${url.origin}/__tk_internal_cache/gone/${encodeURIComponent(slugMatch[1].toLowerCase())}`)
@@ -1690,7 +1709,11 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const fallbackHtml = injectFallbackCanonicalIntoHtml(rawHtml, `${pathname}${url.search}`);
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
-    headers.set('Cache-Control', 'no-store');
+    headers.set('Cache-Control', isAdminPath ? 'no-store, private' : 'no-store');
+    if (isAdminPath) {
+      headers.delete('Access-Control-Allow-Origin');
+      headers.set('X-Robots-Tag', 'noindex, nofollow');
+    }
     return applySecurityHeaders(new Response(fallbackHtml, { status: assetResponse.status, headers }), pathname);
   }
 }

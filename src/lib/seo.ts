@@ -180,18 +180,69 @@ export function optimizeSeoTitle(
   if (hasSiteName) {
     if (isWithinTarget(cleanTitle)) return cleanTitle;
 
+    // Detect trailing brand suffix ("— Trend Khabar" or "| Trend Khabar") so we
+    // never chop inside the brand name or append qualifiers after the brand.
+    const suffixMatch = cleanTitle.match(/^(.*?)\s*(?:—|\|)\s*(.+)$/);
+    const hasTrailingBrand = Boolean(
+      suffixMatch &&
+        suffixMatch[2].trim().toLowerCase() === cleanSite.toLowerCase() &&
+        suffixMatch[1].trim().length > 0,
+    );
+    const titleStem = hasTrailingBrand ? normalizeSingleSpaces(suffixMatch![1]) : '';
+    const brandSuffix = ` — ${cleanSite}`;
+
     if (cleanTitle.length < minLen) {
+      if (hasTrailingBrand) {
+        for (const q of allQualifiers) {
+          if (titleStem.toLowerCase().includes(q.toLowerCase())) continue;
+          const c1 = `${titleStem}: ${q}${brandSuffix}`;
+          if (isWithinTarget(c1)) return c1;
+          const c2 = `${titleStem} (${q})${brandSuffix}`;
+          if (isWithinTarget(c2)) return c2;
+        }
+        const availStem = maxLen - brandSuffix.length;
+        if (availStem >= 12) {
+          for (const q of allQualifiers) {
+            if (titleStem.toLowerCase().includes(q.toLowerCase())) continue;
+            const expanded = `${titleStem}: ${q}`;
+            if (expanded.length > availStem) {
+              const fittedStem = trimHeadlineToFit(
+                expanded,
+                Math.max(12, minLen - brandSuffix.length),
+                availStem,
+              );
+              const candidate = `${fittedStem}${brandSuffix}`;
+              if (isWithinTarget(candidate)) return candidate;
+            }
+          }
+        }
+      }
       for (const q of allQualifiers) {
         const c1 = `${cleanTitle}: ${q}`;
         if (isWithinTarget(c1)) return c1;
         const c2 = `${cleanTitle} — ${q}`;
         if (isWithinTarget(c2)) return c2;
       }
-      const paddedBrand = `${cleanTitle} — Global News, Verified Reporting & Analysis`;
-      const cutBrandPad = trimHeadlineToFit(paddedBrand, minLen, maxLen);
+      const paddedBrand = hasTrailingBrand
+        ? `${titleStem} — Pakistan & Global News${brandSuffix}`
+        : `${cleanTitle} — Global News, Verified Reporting & Analysis`;
+      const cutBrandPad = hasTrailingBrand && paddedBrand.length > maxLen
+        ? `${trimHeadlineToFit(`${titleStem} — Pakistan & Global News`, Math.max(12, minLen - brandSuffix.length), maxLen - brandSuffix.length)}${brandSuffix}`
+        : trimHeadlineToFit(paddedBrand, minLen, maxLen);
       if (isWithinTarget(cutBrandPad)) return cutBrandPad;
-      if (paddedBrand.length >= minLen) {
-        return paddedBrand.slice(0, maxLen).trim();
+      if (cleanTitle.length >= 20 && cleanTitle.length <= maxLen) return cleanTitle;
+    }
+
+    if (hasTrailingBrand && cleanTitle.length > maxLen) {
+      const availStem = maxLen - brandSuffix.length;
+      if (availStem >= 12) {
+        const cutStem = trimHeadlineToFit(
+          titleStem,
+          Math.max(12, minLen - brandSuffix.length),
+          availStem,
+        );
+        const preserved = `${cutStem}${brandSuffix}`;
+        if (preserved.length <= maxLen) return preserved;
       }
     }
 
@@ -520,8 +571,10 @@ export function buildHomeSeo(
   const rawDefaultDesc = normalizeSingleSpaces(settings?.defaultSeoDescription);
 
   const preferredTitle =
-    !rawDefaultTitle || rawDefaultTitle === LEGACY_HOME_TITLE
-      ? `Pakistan News, Economy, Policy & Global Trends — ${siteName}`
+    !rawDefaultTitle ||
+    rawDefaultTitle === LEGACY_HOME_TITLE ||
+    rawDefaultTitle === `Pakistan News, Economy, Policy & Global Trends — ${siteName}`
+      ? `Pakistan News, Policy & Global Trends — ${siteName}`
       : rawDefaultTitle;
 
   const title = optimizeSeoTitle(preferredTitle, {
