@@ -312,7 +312,7 @@ async function main() {
       assert.equal(firstHome.headers.get('X-TrendKhabar-Cache'), 'MISS');
       const etag = firstHome.headers.get('ETag');
       assert.ok(etag, 'Public 200 SSR response should set ETag');
-      assert.ok((firstHome.headers.get('Cache-Control') || '').includes('s-maxage=60'));
+      assert.ok((firstHome.headers.get('Cache-Control') || '').includes('s-maxage=30'));
       assert.equal(counters.firestoreCalls, 5);
 
       // Simulate a fresh Cloudflare isolate (wipe isolate memory; shared caches.default remains warm)
