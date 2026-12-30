@@ -400,7 +400,7 @@ function hydrateArticle(
   const resolvedAuthor = resolvePublicAuthor({
     authorName: raw.authorName,
     authorBio: raw.authorBio,
-    authorPhoto: '',
+    authorPhoto: raw.authorPhoto || '',
     categoryName: raw.categoryName || categoryObj?.name,
     settings,
   });
@@ -776,7 +776,7 @@ export function mapSupabasePostRowToArticle(
   const resolvedAuthor = resolvePublicAuthor({
     authorName: typeof row.author_name === 'string' ? row.author_name : '',
     authorBio: typeof row.author_bio === 'string' ? row.author_bio : '',
-    authorPhoto: '',
+    authorPhoto: typeof row.author_photo === 'string' ? row.author_photo : '',
     categoryName: categoryName || categoryObj?.name,
     settings,
   });
@@ -1159,7 +1159,7 @@ export async function getAuthorArticles(opts: {
   const resolvedAuthor = resolvePublicAuthor({
     authorName: matching[0].authorName,
     authorBio: matching[0].authorBio,
-    authorPhoto: '',
+    authorPhoto: matching[0].authorPhoto || '',
     categoryName: matching[0].category?.name,
     settings,
   });
@@ -1948,7 +1948,7 @@ export async function saveAdminPost(
       newTagNames: payload.newTagNames || [],
       authorName: cleanAuthorName,
       authorBio: (payload.authorBio || '').trim().slice(0, BLUEPRINT_LIMITS.authorBioMaxLength),
-      authorPhoto: '',
+      authorPhoto: (payload.authorPhoto || '').trim().slice(0, BLUEPRINT_LIMITS.urlMaxLength),
       status: payload.status,
       isTrending: Boolean(payload.isTrending),
       trendingStartedAt: payload.trendingStartedAt ?? null,

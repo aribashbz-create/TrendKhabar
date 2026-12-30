@@ -174,10 +174,11 @@ export function extractInternalLinksFromHtml(html: string): ExtractedInternalLin
 }
 
 /**
- * Returns articles prioritized strictly for topical relevance:
- *   1. Same category (ranked by shared tags, keyword overlap, recency)
- *   2. Other categories with at least one matching tag (only if < minCount)
- *   3. Most recent posts fallback (only if combined < minCount)
+ * Returns only genuinely related articles, in a stable order:
+ *   1. Same-category articles, ranked by tags, keyword overlap, then recency.
+ *   2. Cross-category articles only when they share a topic tag or at least
+ *      two meaningful keywords with the current article.
+ * Never pads the section with unrelated recent posts just to reach a count.
  * Deterministic across SSR and client hydration.
  */
 function scoreRelatedCandidate(source: Article, candidate: Article): number {
@@ -279,13 +280,18 @@ export function buildGuaranteedRelatedArticles(
   }
 
   if (result.length < minCount) {
-    const recentFallback = candidates
-      .filter((a) => !seenIds.has(a.id))
-      .sort((a, b) => b.publishedAtMs - a.publishedAtMs);
-    for (const art of recentFallback) {
+    const relevantCrossCategory = sortBucket(
+      scored.filter(
+        (s) =>
+          !s.isSameCategory &&
+          !seenIds.has(s.article.id) &&
+          (s.sharedTags > 0 || s.kwOverlap >= 2),
+      ),
+    );
+    for (const art of relevantCrossCategory) {
       result.push(art);
       seenIds.add(art.id);
-      if (result.length >= minCount) break;
+      if (result.length >= desiredMax) break;
     }
   }
 

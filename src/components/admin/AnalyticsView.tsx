@@ -472,6 +472,94 @@ export function AnalyticsView({
         </div>
       </div>
 
+      <section className="bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold text-[#1D1D1F]">Search Demand: Query × Page × Country</h3>
+            <p className="mt-1 text-xs text-[#6E6E73]">
+              Search Console’s last 28-day query/page/country intersections. Refresh an existing URL when it already serves the intent; create a new page only when the intent is not covered.
+            </p>
+          </div>
+          <span className="text-xs text-[#6E6E73]">
+            {seoReport?.search?.status === 'ok' ? `${seoReport.search.queryPageRows.length.toLocaleString('en-US')} rows` : 'Awaiting GSC connection'}
+          </span>
+        </div>
+        {seoReport?.search?.status !== 'ok' ? (
+          <p className="rounded-xl bg-[#F5F5F7] p-3 text-sm text-[#6E6E73]">
+            Search Console data is not currently available. Connect or sync the verified GSC property to prioritise existing pages and new topics from observed demand.
+          </p>
+        ) : seoReport.search.queryPageRows.length === 0 ? (
+          <p className="rounded-xl bg-[#F5F5F7] p-3 text-sm text-[#6E6E73]">
+            No query × page × country rows were returned for this date range. This is not proof that the site has no search demand.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[900px] text-left text-xs">
+              <thead className="text-[#6E6E73] border-b border-[#E5E5EA]">
+                <tr>
+                  <th className="py-2 pr-3 font-semibold">Search Query</th>
+                  <th className="py-2 pr-3 font-semibold">Landing Page</th>
+                  <th className="py-2 pr-3 font-semibold">Country</th>
+                  <th className="py-2 pr-3 text-right font-semibold">Impressions</th>
+                  <th className="py-2 pr-3 text-right font-semibold">Clicks</th>
+                  <th className="py-2 pr-3 text-right font-semibold">CTR</th>
+                  <th className="py-2 text-right font-semibold">Avg. Position</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F0F0F2]">
+                {seoReport.search.queryPageRows.slice(0, 50).map((row, index) => (
+                  <tr key={`${row.query}-${row.page}-${row.country}-${index}`} className="align-top">
+                    <td className="py-2.5 pr-3 max-w-[220px] text-[#1D1D1F] font-medium">{row.query}</td>
+                    <td className="py-2.5 pr-3 max-w-[260px]">
+                      <a href={row.page} target="_blank" rel="noreferrer" className="text-[#0071E3] hover:underline break-all">
+                        {row.path || row.page}
+                      </a>
+                    </td>
+                    <td className="py-2.5 pr-3 text-[#6E6E73]">{row.country}</td>
+                    <td className="py-2.5 pr-3 text-right font-tabular">{row.impressions.toLocaleString('en-US')}</td>
+                    <td className="py-2.5 pr-3 text-right font-tabular">{row.clicks.toLocaleString('en-US')}</td>
+                    <td className="py-2.5 pr-3 text-right font-tabular">{row.ctr.toFixed(2)}%</td>
+                    <td className="py-2.5 text-right font-tabular">{row.position.toFixed(1)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {seoReport?.search?.status === 'ok' && seoReport.search.topQueries.length > 0 && (
+          <div className="border-t border-[#E5E5EA] pt-4 space-y-2">
+            <h4 className="text-sm font-semibold text-[#1D1D1F]">Top queries for new-topic discovery</h4>
+            <p className="text-xs text-[#6E6E73]">
+              Use these real searches to shortlist new intents, then compare them with the query/page rows above before creating a new URL.
+            </p>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[620px] text-left text-xs">
+                <thead className="text-[#6E6E73] border-b border-[#E5E5EA]">
+                  <tr>
+                    <th className="py-2 pr-3 font-semibold">Query</th>
+                    <th className="py-2 pr-3 text-right font-semibold">Impressions</th>
+                    <th className="py-2 pr-3 text-right font-semibold">Clicks</th>
+                    <th className="py-2 pr-3 text-right font-semibold">CTR</th>
+                    <th className="py-2 text-right font-semibold">Avg. Position</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F0F0F2]">
+                  {seoReport.search.topQueries.slice(0, 40).map((row, index) => (
+                    <tr key={`${row.query}-${index}`}>
+                      <td className="py-2 pr-3 text-[#1D1D1F] font-medium">{row.query}</td>
+                      <td className="py-2 pr-3 text-right font-tabular">{row.impressions.toLocaleString('en-US')}</td>
+                      <td className="py-2 pr-3 text-right font-tabular">{row.clicks.toLocaleString('en-US')}</td>
+                      <td className="py-2 pr-3 text-right font-tabular">{row.ctr.toFixed(2)}%</td>
+                      <td className="py-2 text-right font-tabular">{row.position.toFixed(1)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Sitemap Health & Search Console Sync Overview */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-6 bg-white border border-[#E5E5EA] rounded-2xl p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-4">

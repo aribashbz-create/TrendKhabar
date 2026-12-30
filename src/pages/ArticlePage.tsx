@@ -353,7 +353,7 @@ export function ArticlePage({
   const resolvedAuthor = resolvePublicAuthor({
     authorName: article.authorName,
     authorBio: article.authorBio,
-    authorPhoto: '',
+    authorPhoto: article.authorPhoto || '',
     categoryName: article.category?.name,
     settings: bootstrap?.settings,
   });
@@ -373,7 +373,7 @@ export function ArticlePage({
       categoryName: article.category?.name || article.categoryName,
       authorName: article.authorName,
       authorBio: article.authorBio,
-      authorPhoto: '',
+      authorPhoto: resolvedAuthor.photo,
       seoTitle: article.seoTitle,
       seoDescription: article.seoDescription,
       publishedAt: article.publishedAt,
@@ -618,7 +618,16 @@ export function ArticlePage({
                 aria-label="About the author"
                 className="tk-card-enter tk-card-sheen aurora-card p-5 sm:p-6 mt-10"
               >
-                <div className="min-w-0 space-y-1.5">
+                <div className="flex items-start gap-4">
+                  {resolvedAuthor.photo && (
+                    <img
+                      src={resolvedAuthor.photo}
+                      alt={`${cleanAuthorName} profile`}
+                      className="w-16 h-16 rounded-full object-cover shrink-0"
+                      loading="lazy"
+                    />
+                  )}
+                  <div className="min-w-0 space-y-1.5">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-[#F62970]">
                     About the Author
                   </div>
@@ -628,8 +637,9 @@ export function ArticlePage({
                     </Link>
                   </h2>
                   <p className="text-sm text-[#777489] leading-relaxed">
-                    {authorBio}
+                    {authorBio || 'Contributor biography has not been supplied by the newsroom yet.'}
                   </p>
+                </div>
                 </div>
               </section>
 
