@@ -400,6 +400,17 @@ export interface GscSearchAnalyticsSnapshot {
     ctr: number;
     position: number;
   }>;
+  /** Search-demand intersections by exact query, landing page and country. */
+  queryPageRows: Array<{
+    query: string;
+    page: string;
+    path: string;
+    country: string;
+    clicks: number;
+    impressions: number;
+    ctr: number;
+    position: number;
+  }>;
   countries: Array<{
     country: string;
     clicks: number;

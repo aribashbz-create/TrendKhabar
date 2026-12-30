@@ -1727,6 +1727,7 @@ export async function fetchGscSearchAnalyticsSnapshot(
       daily: [],
       topQueries: [],
       topPages: [],
+      queryPageRows: [],
       countries: [],
       devices: [],
       syncedAtMs: nowMs,
@@ -1759,10 +1760,11 @@ export async function fetchGscSearchAnalyticsSnapshot(
         }),
       });
 
-    const [dailyRes, queryRes, pageRes, countryRes, deviceRes] = await Promise.all([
+    const [dailyRes, queryRes, pageRes, queryPageRes, countryRes, deviceRes] = await Promise.all([
       runQuery(['date'], 35),
       runQuery(['query'], 40),
       runQuery(['page'], 80),
+      runQuery(['query', 'page', 'country'], 500),
       runQuery(['country'], 30),
       runQuery(['device'], 10),
     ]);
@@ -1788,6 +1790,7 @@ export async function fetchGscSearchAnalyticsSnapshot(
     const partialFailures: string[] = [];
     if (!queryRes.ok) partialFailures.push(`queries (${queryRes.status})`);
     if (!pageRes.ok) partialFailures.push(`pages (${pageRes.status})`);
+    if (!queryPageRes.ok) partialFailures.push(`query × page × country (${queryPageRes.status})`);
     if (!countryRes.ok) partialFailures.push(`countries (${countryRes.status})`);
     if (!deviceRes.ok) partialFailures.push(`devices (${deviceRes.status})`);
     if (partialFailures.length > 0) {
@@ -1797,6 +1800,7 @@ export async function fetchGscSearchAnalyticsSnapshot(
     const dailyRows = ((await dailyRes.json()) as { rows?: GscQueryRow[] }).rows || [];
     const queryRows = queryRes.ok ? (((await queryRes.json()) as { rows?: GscQueryRow[] }).rows || []) : [];
     const pageRows = pageRes.ok ? (((await pageRes.json()) as { rows?: GscQueryRow[] }).rows || []) : [];
+    const queryPageRowsRaw = queryPageRes.ok ? (((await queryPageRes.json()) as { rows?: GscQueryRow[] }).rows || []) : [];
     const countryRows = countryRes.ok ? (((await countryRes.json()) as { rows?: GscQueryRow[] }).rows || []) : [];
     const deviceRows = deviceRes.ok ? (((await deviceRes.json()) as { rows?: GscQueryRow[] }).rows || []) : [];
 
@@ -1845,6 +1849,26 @@ export async function fetchGscSearchAnalyticsSnapshot(
       };
     });
 
+    const queryPageRows = queryPageRowsRaw.map((r) => {
+      const pageUrl = r.keys?.[1] || '';
+      let pathOnly = pageUrl;
+      try {
+        pathOnly = new URL(pageUrl).pathname;
+      } catch {
+        // Keep the original value if Google returns a non-absolute URL.
+      }
+      return {
+        query: r.keys?.[0] || '',
+        page: pageUrl,
+        path: pathOnly,
+        country: (r.keys?.[2] || 'unknown').toUpperCase(),
+        clicks: Math.round(r.clicks || 0),
+        impressions: Math.round(r.impressions || 0),
+        ctr: Number(((r.ctr || 0) * 100).toFixed(2)),
+        position: Number((r.position || 0).toFixed(1)),
+      };
+    }).sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks);
+
     const countries = countryRows.map((r) => ({
       country: (r.keys?.[0] || 'unknown').toUpperCase(),
       clicks: Math.round(r.clicks || 0),
@@ -1867,6 +1891,7 @@ export async function fetchGscSearchAnalyticsSnapshot(
       daily,
       topQueries,
       topPages,
+      queryPageRows,
       countries,
       devices,
       syncedAtMs: nowMs,
@@ -1881,6 +1906,7 @@ export async function fetchGscSearchAnalyticsSnapshot(
       daily: [],
       topQueries: [],
       topPages: [],
+      queryPageRows: [],
       countries: [],
       devices: [],
       syncedAtMs: nowMs,
