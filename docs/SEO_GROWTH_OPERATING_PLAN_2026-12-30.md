@@ -201,7 +201,7 @@ Useful official guidance:
 - ProfilePage markup: https://developers.google.com/search/docs/appearance/structured-data/profile-page
 - Helpful, people-first content and E-E-A-T: https://developers.google.com/search/docs/fundamentals/creating-helpful-content
 
-## 10. Weekly review
+## 11. Weekly review
 
 Monday:
 1. Export GSC/GA4/Cloudflare data and record the baseline.
