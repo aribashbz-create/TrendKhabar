@@ -526,6 +526,38 @@ export function AnalyticsView({
             </table>
           </div>
         )}
+        {seoReport?.search?.status === 'ok' && seoReport.search.topQueries.length > 0 && (
+          <div className="border-t border-[#E5E5EA] pt-4 space-y-2">
+            <h4 className="text-sm font-semibold text-[#1D1D1F]">Top queries for new-topic discovery</h4>
+            <p className="text-xs text-[#6E6E73]">
+              Use these real searches to shortlist new intents, then compare them with the query/page rows above before creating a new URL.
+            </p>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[620px] text-left text-xs">
+                <thead className="text-[#6E6E73] border-b border-[#E5E5EA]">
+                  <tr>
+                    <th className="py-2 pr-3 font-semibold">Query</th>
+                    <th className="py-2 pr-3 text-right font-semibold">Impressions</th>
+                    <th className="py-2 pr-3 text-right font-semibold">Clicks</th>
+                    <th className="py-2 pr-3 text-right font-semibold">CTR</th>
+                    <th className="py-2 text-right font-semibold">Avg. Position</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F0F0F2]">
+                  {seoReport.search.topQueries.slice(0, 40).map((row, index) => (
+                    <tr key={`${row.query}-${index}`}>
+                      <td className="py-2 pr-3 text-[#1D1D1F] font-medium">{row.query}</td>
+                      <td className="py-2 pr-3 text-right font-tabular">{row.impressions.toLocaleString('en-US')}</td>
+                      <td className="py-2 pr-3 text-right font-tabular">{row.clicks.toLocaleString('en-US')}</td>
+                      <td className="py-2 pr-3 text-right font-tabular">{row.ctr.toFixed(2)}%</td>
+                      <td className="py-2 text-right font-tabular">{row.position.toFixed(1)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Sitemap Health & Search Console Sync Overview */}
