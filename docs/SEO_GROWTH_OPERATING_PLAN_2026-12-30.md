@@ -189,3 +189,10 @@ Friday:
 4. Review corrections, user feedback, engagement and next week's topic evidence.
 
 Decision rule: if evidence does not support a topic or claim, postpone it. Three strong articles each week is the target; three rushed AI rewrites is a failure.
+
+## Official reference links
+- FBR Active Taxpayer List SMS procedure: https://fbr.gov.pk/categ/active-taxpayer-list-income-tax/51147/30859/71169
+- NEPRA Legal register and 2026 Prosumer Regulation amendments: https://nepra.org.pk/Legal.php
+- Google Search Central AI search guidance: https://developers.google.com/search/docs/fundamentals/ai-optimization-guide
+- Google AdSense consent requirements for EEA, UK and Switzerland: https://support.google.com/adsense/answer/13554116
+- Perplexity crawler guidance: https://docs.perplexity.ai/docs/resources/perplexity-crawlers
