@@ -362,7 +362,7 @@ export function validateArticleForPublishing(
     });
   }
 
-  // 7. Publication & Modification Dates + Real Author Identity
+  // 7. Publication & Modification Dates + Author Accountability
   const hasPubDate = isValidIsoOrTimestamp(article.publishedAt || article.createdAt, article.publishedAtMs);
   const hasModDate = isValidIsoOrTimestamp(article.updatedAt || article.publishedAt || article.createdAt, article.publishedAtMs);
   if (cleanAuthor && isGenericAdminAuthor(cleanAuthor)) {
@@ -370,7 +370,7 @@ export function validateArticleForPublishing(
       id: 'author_dates',
       label: 'Byline & Dates',
       severity: 'error',
-      message: 'Replace generic admin author labels with an authentic journalist or editorial desk byline.',
+      message: 'Replace generic admin author labels with a real, accountable journalist or editorial desk byline.',
     });
   } else if (article.status === 'published' && (!hasPubDate || !hasModDate)) {
     checks.push({
@@ -384,8 +384,81 @@ export function validateArticleForPublishing(
       id: 'author_dates',
       label: 'Byline & Dates',
       severity: 'pass',
-      message: 'Authentic author identity and publication/modification timestamps verified.',
+      message: 'Byline and publication/modification timestamps are present; profile details must remain factually accurate.',
     });
+  }
+
+  const authorBioLength = normalizeSingleSpaces(article.authorBio || '').length;
+  checks.push({
+    id: 'author_bio',
+    label: 'Author Profile',
+    severity: authorBioLength >= 40 ? 'pass' : 'warning',
+    message: authorBioLength >= 40
+      ? 'A substantive author biography is supplied; editorial staff must confirm its factual accuracy.'
+      : 'Add a substantive author biography using only newsroom-verified role, experience and subject background.',
+  });
+
+  const subjectSignals = [
+    cleanTitle,
+    article.categorySlug || '',
+    article.categoryName || '',
+    ...(article.tags || []).flatMap((tag) => [tag.name, tag.slug || '']),
+    ...(article.tagNames || []),
+  ].join(' ').toLowerCase();
+  const isTaxOrSolarGuide =
+    /\b(tax|fbr|atl|filer|income tax|wealth statement|solar|net metering|net billing|nepra|electricity bill|power tariff)\b/i.test(subjectSignals);
+
+  if (isTaxOrSolarGuide) {
+    const hasOfficialSourceLink =
+      /href\s*=\s*["']https?:\/\/[^"']*(?:\.gov\.pk|nepra\.org\.pk|sbp\.org\.pk|pitc\.com\.pk)[^"']*["']/i.test(rawContent);
+    const hasLastVerifiedDate =
+      /\b(?:last\s+verified|last\s+checked|last\s+reviewed)\s*:\s*\d{4}-\d{2}-\d{2}\b/i.test(plainBody);
+    const hasNamedReviewer =
+      /\breviewed\s+by\s*:\s*(?!\s*(?:\[|name\b|tbd\b|to\s+be\s+assigned\b))([a-z][a-z .'-]{2,})/i.test(plainBody);
+    const hasEvidenceSection =
+      /\b(?:how\s+we\s+verified|what\s+we\s+checked|original\s+evidence|verification\s+and\s+sources|calculation\s+method|our\s+verification)\b/i.test(plainBody);
+    const evidenceChecks = [
+      {
+        id: 'regulatory_primary_source',
+        label: 'Official Primary Source',
+        ok: hasOfficialSourceLink,
+        message: 'Add a visible source link to the relevant official government, regulator or central-bank domain.',
+      },
+      {
+        id: 'verification_date',
+        label: 'Last Verified Date',
+        ok: hasLastVerifiedDate,
+        message: 'Add “Last verified: YYYY-MM-DD” (or last checked/reviewed) using the actual verification date.',
+      },
+      {
+        id: 'named_human_reviewer',
+        label: 'Human Editorial Reviewer',
+        ok: hasNamedReviewer,
+        message: 'Add a real “Reviewed by: Full Name” line. Do not use placeholders or an AI model as reviewer.',
+      },
+      {
+        id: 'original_evidence_section',
+        label: 'Original Evidence',
+        ok: hasEvidenceSection,
+        message: 'Add a visible “How we verified”, “What we checked”, “Original evidence” or “Calculation method” section describing checks actually completed.',
+      },
+      {
+        id: 'verified_author_bio',
+        label: 'Author Accountability',
+        ok: authorBioLength >= 40,
+        message: 'Add a substantive author biography based on details verified by the newsroom.',
+      },
+    ];
+    for (const check of evidenceChecks) {
+      checks.push({
+        id: check.id,
+        label: check.label,
+        severity: check.ok ? 'pass' : 'error',
+        message: check.ok
+          ? check.label + ' is present; an editor must still confirm it is true and current.'
+          : check.message,
+      });
+    }
   }
 
   // 8. Indexability

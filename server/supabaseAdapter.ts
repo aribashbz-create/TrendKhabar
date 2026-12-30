@@ -1586,7 +1586,7 @@ export async function upsertCutoverPost(options: {
     authorUid: adminUid,
     authorName: cleanAuthorName,
     authorBio: cleanAuthorBio,
-    authorPhoto: null,
+    authorPhoto: normalizeSingleSpaces(payload.authorPhoto || '').slice(0, 1000) || null,
     authorEmail: PUBLIC_EDITORIAL_EMAIL,
     status,
     isTrending: Boolean(payload.isTrending),

@@ -400,7 +400,7 @@ function hydrateArticle(
   const resolvedAuthor = resolvePublicAuthor({
     authorName: raw.authorName,
     authorBio: raw.authorBio,
-    authorPhoto: '',
+    authorPhoto: raw.authorPhoto || '',
     categoryName: raw.categoryName || categoryObj?.name,
     settings,
   });
@@ -1948,7 +1948,7 @@ export async function saveAdminPost(
       newTagNames: payload.newTagNames || [],
       authorName: cleanAuthorName,
       authorBio: (payload.authorBio || '').trim().slice(0, BLUEPRINT_LIMITS.authorBioMaxLength),
-      authorPhoto: '',
+      authorPhoto: (payload.authorPhoto || '').trim().slice(0, BLUEPRINT_LIMITS.urlMaxLength),
       status: payload.status,
       isTrending: Boolean(payload.isTrending),
       trendingStartedAt: payload.trendingStartedAt ?? null,
