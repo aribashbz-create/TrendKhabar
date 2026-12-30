@@ -746,14 +746,6 @@ export function buildArticleSeo(
       ? new Date(parsedModMs).toISOString()
       : publishedTime;
 
-  const publisherLogo = {
-    '@type': 'ImageObject',
-    url: `${origin}${DEFAULT_OG_IMAGE_PATH}`,
-    width: 1200,
-    height: 321,
-  };
-  const sameAs = buildSocialSameAs(settings);
-
   const newsArticleSchema: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'NewsArticle',
