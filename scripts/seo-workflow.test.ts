@@ -45,7 +45,7 @@ import {
   type FirestorePost,
   type PublicCatalogSnapshot,
 } from '../server/seoService.ts';
-import { buildCategorySeo, buildHomeSeo, optimizeSeoTitle } from '../src/lib/seo.ts';
+import { buildArticleSeo, buildAuthorSeo, buildCategorySeo, buildHomeSeo, optimizeSeoTitle } from '../src/lib/seo.ts';
 import {
   executePublishingSeoWorkflow,
   runScheduledSeoMaintenance,
@@ -182,6 +182,50 @@ async function main(): Promise<void> {
   const origFetch = globalThis.fetch;
 
   try {
+    await runTest('Schema graph uses stable publisher and author entity IDs', () => {
+      const home = buildHomeSeo(DEFAULT_SITE_SETTINGS_PUBLIC);
+      const homeNodes = (home.schemaData || []) as Array<Record<string, unknown>>;
+      const homeOrg = homeNodes.find((node) => node['@type'] === 'Organization');
+      const website = homeNodes.find((node) => node['@type'] === 'WebSite');
+      assert.equal(homeOrg?.['@id'], `${PRODUCTION_CANONICAL_ORIGIN}/#organization`);
+      assert.equal(website?.['@id'], `${PRODUCTION_CANONICAL_ORIGIN}/#website`);
+      assert.deepEqual(website?.['publisher'], { '@id': `${PRODUCTION_CANONICAL_ORIGIN}/#organization` });
+      assert.equal(Object.prototype.hasOwnProperty.call(homeOrg || {}, 'sameAs'), false);
+
+      const article = buildArticleSeo({
+        title: 'How to Check FBR ATL Status Online',
+        slug: 'how-to-check-fbr-atl-status-online',
+        excerpt: 'A practical guide to checking FBR Active Taxpayer List status.',
+        content: '<p>Check the status using the official FBR process.</p>',
+        featuredImage: `${PRODUCTION_CANONICAL_ORIGIN}/Khabar-01.png`,
+        categorySlug: 'pakistan',
+        categoryName: 'Pakistan',
+        authorName: 'Tariq Mahmood',
+        authorBio: 'Editor at Trend Khabar covering Pakistan affairs and policy.',
+        publishedAt: '2026-12-22T13:40:32.414Z',
+        updatedAt: '2026-12-22T13:59:41.212Z',
+      }, DEFAULT_SITE_SETTINGS_PUBLIC);
+      const articleNodes = (article.schemaData || []) as Array<Record<string, unknown>>;
+      const newsArticle = articleNodes.find((node) => node['@type'] === 'NewsArticle');
+      const articleOrg = articleNodes.find((node) => node['@type'] === 'Organization');
+      const person = newsArticle?.['author'] as Record<string, unknown> | undefined;
+      assert.equal(person?.['@id'], `${PRODUCTION_CANONICAL_ORIGIN}/author/tariq-mahmood#person`);
+      assert.deepEqual(person?.['worksFor'], { '@id': `${PRODUCTION_CANONICAL_ORIGIN}/#organization` });
+      assert.deepEqual(newsArticle?.['publisher'], { '@id': `${PRODUCTION_CANONICAL_ORIGIN}/#organization` });
+      assert.equal(articleOrg?.['@id'], `${PRODUCTION_CANONICAL_ORIGIN}/#organization`);
+
+      const authorPage = buildAuthorSeo({
+        name: 'Tariq Mahmood',
+        slug: 'tariq-mahmood',
+        bio: 'Editor at Trend Khabar covering Pakistan affairs and policy.',
+      }, { settings: DEFAULT_SITE_SETTINGS_PUBLIC });
+      const authorNodes = (authorPage.schemaData || []) as Array<Record<string, unknown>>;
+      const authorPerson = authorNodes.find((node) => node['@type'] === 'Person');
+      const profilePage = authorNodes.find((node) => node['@type'] === 'ProfilePage');
+      assert.equal(authorPerson?.['@id'], `${PRODUCTION_CANONICAL_ORIGIN}/author/tariq-mahmood#person`);
+      assert.deepEqual(profilePage?.['mainEntity'], { '@id': authorPerson?.['@id'] });
+    });
+
     await runTest('Related coverage excludes unrelated recent posts', () => {
       const target = makeRelatedTestArticle();
       const tagMatch = makeRelatedTestArticle({
