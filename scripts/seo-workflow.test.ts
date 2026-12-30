@@ -326,7 +326,7 @@ async function main(): Promise<void> {
       assert.equal(fallbackRes.stats.recentNewsCount, 0);
       assert.equal(fallbackRes.stats.isEmpty, true);
       assert.match(fallbackRes.xml, /<urlset[^>]*>/);
-      assert.match(fallbackRes.xml, /<url>\\s*<loc>/);
+      assert.match(fallbackRes.xml, /<url>\s*<loc>/);
       assert.doesNotMatch(fallbackRes.xml, /<news:news>/);
       assert.match(fallbackRes.xml, new RegExp(`/post/${olderPost.slug}</loc>`));
 
