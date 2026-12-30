@@ -116,11 +116,11 @@ export function ArticleEditor({
     initialArticle?.categorySlug || categories[0]?.slug || '',
   );
   const [authorName, setAuthorName] = useState(initialResolvedAuthor);
-  const [authorBio, setAuthorBio] = useState(
-    initialArticle?.authorBio || defaultAuthorBio || DEFAULT_PUBLIC_AUTHOR.bio,
+  const [authorBio, setAuthorBio] = useState(initialArticle?.authorBio || '');
+  const [authorPhoto, setAuthorPhoto] = useState(
+    initialArticle?.authorPhoto || defaultAuthorPhoto || '',
   );
-  const authorPhoto = '';
-  void defaultAuthorPhoto;
+  void defaultAuthorBio;
   const [status, setStatus] = useState<'draft' | 'published' | 'scheduled'>(
     initialArticle?.status || 'draft',
   );
@@ -295,7 +295,8 @@ export function ArticleEditor({
     setFeaturedImageAlt(initialArticle?.featuredImageAlt || '');
     setCategorySlug(initialArticle?.categorySlug || categories[0]?.slug || '');
     setAuthorName(initialResolvedAuthor);
-    setAuthorBio(initialArticle?.authorBio || defaultAuthorBio || DEFAULT_PUBLIC_AUTHOR.bio);
+    setAuthorBio(initialArticle?.authorBio || '');
+    setAuthorPhoto(initialArticle?.authorPhoto || defaultAuthorPhoto || '');
     setStatus(initialArticle?.status || 'draft');
     setScheduledFor(toDateTimeLocal(initialArticle?.scheduledFor));
     setSeoTitle(initialArticle?.seoTitle || '');
@@ -334,6 +335,7 @@ export function ArticleEditor({
           categoryName: categories.find((c) => c.slug === categorySlug)?.name || '',
           authorName,
           authorBio,
+          authorPhoto,
           seoTitle,
           seoDescription,
           status,
@@ -374,6 +376,7 @@ export function ArticleEditor({
       categories,
       authorName,
       authorBio,
+      authorPhoto,
       seoTitle,
       seoDescription,
       status,
@@ -515,7 +518,7 @@ export function ArticleEditor({
           newTagNames,
           authorName: resolvedAuthorName,
           authorBio: authorBio.trim(),
-          authorPhoto: '',
+          authorPhoto: authorPhoto.trim(),
           status: targetStatus,
           scheduledFor:
             targetStatus === 'scheduled' && scheduledFor
@@ -563,6 +566,7 @@ export function ArticleEditor({
             authorUid: user.uid,
             authorName: resolvedAuthorName,
             authorBio: authorBio.trim(),
+            authorPhoto: authorPhoto.trim(),
             status: targetStatus,
             isTrending,
             isBreaking,
@@ -781,14 +785,30 @@ export function ArticleEditor({
 
             <div>
               <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
-                Author Short Bio
+                Author Biography
               </label>
               <input
                 type="text"
-                maxLength={400}
+                maxLength={1000}
                 value={authorBio}
                 onChange={(e) => setAuthorBio(e.target.value)}
-                placeholder="Correspondent beat and background..."
+                placeholder="Verified role, reporting background and subject expertise..."
+                className={inputClass}
+              />
+              <p className="mt-1 text-xs text-[#6E6E73]">
+                Use only details confirmed by the author or newsroom. Leave blank rather than inventing credentials.
+              </p>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Author Profile Photo URL (optional)
+              </label>
+              <input
+                type="url"
+                maxLength={1000}
+                value={authorPhoto}
+                onChange={(e) => setAuthorPhoto(e.target.value)}
+                placeholder="https://..."
                 className={inputClass}
               />
             </div>
@@ -818,6 +838,9 @@ export function ArticleEditor({
                   {plainWordCount.toLocaleString()} readable words
                 </span>
               </div>
+              <p className="mb-2 text-xs leading-relaxed text-[#6E6E73]">
+                For tax and solar guides, include a visible official-source link, “Last verified: YYYY-MM-DD”, a named human reviewer, and a “How we verified” or “Calculation method” section. Describe only checks and calculations actually completed.
+              </p>
               <RichTextEditor
                 value={content}
                 onChange={setContent}

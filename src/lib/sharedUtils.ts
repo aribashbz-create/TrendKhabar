@@ -5,7 +5,7 @@ export const PUBLIC_EDITORIAL_EMAIL = 'admin@trendkhabar.com';
 
 export const DEFAULT_PUBLIC_AUTHOR = {
   name: 'Tariq Mahmood',
-  bio: 'Editor at Trend Khabar covering Pakistan affairs, economy, policy, technology, and major global trends with primary-source attribution.',
+  bio: '',
   photo: '',
 } as const;
 
@@ -238,18 +238,20 @@ export function resolvePublicAuthor(input: {
   const name = useDefault ? configuredDefaultName : rawName;
   const matchesDefaultAuthor = useDefault || name.toLowerCase() === configuredDefaultName.toLowerCase();
 
+  // Never infer credentials, experience, or a reporting beat from an author's category.
   const rawBio = normalizeSingleSpaces(input.authorBio);
-  const bio =
-    rawBio ||
-    (matchesDefaultAuthor
-      ? configuredDefaultBio
-      : `Journalist at Trend Khabar covering ${normalizeSingleSpaces(input.categoryName).toLowerCase() || 'global'} news, policy developments, and primary-source reporting.`);
+  const bio = rawBio || (matchesDefaultAuthor ? configuredDefaultBio : '');
+  const rawPhoto = normalizeSingleSpaces(input.authorPhoto) || normalizeSingleSpaces(input.settings?.defaultAuthorPhoto);
+  const photo =
+    /^https?:\/\//i.test(rawPhoto) || (rawPhoto.startsWith('/') && !rawPhoto.startsWith('//'))
+      ? rawPhoto
+      : '';
 
   return {
     name,
     slug: authorToSlug(name),
     bio,
-    photo: '',
+    photo,
   };
 }
 
