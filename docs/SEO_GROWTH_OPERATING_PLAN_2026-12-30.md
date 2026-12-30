@@ -173,6 +173,34 @@ No production deployment, Firestore content change, auth change, Cloudflare sett
 - Google's current AI-search guide says foundational SEO and unique, accurate, helpful content are the basis. Special llms.txt, special AI schema and keyword-variant page factories are not required for Google Search.
 - Measure AI visibility, do not promise it: GSC AI-feature data where available, GA4 referral sources, and a fixed monthly prompt set across Google AI features, ChatGPT Search, Perplexity and Copilot.
 
+## 10. Author identity, E-E-A-T and structured-data safeguards
+
+The current application already generates Person markup for article authors and ProfilePage markup for author routes. The Grok audit's claim that ProfilePage markup is missing is not accurate against the inspected branch code.
+
+This PR improves entity consistency:
+- Organization uses one stable `/#organization` ID.
+- WebSite uses one stable `/#website` ID and points to the Organization.
+- Article authors use the matching `/author/{slug}#person` ID and reference the Organization as their publisher/employer.
+- ProfilePage mainEntity references the same Person ID rather than creating a second, disconnected Person object.
+- Empty `sameAs` arrays are omitted.
+
+What remains a real editorial/data gap:
+- The author-page builder supports `jobTitle` and `sameAs`, but the current CMS/SSR author data path does not reliably provide verified per-author role and external-profile fields.
+- Current author bios need human review and real, specific backgrounds. Do not invent qualifications, years of experience, employers, awards, photographs or social-profile URLs.
+- Add per-author job title, verified bio, real profile photo and verified external profile URLs only after the contributor/editor confirms them.
+- Add a visible reviewer for tax, finance and regulatory explainers only when a real qualified reviewer has reviewed the article.
+- For first-hand process claims, document the exact verification step, date and evidence. Do not write “we tested” unless someone actually performed that test.
+- Use real screenshots with private identifiers redacted, worked calculations with explicit assumptions, update notes and corrections.
+
+Google describes E-E-A-T as a set of quality concepts rather than a single direct ranking factor. Its guidance says trust is most important and puts stronger emphasis on signals associated with E-E-A-T for topics that can affect financial stability or safety. Author schema helps identify a creator; it does not manufacture expertise or guarantee rankings, rich results or AI citations.
+
+Use `NewsArticle` for actual news reporting and consider `Article`/`BlogPosting` for evergreen explainers when the CMS can explicitly distinguish the content type. Do not change schema types by guessing from titles or keywords.
+
+Useful official guidance:
+- Article author markup: https://developers.google.com/search/docs/appearance/structured-data/article
+- ProfilePage markup: https://developers.google.com/search/docs/appearance/structured-data/profile-page
+- Helpful, people-first content and E-E-A-T: https://developers.google.com/search/docs/fundamentals/creating-helpful-content
+
 ## 10. Weekly review
 
 Monday:
