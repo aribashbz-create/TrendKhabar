@@ -1593,7 +1593,7 @@ export async function upsertCutoverPost(options: {
       status,
       publishedAt: publishedAtMs > 0 ? new Date(publishedAtMs).toISOString() : null,
       publishedAtMs,
-      createdAt: (typeof baseRow?.created_at === 'string' && baseRow.created_at) || payload.createdAt || null,
+      createdAt: (typeof baseRow?.created_at === 'string' && baseRow.created_at) || payload.createdAt || undefined,
       updatedAt: nowIso,
       noIndex: false,
       seoTitle: String(payload.seoTitle || '').trim().slice(0, 160),

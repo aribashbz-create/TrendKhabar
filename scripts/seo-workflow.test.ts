@@ -20,6 +20,7 @@ import assert from 'node:assert/strict';
 import { onRequest } from '../functions/[[path]].ts';
 import { validateArticleForPublishing } from '../src/lib/articleSeoValidation.ts';
 import { resolvePublicAuthor } from '../src/lib/sharedUtils.ts';
+import { upsertCutoverPost } from '../server/supabaseAdapter.ts';
 import {
   clearGoogleTokenCacheForTesting,
   cleanupStaleSeoRecords,
@@ -785,7 +786,7 @@ async function main(): Promise<void> {
     });
 
     // TEST J: Article SEO Validation Rules & robots.txt Crawlability Policy
-    await runTest('Test J: Validation blocks duplicate titles / empty bodies / data: URLs, and robots.txt permits Googlebot & Google-InspectionTool', () => {
+    await runTest('Test J: Validation blocks duplicate titles / empty bodies / data: URLs, and robots.txt permits Googlebot & Google-InspectionTool', async () => {
       const existing = [{ id: 'a1', slug: 'existing-headline', title: 'Existing Headline For Economy' }];
 
       const duplicate = validateArticleForPublishing(
@@ -840,6 +841,31 @@ async function main(): Promise<void> {
         status: 'published',
       });
       assert.equal(verifiedTaxGuide.canPublish, true, verifiedTaxGuide.errors.join(' | '));
+
+      await assert.rejects(
+        () => upsertCutoverPost({
+          env: {
+            SUPABASE_URL: 'https://test.supabase.co',
+            SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+          },
+          bypassAdminCheck: true,
+          payload: {
+            title: 'FBR Income Tax Filing Guide for Pakistan',
+            slug: 'server-gate-fbr-tax-guide',
+            content: '<p>Tax return guidance for individuals.</p>',
+            categorySlug: 'tax',
+            categoryName: 'Tax',
+            authorName: 'Reporter One',
+            authorBio: 'Reporter covering public policy and Pakistan tax administration.',
+            status: 'published',
+          },
+          fetchImpl: async () => new Response('[]', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        }),
+        /Tax\/solar publishing requires verified source and editorial evidence/i,
+      );
 
       const authorWithoutBio = resolvePublicAuthor({
         authorName: 'A real contributor',
