@@ -17,6 +17,7 @@
  */
 
 import firebaseConfig from '../firebase-applet-config.json';
+import { validateArticleForPublishing } from '../src/lib/articleSeoValidation.ts';
 import {
   DEFAULT_PUBLIC_AUTHOR,
   PUBLIC_EDITORIAL_EMAIL,
@@ -1569,7 +1570,53 @@ export async function upsertCutoverPost(options: {
     ? DEFAULT_PUBLIC_AUTHOR.name
     : rawAuthorName;
   const cleanAuthorBio = normalizeSingleSpaces(payload.authorBio || '').slice(0, 1000) || null;
+  const cleanAuthorPhoto = normalizeSingleSpaces(payload.authorPhoto || '').slice(0, 1000);
   const recordId = cleanSlug;
+
+  // Enforce the tax/solar evidence requirements at the API boundary too.
+  // This prevents a direct POST from bypassing the CMS's client-side publish checks.
+  if (status !== 'draft') {
+    const editorialValidation = validateArticleForPublishing({
+      title: cleanTitle,
+      slug: cleanSlug,
+      excerpt: String(payload.excerpt || '').trim().slice(0, 500),
+      content: cleanContent,
+      featuredImage: String(payload.featuredImage || '').trim().slice(0, 1000),
+      featuredImageAlt: cleanAlt,
+      categorySlug: String(payload.categorySlug || '').trim().toLowerCase().slice(0, 80),
+      categoryName: String(payload.categoryName || '').trim().slice(0, 80),
+      tagNames: tagNames.slice(0, 15),
+      tags: tagSlugs.slice(0, 15).map((slug, index) => ({ slug, name: tagNames[index] || slug })),
+      authorName: cleanAuthorName,
+      authorBio: cleanAuthorBio || '',
+      authorPhoto: cleanAuthorPhoto,
+      status,
+      publishedAt: publishedAtMs > 0 ? new Date(publishedAtMs).toISOString() : null,
+      publishedAtMs,
+      createdAt: (typeof baseRow?.created_at === 'string' && baseRow.created_at) || payload.createdAt || null,
+      updatedAt: nowIso,
+      noIndex: false,
+      seoTitle: String(payload.seoTitle || '').trim().slice(0, 160),
+      seoDescription: String(payload.seoDescription || '').trim().slice(0, 320),
+    });
+    const requiredEvidenceIds = new Set([
+      'regulatory_primary_source',
+      'verification_date',
+      'named_human_reviewer',
+      'original_evidence_section',
+      'verified_author_bio',
+    ]);
+    const missingEvidence = editorialValidation.checks
+      .filter((check) => requiredEvidenceIds.has(check.id) && check.severity === 'error')
+      .map((check) => check.message);
+    if (missingEvidence.length > 0) {
+      throw new SupabaseAdapterError(
+        'invalid_input',
+        'Tax/solar publishing requires verified source and editorial evidence: ' + missingEvidence.join(' '),
+        400,
+      );
+    }
+  }
 
   const row = transformPostToSupabaseRow({
     id: recordId,
@@ -1586,7 +1633,7 @@ export async function upsertCutoverPost(options: {
     authorUid: adminUid,
     authorName: cleanAuthorName,
     authorBio: cleanAuthorBio,
-    authorPhoto: normalizeSingleSpaces(payload.authorPhoto || '').slice(0, 1000) || null,
+    authorPhoto: cleanAuthorPhoto || null,
     authorEmail: PUBLIC_EDITORIAL_EMAIL,
     status,
     isTrending: Boolean(payload.isTrending),
