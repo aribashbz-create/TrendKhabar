@@ -373,7 +373,7 @@ export function ArticlePage({
       categoryName: article.category?.name || article.categoryName,
       authorName: article.authorName,
       authorBio: article.authorBio,
-      authorPhoto: article.authorPhoto || '',
+      authorPhoto: resolvedAuthor.photo,
       seoTitle: article.seoTitle,
       seoDescription: article.seoDescription,
       publishedAt: article.publishedAt,
