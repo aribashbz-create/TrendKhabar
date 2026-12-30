@@ -411,12 +411,20 @@ export function validateArticleForPublishing(
   if (isTaxOrSolarGuide) {
     const hasOfficialSourceLink =
       /href\s*=\s*["']https?:\/\/[^"']*(?:\.gov\.pk|nepra\.org\.pk|sbp\.org\.pk|pitc\.com\.pk)[^"']*["']/i.test(rawContent);
-    const hasLastVerifiedDate =
-      /\b(?:last\s+verified|last\s+checked|last\s+reviewed)\s*:\s*\d{4}-\d{2}-\d{2}\b/i.test(plainBody);
+    const verifiedDateMatch = plainBody.match(/\b(?:last\s+verified|last\s+checked|last\s+reviewed)\s*:\s*(\d{4}-\d{2}-\d{2})\b/i);
+    const verifiedDateMs = verifiedDateMatch ? Date.parse(verifiedDateMatch[1] + 'T00:00:00Z') : Number.NaN;
+    const hasLastVerifiedDate = Boolean(
+      verifiedDateMatch &&
+      Number.isFinite(verifiedDateMs) &&
+      new Date(verifiedDateMs).toISOString().slice(0, 10) === verifiedDateMatch[1] &&
+      verifiedDateMatch[1] <= new Date().toISOString().slice(0, 10),
+    );
     const hasNamedReviewer =
-      /\breviewed\s+by\s*:\s*(?!\s*(?:\[|name\b|tbd\b|to\s+be\s+assigned\b))([a-z][a-z .'-]{2,})/i.test(plainBody);
-    const hasEvidenceSection =
-      /\b(?:how\s+we\s+verified|what\s+we\s+checked|original\s+evidence|verification\s+and\s+sources|calculation\s+method|our\s+verification)\b/i.test(plainBody);
+      /\breviewed\s+by\s*:\s*(?!\s*(?:\[|name\b|tbd\b|tbc\b|unknown\b|ai\b|chatgpt\b|claude\b|gemini\b|grok\b|to\s+be\s+assigned\b))([a-z][a-z .'-]{2,})/i.test(plainBody);
+    const evidenceHeading = plainBody.match(/\b(?:how\s+we\s+verified|what\s+we\s+checked|original\s+evidence|verification\s+and\s+sources|calculation\s+method|our\s+verification)\b/i);
+    const hasEvidenceSection = Boolean(
+      evidenceHeading && plainBody.slice((evidenceHeading.index || 0) + evidenceHeading[0].length).trim().length >= 80,
+    );
     const evidenceChecks = [
       {
         id: 'regulatory_primary_source',

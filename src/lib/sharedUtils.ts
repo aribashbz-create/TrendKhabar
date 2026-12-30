@@ -230,17 +230,12 @@ export function resolvePublicAuthor(input: {
     settingsAuthorName && !isGenericAdminAuthor(settingsAuthorName)
       ? settingsAuthorName
       : DEFAULT_PUBLIC_AUTHOR.name;
-  const configuredDefaultBio =
-    normalizeSingleSpaces(input.settings?.defaultAuthorBio) || DEFAULT_PUBLIC_AUTHOR.bio;
-
   const rawName = normalizeSingleSpaces(input.authorName);
   const useDefault = isGenericAdminAuthor(rawName);
   const name = useDefault ? configuredDefaultName : rawName;
-  const matchesDefaultAuthor = useDefault || name.toLowerCase() === configuredDefaultName.toLowerCase();
 
   // Never infer credentials, experience, or a reporting beat from an author's category.
-  const rawBio = normalizeSingleSpaces(input.authorBio);
-  const bio = rawBio || (matchesDefaultAuthor ? configuredDefaultBio : '');
+  const bio = normalizeSingleSpaces(input.authorBio);
   const rawPhoto = normalizeSingleSpaces(input.authorPhoto) || normalizeSingleSpaces(input.settings?.defaultAuthorPhoto);
   const photo =
     /^https?:\/\//i.test(rawPhoto) || (rawPhoto.startsWith('/') && !rawPhoto.startsWith('//'))

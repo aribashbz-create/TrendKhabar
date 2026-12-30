@@ -145,7 +145,7 @@ These are capabilities represented by application types/integrations, not proof 
 - Live AdSense account/application state and CMP dashboard state.
 - Verified backlink profile or paid keyword-tool volume/difficulty exports.
 
-## 7. Monday data pack
+## 8. Monday data pack
 
 Export these from GSC and GA4 using consistent date windows:
 - GSC query × page performance: clicks, impressions, CTR, position; last 28/90 days and 16-month trend.
@@ -180,7 +180,7 @@ Use the internal SEO report first when its connections are healthy. Otherwise ex
 
 No production deployment, Firestore content change, auth change, Cloudflare setting change or database migration is included in this PR.
 
-## 9. AdSense and GEO guardrails
+## 10. AdSense and GEO guardrails
 - Do not describe 30, 35 or 50 articles as Google's official minimum; such counts are editorial estimates, not published AdSense rules.
 - Apply only when substantial original content, clear publisher/author identity, accurate policy pages, clean navigation, working pages, proper copyright/licensing and indexing have been reviewed.
 - For personalised ads in EEA, UK or Switzerland, confirm a Google-certified CMP integrated with IAB TCF.
@@ -188,7 +188,7 @@ No production deployment, Firestore content change, auth change, Cloudflare sett
 - Google's current AI-search guide says foundational SEO and unique, accurate, helpful content are the basis. Special llms.txt, special AI schema and keyword-variant page factories are not required for Google Search.
 - Measure AI visibility, do not promise it: GSC AI-feature data where available, GA4 referral sources, and a fixed monthly prompt set across Google AI features, ChatGPT Search, Perplexity and Copilot.
 
-## 10. Author identity, E-E-A-T and structured-data safeguards
+## 11. Author identity, E-E-A-T and structured-data safeguards
 
 The current application already generates Person markup for article authors and ProfilePage markup for author routes. The Grok audit's claim that ProfilePage markup is missing is not accurate against the inspected branch code.
 
@@ -216,7 +216,7 @@ Useful official guidance:
 - ProfilePage markup: https://developers.google.com/search/docs/appearance/structured-data/profile-page
 - Helpful, people-first content and E-E-A-T: https://developers.google.com/search/docs/fundamentals/creating-helpful-content
 
-## 11. Weekly review
+## 12. Weekly review
 
 Monday:
 1. Export GSC/GA4/Cloudflare data and record the baseline.

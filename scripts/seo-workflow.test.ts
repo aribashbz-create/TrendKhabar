@@ -836,6 +836,7 @@ async function main(): Promise<void> {
         categoryName: 'Tax',
         authorName: 'Reporter One',
         authorBio: 'Reporter covering public policy and Pakistan tax administration with editorial experience.',
+        featuredImage: 'https://www.trendkhabar.com/Khabar-01.png',
         status: 'published',
       });
       assert.equal(verifiedTaxGuide.canPublish, true, verifiedTaxGuide.errors.join(' | '));
