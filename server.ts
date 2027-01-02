@@ -951,11 +951,26 @@ app.get(['/auth/supabase-callback', '/auth/supabase-callback/'], (_req, res) => 
         try {
           var saved = sessionStorage.getItem('tk_oauth_return_to');
           if (saved && saved.charAt(0) === '/' && saved.slice(0, 2) !== '//' && saved.indexOf('\\\\') === -1) {
-            target = saved;
+            var pathOnly = saved.split(/[?#]/)[0].toLowerCase().replace(/\\/+$/, '') || '/';
+            if (
+              pathOnly !== '/admin' && pathOnly.indexOf('/admin/') !== 0 &&
+              pathOnly !== '/login' && pathOnly.indexOf('/login/') !== 0 &&
+              pathOnly !== '/auth' && pathOnly.indexOf('/auth/') !== 0
+            ) {
+              target = saved;
+            }
           }
         } catch (e) {}
-        var sep = target.indexOf('?') >= 0 ? '&' : '?';
-        window.location.replace('/login' + '?oauth_complete=1&next=' + encodeURIComponent(target) + (search ? '&' + search.slice(1) : '') + hash);
+        var outParams = new URLSearchParams();
+        outParams.set('oauth_complete', '1');
+        outParams.set('next', target);
+        if (search) {
+          var inParams = new URLSearchParams(search.charAt(0) === '?' ? search.slice(1) : search);
+          inParams.forEach(function (val, key) {
+            if (key !== 'oauth_complete' && key !== 'next') outParams.append(key, val);
+          });
+        }
+        window.location.replace('/login?' + outParams.toString() + hash);
       })();
     </script>
   </body>

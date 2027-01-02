@@ -35,10 +35,24 @@ let configPromise: Promise<PublicSupabaseConfig> | null = null;
 let latestAccessToken: string | null = null;
 let latestVerifiedSupabaseAdmin = false;
 
+const inFlightCodeExchanges = new Map<string, Promise<boolean>>();
+const completedCodeExchanges = new Set<string>();
+
 export function sanitizeSafeReturnPath(raw?: string | null, fallback = '/submit-article'): string {
   if (!raw) return fallback;
   const trimmed = raw.trim();
   if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\') || /[\r\n]/.test(trimmed)) {
+    return fallback;
+  }
+  const pathOnly = trimmed.split(/[?#]/, 1)[0].toLowerCase().replace(/\/+$/, '') || '/';
+  if (
+    pathOnly === '/admin' ||
+    pathOnly.startsWith('/admin/') ||
+    pathOnly === '/login' ||
+    pathOnly.startsWith('/login/') ||
+    pathOnly === '/auth' ||
+    pathOnly.startsWith('/auth/')
+  ) {
     return fallback;
   }
   return trimmed;
@@ -219,7 +233,7 @@ function buildUserFromSessionFallback(session: Session): AuthenticatedSupabaseUs
 
 async function fetchServerVerifiedProfile(
   accessToken: string,
-): Promise<{ user: AuthenticatedSupabaseUser | null; error?: string }> {
+): Promise<{ user: AuthenticatedSupabaseUser | null; rejected?: boolean; error?: string }> {
   try {
     const res = await fetch('/api/auth/me', {
       method: 'GET',
@@ -231,7 +245,12 @@ async function fetchServerVerifiedProfile(
     });
     if (!res.ok) {
       const data = (await res.json().catch(() => ({}))) as { error?: string };
-      return { user: null, error: data.error || 'Unable to verify your Google session.' };
+      const rejected = res.status === 401 || res.status === 403;
+      return {
+        user: null,
+        rejected,
+        error: data.error || 'Unable to verify your Google session.',
+      };
     }
     const data = (await res.json()) as { user?: AuthenticatedSupabaseUser };
     return { user: data.user || null };
@@ -282,13 +301,25 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
       return null;
     }
 
-    const { user: serverUser, error } = await fetchServerVerifiedProfile(nextSession.access_token);
+    const { user: serverUser, rejected, error } = await fetchServerVerifiedProfile(nextSession.access_token);
     if (!mountedRef.current) return serverUser;
     if (serverUser) {
       latestVerifiedSupabaseAdmin = Boolean(serverUser.isAdmin);
       setUser(serverUser);
       setAuthError('');
       return serverUser;
+    }
+
+    if (rejected) {
+      latestAccessToken = null;
+      latestVerifiedSupabaseAdmin = false;
+      setSession(null);
+      setUser(null);
+      if (clientRef.current) {
+        await clientRef.current.auth.signOut().catch(() => undefined);
+      }
+      setAuthError(error || 'Only verified Google accounts can sign in.');
+      return null;
     }
 
     // Keep basic display profile only if server was unreachable; never grant admin client-side.
@@ -318,15 +349,46 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
 
       const code = searchParams.get('code');
       if (code) {
-        const { data, error } = await client.auth.exchangeCodeForSession(code);
-        if (error || !data.session) {
-          if (mountedRef.current) {
-            setAuthError(error?.message || 'Google sign-in could not be completed.');
+        if (completedCodeExchanges.has(code)) {
+          const { data } = await client.auth.getSession();
+          if (data.session) {
+            await applySession(data.session);
+            return true;
           }
           return false;
         }
-        await applySession(data.session);
-        return true;
+        const existingPromise = inFlightCodeExchanges.get(code);
+        if (existingPromise) {
+          return existingPromise;
+        }
+        const exchangePromise = (async () => {
+          try {
+            const { data, error } = await client.auth.exchangeCodeForSession(code);
+            if (error || !data.session) {
+              const { data: existing } = await client.auth.getSession();
+              if (existing.session) {
+                completedCodeExchanges.add(code);
+                await applySession(existing.session);
+                return true;
+              }
+              if (mountedRef.current) {
+                setAuthError(error?.message || 'Google sign-in could not be completed.');
+              }
+              return false;
+            }
+            completedCodeExchanges.add(code);
+            if (completedCodeExchanges.size > 50) {
+              completedCodeExchanges.clear();
+              completedCodeExchanges.add(code);
+            }
+            await applySession(data.session);
+            return true;
+          } finally {
+            inFlightCodeExchanges.delete(code);
+          }
+        })();
+        inFlightCodeExchanges.set(code, exchangePromise);
+        return exchangePromise;
       }
 
       const accessToken = hashParams.get('access_token');
@@ -535,6 +597,12 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     setAuthError('');
     latestAccessToken = null;
+    latestVerifiedSupabaseAdmin = false;
+    try {
+      sessionStorage.removeItem(RETURN_TO_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     const client = clientRef.current;
     if (client) {
       await client.auth.signOut().catch(() => undefined);

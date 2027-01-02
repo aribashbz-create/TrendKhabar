@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { useRouter, Link } from '../lib/router.tsx';
@@ -40,6 +40,7 @@ export function LoginPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     completeCallbackFromUrl,
   } = useSupabaseAuth();
   const [handlingCallback, setHandlingCallback] = useState(false);
+  const processedCallbackKeyRef = useRef<string | null>(null);
 
   const nextPath = useMemo(() => {
     const params = new URLSearchParams(search || '');
@@ -47,18 +48,40 @@ export function LoginPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   }, [search]);
 
   useEffect(() => {
+    const rawHash = typeof window !== 'undefined' ? window.location.hash || '' : '';
     const params = new URLSearchParams(search || '');
-    if (params.get('oauth_complete') === '1' || params.get('code')) {
-      setHandlingCallback(true);
-      void completeCallbackFromUrl(search, window.location.hash || '').finally(() => {
-        setHandlingCallback(false);
-      });
-    }
+    const hashParams = new URLSearchParams(rawHash.startsWith('#') ? rawHash.slice(1) : rawHash);
+    const hasCallbackSignal = Boolean(
+      params.get('oauth_complete') === '1' ||
+        params.get('code') ||
+        params.get('error') ||
+        params.get('error_description') ||
+        hashParams.get('access_token') ||
+        hashParams.get('error') ||
+        hashParams.get('error_description'),
+    );
+    if (!hasCallbackSignal) return;
+
+    const callbackKey = `${search || ''}#${rawHash}`;
+    if (processedCallbackKeyRef.current === callbackKey) return;
+    processedCallbackKeyRef.current = callbackKey;
+
+    setHandlingCallback(true);
+    void completeCallbackFromUrl(search || '', rawHash).finally(() => {
+      if (typeof window !== 'undefined') {
+        const cleanedParams = new URLSearchParams();
+        const safeNext = params.get('next');
+        if (safeNext) cleanedParams.set('next', sanitizeSafeReturnPath(safeNext, '/submit-article'));
+        const qs = cleanedParams.toString();
+        window.history.replaceState({}, '', `/login${qs ? `?${qs}` : ''}`);
+      }
+      setHandlingCallback(false);
+    });
   }, [search, completeCallbackFromUrl]);
 
   useEffect(() => {
     if (!loading && !handlingCallback && user) {
-      navigate(nextPath);
+      navigate(nextPath, { replace: true });
     }
   }, [loading, handlingCallback, user, nextPath, navigate]);
 

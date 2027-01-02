@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { onRequest } from '../functions/[[path]].ts';
+import { sanitizeSafeReturnPath } from '../src/lib/supabaseAuthClient.tsx';
 import {
   resolvePublicSupabaseConfigPayload,
   verifySupabaseUserFromHeader,
@@ -78,6 +80,61 @@ async function main() {
   };
   assert.equal(await verify(), null);
   console.log('PASS: non-Google and unverified sessions are rejected');
+
+  assert.equal(sanitizeSafeReturnPath('/submit-article'), '/submit-article');
+  assert.equal(sanitizeSafeReturnPath('/post/sample-story'), '/post/sample-story');
+  assert.equal(sanitizeSafeReturnPath('//evil.com'), '/submit-article');
+  assert.equal(sanitizeSafeReturnPath('/admin'), '/submit-article');
+  assert.equal(sanitizeSafeReturnPath('/admin/login'), '/submit-article');
+  assert.equal(sanitizeSafeReturnPath('/login'), '/submit-article');
+  assert.equal(sanitizeSafeReturnPath('/auth/callback'), '/submit-article');
+  assert.equal(sanitizeSafeReturnPath('/auth/supabase-callback'), '/submit-article');
+  console.log('PASS: sanitizeSafeReturnPath blocks open redirects, /admin, /login, and /auth/ routes');
+
+  const callbackRes = await onRequest({
+    request: new Request('https://www.trendkhabar.com/auth/supabase-callback?code=pkce-test-code'),
+    env: {},
+    next: async () => new Response('miss', { status: 404 }),
+  });
+  assert.equal(callbackRes.status, 200);
+  assert.equal(callbackRes.headers.get('Cache-Control'), 'no-store');
+  assert.equal(callbackRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+  const callbackBody = await callbackRes.text();
+  assert.ok(callbackBody.includes('SUPABASE_OAUTH_CALLBACK'));
+  assert.ok(callbackBody.includes('/login?'));
+  assert.ok(callbackBody.includes("pathOnly !== '/admin'"));
+  console.log('PASS: /auth/supabase-callback handles PKCE callback with no-store, noindex, and safe redirect target');
+
+  const ga4CallbackRes = await onRequest({
+    request: new Request('https://www.trendkhabar.com/auth/callback?code=ga4-test-code'),
+    env: {},
+    next: async () => new Response('ga4-spa-fallback', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+  });
+  const ga4Body = await ga4CallbackRes.text();
+  assert.equal(ga4Body.includes('SUPABASE_OAUTH_CALLBACK'), false);
+  console.log('PASS: /auth/callback remains separate from Supabase user OAuth callback');
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = fetchImpl;
+  try {
+    authUser = { ...googleUser, email: 'editor@example.com' };
+    const adminApiRes = await onRequest({
+      request: new Request('https://www.trendkhabar.com/api/admin/posts', {
+        headers: { Authorization: 'Bearer header.payload.signature' },
+      }),
+      env: {
+        ...env,
+        ADMIN_USERNAME: 'cf-admin',
+        ADMIN_PASSWORD: 'cf-password-strong-123',
+        ADMIN_SESSION_SECRET: 'cf-session-secret-at-least-32-chars!!',
+      },
+      next: async () => new Response('miss', { status: 404 }),
+    });
+    assert.equal(adminApiRes.status, 401);
+    console.log('PASS: Supabase Google session cannot access /api/admin/* even for allowlisted email');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 }
 
 main().catch((error) => {
