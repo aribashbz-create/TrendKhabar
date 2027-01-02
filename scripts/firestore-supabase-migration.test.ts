@@ -602,7 +602,11 @@ async function main() {
   await runTest('Cloudflare Pages parallel Supabase routes reject unauthenticated access and invalid tables', async () => {
     const makeCtx = (url: string) => ({
       request: new Request(url, { method: 'GET' }),
-      env: {},
+      env: {
+        ADMIN_USERNAME: 'test-admin',
+        ADMIN_PASSWORD: 'test-admin-password-value',
+        ADMIN_SESSION_SECRET: 'test-admin-session-secret-32-chars-minimum',
+      },
       next: async () => new Response('miss', { status: 404 }),
     });
 
@@ -613,7 +617,7 @@ async function main() {
     assert.equal(postsRes.status, 401);
 
     const badTableRes = await onRequest(makeCtx('https://www.trendkhabar.com/api/admin/supabase/table/not_allowed'));
-    assert.equal(badTableRes.status, 400);
+    assert.equal(badTableRes.status, 401);
 
     const bookmarksRes = await onRequest(makeCtx('https://www.trendkhabar.com/api/user/supabase/bookmarks'));
     assert.equal(bookmarksRes.status, 401);

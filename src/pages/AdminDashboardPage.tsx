@@ -37,7 +37,7 @@ import {
   CategoriesManager,
   SettingsPanel,
 } from '../components/admin/TaxonomyAndNavViews.tsx';
-import { fetchWithSupabaseAuth } from '../lib/supabaseAuthClient.tsx';
+import { fetchWithAdminSession } from '../lib/adminSessionClient.ts';
 import {
   DEFAULT_PUBLIC_AUTHOR,
   isGenericAdminAuthor,
@@ -53,6 +53,7 @@ import {
   getAdminOverview,
   getOrCreateAdminProfile,
   getPublicTags,
+  isFirebaseAdminActive,
   saveAdminPost,
   subscribeLiveSessions,
 } from '../lib/newsStore.ts';
@@ -65,7 +66,7 @@ import {
   triggerSitemapSyncAndSubmit,
   type SitemapSyncOutcome,
 } from '../lib/indexingClient.ts';
-import { Link } from '../lib/router.tsx';
+import { Link, useRouter } from '../lib/router.tsx';
 import type {
   ActiveSessionRecord,
   AdminOverviewData,
@@ -130,21 +131,18 @@ function AdminDashboardContent({
 }: {
   onRefreshBootstrap: () => Promise<void>;
 }) {
+  const { navigate } = useRouter();
   const {
     user: adminUser,
     authReady,
-    configured: supabaseConfigured,
+    configured: adminAuthConfigured,
     isAuthenticated: isAdminAuthenticated,
     hasGoogleAdmin,
-    isAccessDenied,
     activeSession,
-    authError,
-    signingIn,
-    signInWithGoogle,
     logout: authLogout,
     ensureAuthReady,
-    clearAuthError,
   } = useAdminAuth();
+  const hasFirestoreLiveSessions = isFirebaseAdminActive();
 
   const [rejectTargetArticle, setRejectTargetArticle] = useState<Article | null>(null);
   const [rejectionReasonDraft, setRejectionReasonDraft] = useState('');
@@ -184,8 +182,14 @@ function AdminDashboardContent({
   const [articlePage, setArticlePage] = useState(1);
 
   useEffect(() => {
+    if (authReady && !isAdminAuthenticated) {
+      navigate('/admin/login', { replace: true });
+    }
+  }, [authReady, isAdminAuthenticated, navigate]);
+
+  useEffect(() => {
     if (!isAdminAuthenticated) return;
-    if (!hasGoogleAdmin) {
+    if (!hasFirestoreLiveSessions) {
       setLiveSessionsRaw([]);
       setLiveSessionsLoaded(false);
       setLiveSessionsError('');
@@ -210,7 +214,7 @@ function AdminDashboardContent({
       unsub();
       window.clearInterval(timer);
     };
-  }, [isAdminAuthenticated, hasGoogleAdmin]);
+  }, [isAdminAuthenticated, hasFirestoreLiveSessions]);
 
   const liveVisitorCount = useMemo(
     () =>
@@ -305,11 +309,6 @@ function AdminDashboardContent({
     loadAllAdminData,
   ]);
 
-  const handleGoogleAdminSignIn = async () => {
-    clearAuthError();
-    await signInWithGoogle();
-  };
-
   const handleLogout = async () => {
     setProfile(null);
     setOverview(null);
@@ -322,6 +321,7 @@ function AdminDashboardContent({
     setAdminError('');
     setAdminNotice('');
     await authLogout();
+    navigate('/admin/login', { replace: true });
   };
 
   const handleDeleteArticle = async (id: string) => {
@@ -392,7 +392,7 @@ function AdminDashboardContent({
     setAdminError('');
     setAdminNotice('');
     try {
-      const res = await fetchWithSupabaseAuth(
+      const res = await fetchWithAdminSession(
         `/api/admin/submissions/${encodeURIComponent(article.id)}/approve`,
         { method: 'POST' },
       );
@@ -422,7 +422,7 @@ function AdminDashboardContent({
     setAdminError('');
     setAdminNotice('');
     try {
-      const res = await fetchWithSupabaseAuth(
+      const res = await fetchWithAdminSession(
         `/api/admin/submissions/${encodeURIComponent(target.id)}/reject`,
         {
           method: 'POST',
@@ -661,131 +661,41 @@ function AdminDashboardContent({
   if (!authReady) {
     return (
       <div className="apple-admin-theme min-h-screen flex items-center justify-center px-4">
-        <div className="text-[15px] text-[#6E6E73]">Checking your session...</div>
+        <div className="text-[15px] text-[#6E6E73]">Checking admin session...</div>
       </div>
     );
   }
 
-  if (!isAdminAuthenticated && !isAccessDenied) {
+  if (!isAdminAuthenticated) {
     return (
       <div className="apple-admin-theme min-h-screen flex flex-col items-center justify-center px-4 py-10">
         <SeoHead
           seo={buildAdminSeo(
             'Admin Login — Publisher Workspace',
-            'Sign in with Google to access the Trend Khabar editorial publishing and analytics administration dashboard.',
-          )}
-        />
-        <div className="w-full max-w-[420px] bg-white border border-[#E5E5EA] rounded-2xl p-8 sm:p-10 shadow-[0_2px_12px_rgba(0,0,0,0.04)] space-y-6">
-          <div className="text-center space-y-2 pb-4 border-b border-[#E5E5EA]">
-            <Link to="/" className="inline-block mb-2" aria-label="Trend Khabar Home">
-              <BrandLogo variant="admin-auth" />
-            </Link>
-            <h1 className="text-2xl font-semibold text-[#1D1D1F]">
-              Admin Login
-            </h1>
-            <p className="text-sm text-[#6E6E73]">
-              Continue with your authorized Google account to access the newsroom dashboard.
-            </p>
-          </div>
-
-          {!supabaseConfigured && !authError && (
-            <div
-              role="status"
-              className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl px-4 py-3 text-sm text-[#6E6E73] flex items-start gap-2.5"
-            >
-              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-[#86868B]" />
-              <span>Google sign-in is temporarily unavailable. Please try again shortly.</span>
-            </div>
-          )}
-
-          {authError && (
-            <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm text-[#DC2626] flex items-start gap-2.5">
-              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-              <span>{authError}</span>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void handleGoogleAdminSignIn()}
-            disabled={signingIn || !supabaseConfigured}
-            className="w-full min-h-[46px] inline-flex items-center justify-center gap-3 rounded-xl text-[15px] font-medium bg-white border border-[#D2D2D7] hover:bg-[#F5F5F7] text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="#4285F4"
-                d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
-              />
-              <path
-                fill="#34A853"
-                d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
-              />
-              <path
-                fill="#EA4335"
-                d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
-              />
-            </svg>
-            <span>{signingIn ? 'Connecting to Google...' : 'Continue with Google'}</span>
-          </button>
-
-          <p className="text-xs text-center text-[#86868B] leading-relaxed">
-            Google sign-in via Supabase Auth is the sole login method. Only authorized editors can access admin tools.
-          </p>
-
-          <div className="pt-4 text-center border-t border-[#E5E5EA]">
-            <Link to="/" className="text-sm font-medium text-[#0071E3] hover:underline">
-              Back to Website
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (isAccessDenied && adminUser) {
-    return (
-      <div className="apple-admin-theme min-h-screen flex items-center justify-center px-4 py-10">
-        <SeoHead
-          seo={buildAdminSeo(
-            'Access Denied — Publisher Workspace',
-            'You do not have permission to access the Trend Khabar editorial publishing administration dashboard.',
+            'Sign in with your administrator username and password to access the Trend Khabar editorial dashboard.',
           )}
         />
         <div className="w-full max-w-[420px] bg-white border border-[#E5E5EA] rounded-2xl p-8 sm:p-10 shadow-[0_2px_12px_rgba(0,0,0,0.04)] space-y-5 text-center">
           <Link to="/" className="inline-block mb-1" aria-label="Trend Khabar Home">
-            <BrandLogo variant="compact" />
+            <BrandLogo variant="admin-auth" />
           </Link>
-          <div className="w-12 h-12 rounded-2xl bg-[#FEF2F2] flex items-center justify-center mx-auto text-[#DC2626]">
+          <div className="w-12 h-12 rounded-2xl bg-[#EFF6FF] flex items-center justify-center mx-auto text-[#0071E3]">
             <Lock className="w-6 h-6" />
           </div>
           <h1 className="text-2xl font-semibold text-[#1D1D1F]">
-            Access Denied
+            Admin Sign-In Required
           </h1>
           <p className="text-[15px] text-[#6E6E73] leading-relaxed">
-            Your Google account is signed in, but it is not authorized to access the administration dashboard.
+            {adminAuthConfigured
+              ? 'Redirecting to the dedicated administrator login page...'
+              : 'Admin login is unavailable until the required Cloudflare admin secrets are configured.'}
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <Link
-              to="/submit-article"
-              className="inline-flex items-center min-h-[44px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white"
-            >
-              Contributor Dashboard
-            </Link>
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              className="min-h-[44px] px-5 rounded-xl text-[15px] font-medium border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer"
-            >
-              Sign Out
-            </button>
-          </div>
           <div className="pt-2">
-            <Link to="/" className="text-sm font-medium text-[#0071E3] hover:underline">
-              Back to Website
+            <Link
+              to="/admin/login"
+              className="inline-flex items-center justify-center min-h-[44px] px-6 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white"
+            >
+              Go to Admin Login
             </Link>
           </div>
         </div>
@@ -1088,7 +998,7 @@ function AdminDashboardContent({
                     <span>Live Visitors</span>
                     <span
                       className={`inline-flex h-2.5 w-2.5 rounded-full ${
-                        hasGoogleAdmin && !liveSessionsError
+                        hasFirestoreLiveSessions && !liveSessionsError
                           ? 'bg-[#16A34A]'
                           : 'bg-[#D2D2D7]'
                       }`}
@@ -1096,20 +1006,20 @@ function AdminDashboardContent({
                   </div>
                   <div
                     className={`font-tabular font-bold text-[#1D1D1F] mt-2 leading-tight ${
-                      !hasGoogleAdmin || liveSessionsError || !liveSessionsLoaded
+                      !hasFirestoreLiveSessions || liveSessionsError || !liveSessionsLoaded
                         ? 'text-lg'
                         : 'text-[30px]'
                     }`}
                   >
-                    {!hasGoogleAdmin || liveSessionsError
+                    {!hasFirestoreLiveSessions || liveSessionsError
                       ? 'Data unavailable'
                       : !liveSessionsLoaded
                         ? 'Loading...'
                         : liveVisitorCount.toLocaleString()}
                   </div>
                   <div className="text-[13px] text-[#6E6E73] mt-1">
-                    {!hasGoogleAdmin
-                      ? 'Requires database session'
+                    {!hasFirestoreLiveSessions
+                      ? 'See GA4 Realtime below'
                       : liveSessionsError
                         ? 'Session query failed'
                         : 'Reading right now'}
@@ -1977,7 +1887,7 @@ function AdminDashboardContent({
                       </p>
                       <p className="text-xs font-medium text-[#15803D] mt-1 inline-flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Supabase Google Authentication active</span>
+                        <span>Cloudflare Admin session active</span>
                       </p>
                     </div>
                   </div>

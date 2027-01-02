@@ -1379,7 +1379,12 @@ async function runCutoverIntegrationSuite(): Promise<void> {
     try {
       const makeCtx = (req: Request) => ({
         request: req,
-        env: cutoverEnv,
+        env: {
+          ...cutoverEnv,
+          ADMIN_USERNAME: 'test-admin',
+          ADMIN_PASSWORD: 'test-admin-password-value',
+          ADMIN_SESSION_SECRET: 'test-admin-session-secret-32-chars-minimum',
+        },
         next: async () => new Response('<html><head></head><body></body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
       });
 

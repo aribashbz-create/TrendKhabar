@@ -11,7 +11,6 @@ import {
   storage,
 } from './firebase.ts';
 import { fetchWithAdminAuth } from './indexingClient.ts';
-import { requireSupabaseAccessToken } from './supabaseAuthClient.tsx';
 
 export const MAX_ADMIN_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_STORED_IMAGE_BYTES = 650 * 1024;
@@ -194,7 +193,6 @@ export async function uploadAdminImageFile(
     recordInMediaLibrary?: boolean;
   },
 ): Promise<UploadedAdminImageResult> {
-  await requireSupabaseAccessToken();
   const detectedMimeType = resolveImageMimeType(file);
   if (!detectedMimeType || !ALLOWED_IMAGE_TYPES.has(detectedMimeType)) {
     throw new Error('Choose a JPG, PNG, WebP, or GIF image.');
@@ -248,8 +246,6 @@ export async function uploadAdminImageFile(
 }
 
 export async function deleteUploadedAdminImage(url: string): Promise<void> {
-  await requireSupabaseAccessToken();
-
   const trimmed = url.trim();
   if (trimmed.includes('/storage/v1/object/public/')) {
     const res = await fetchWithAdminAuth(

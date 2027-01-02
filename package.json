@@ -15,6 +15,7 @@
     "test:google-integrations": "tsx scripts/google-integrations.test.ts",
     "test:supabase-auth": "tsx scripts/supabase-auth.test.ts",
     "test:supabase-oauth-callback": "tsx scripts/supabase-oauth-callback.test.ts",
+    "test:admin-auth": "tsx scripts/admin-auth.test.ts",
     "test:seo-workflow": "tsx scripts/seo-workflow.test.ts",
     "test:supabase-migration": "tsx scripts/firestore-supabase-migration.test.ts",
     "test:supabase-integration": "tsx scripts/supabase-integration.test.ts",

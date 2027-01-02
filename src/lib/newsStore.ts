@@ -62,10 +62,7 @@ import {
   buildGuaranteedRelatedArticles,
 } from './internalLinking.ts';
 import { fetchWithAdminAuth } from './indexingClient.ts';
-import {
-  isCachedSupabaseAdminActive,
-  requireSupabaseAccessToken,
-} from './supabaseAuthClient.tsx';
+import { isCachedAdminSessionActive } from './adminSessionClient.ts';
 import type { ArticleDetailData, SsrPayload } from './ssrContext.tsx';
 import type {
   ActiveSessionRecord,
@@ -1531,7 +1528,7 @@ export function isFirebaseAdminActive(): boolean {
 }
 
 export function hasActiveAdminSession(expectedUid?: string): boolean {
-  if (isCachedSupabaseAdminActive()) {
+  if (isCachedAdminSessionActive()) {
     return true;
   }
   const current = auth.currentUser;
@@ -1587,7 +1584,6 @@ export async function getOrCreateAdminProfile(user: {
   // Supabase Google Auth is the sole login system; when Firebase Auth is not
   // active, return a clean editorial profile derived from the verified admin session.
   if (!isFirebaseAdminActive()) {
-    await requireSupabaseAccessToken();
     const rawName = (user.displayName || '').trim().slice(0, BLUEPRINT_LIMITS.displayNameMaxLength);
     const fullName = !rawName || isGenericAdminAuthor(rawName) ? DEFAULT_PUBLIC_AUTHOR.name : rawName;
     return {
@@ -1943,7 +1939,6 @@ export async function saveAdminPost(
   payload: PostSavePayload,
   existingArticle?: Article | null,
 ): Promise<string> {
-  await requireSupabaseAccessToken();
   const cleanTitle = payload.title.trim().slice(0, BLUEPRINT_LIMITS.titleMaxLength);
   if (!cleanTitle) throw new Error('Article title is required.');
 
@@ -2017,7 +2012,6 @@ export async function saveAdminPost(
 }
 
 export async function deleteAdminPost(postId: string): Promise<void> {
-  await requireSupabaseAccessToken();
   const cleanId = postId.trim();
   if (!cleanId) throw new Error('Article ID is required.');
   const response = await fetchWithAdminAuth(`/api/admin/posts/${encodeURIComponent(cleanId)}`, {
@@ -2035,7 +2029,6 @@ export async function updateTrendingControl(
   action: 'activate' | 'extend' | 'remove',
   days = 10,
 ): Promise<void> {
-  await requireSupabaseAccessToken();
   const response = await fetchWithAdminAuth(
     `/api/admin/posts/${encodeURIComponent(post.id)}/trending`,
     {
@@ -2403,7 +2396,6 @@ export async function addAdminMediaAsset(
     caption?: string;
   },
 ): Promise<string> {
-  await requireSupabaseAccessToken();
   const cleanUrl = input.url.trim().slice(0, 1000);
   if (!cleanUrl || !/^(https?:\/\/|\/)/i.test(cleanUrl)) {
     throw new Error('Image URL must start with https://, http://, or /.');
@@ -2430,7 +2422,6 @@ export async function addAdminMediaAsset(
 }
 
 export async function deleteAdminMediaAsset(mediaId: string): Promise<void> {
-  await requireSupabaseAccessToken();
   const response = await fetchWithAdminAuth(`/api/admin/media/${encodeURIComponent(mediaId)}`, {
     method: 'DELETE',
   });

@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type CSSPr
 interface RouterContextValue {
   pathname: string;
   search: string;
-  navigate: (to: string) => void;
+  navigate: (to: string, options?: { replace?: boolean }) => void;
 }
 
 const RouterContext = createContext<RouterContextValue>({
@@ -45,15 +45,23 @@ export function RouterProvider({
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const navigate = useCallback((to: string) => {
+  const navigate = useCallback((to: string, options?: { replace?: boolean }) => {
     if (typeof window === 'undefined') return;
     if (to.startsWith('http://') || to.startsWith('https://')) {
-      window.location.assign(to);
+      if (options?.replace) {
+        window.location.replace(to);
+      } else {
+        window.location.assign(to);
+      }
       return;
     }
     const url = new URL(to, window.location.origin);
     const normalizedPath = normalizeRouterPathname(url.pathname);
-    window.history.pushState({}, '', `${normalizedPath}${url.search}`);
+    if (options?.replace) {
+      window.history.replaceState({}, '', `${normalizedPath}${url.search}`);
+    } else {
+      window.history.pushState({}, '', `${normalizedPath}${url.search}`);
+    }
     setLocationState({
       pathname: normalizedPath,
       search: url.search || '',
