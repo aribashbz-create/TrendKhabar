@@ -420,7 +420,7 @@ async function requireAdminSession(
   if (!configured) {
     return {
       errorResponse: json(
-        { error: 'Admin authentication is not configured. Please set Cloudflare admin secrets.' },
+        { error: 'Admin authentication is temporarily unavailable.' },
         503,
       ),
     };
@@ -500,7 +500,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
           ok: false,
           authenticated: false,
           configured: false,
-          error: 'Admin authentication is not configured. Please set Cloudflare admin secrets.',
+          error: 'Admin authentication is temporarily unavailable.',
         },
         503,
       );

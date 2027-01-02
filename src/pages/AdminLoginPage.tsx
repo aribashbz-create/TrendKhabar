@@ -18,7 +18,6 @@ function AdminLoginForm() {
   const { navigate } = useRouter();
   const {
     authReady,
-    configured,
     isAuthenticated,
     authError,
     signingIn,
@@ -87,18 +86,6 @@ function AdminLoginForm() {
           </p>
         </div>
 
-        {!configured && !authError && (
-          <div
-            role="status"
-            className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm text-[#DC2626] flex items-start gap-2.5"
-          >
-            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-            <span>
-              Admin login is unavailable until the required server secrets are configured in Cloudflare Pages.
-            </span>
-          </div>
-        )}
-
         {authError && (
           <div
             role="alert"
@@ -123,7 +110,7 @@ function AdminLoginForm() {
               type="text"
               autoComplete="username"
               required
-              disabled={signingIn || !configured}
+              disabled={signingIn}
               value={username}
               onChange={(e) => {
                 setUsername(e.target.value);
@@ -148,7 +135,7 @@ function AdminLoginForm() {
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="current-password"
                 required
-                disabled={signingIn || !configured}
+                disabled={signingIn}
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value);
@@ -170,7 +157,7 @@ function AdminLoginForm() {
 
           <button
             type="submit"
-            disabled={signingIn || !configured}
+            disabled={signingIn}
             className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Lock className="w-4 h-4 shrink-0" />

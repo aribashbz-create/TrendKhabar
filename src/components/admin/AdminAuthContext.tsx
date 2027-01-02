@@ -168,8 +168,7 @@ export function AdminAuthProvider({ children }: { children: ReactNode }) {
           setUser(null);
           setCachedAdminSessionActive(false);
           setAuthError(
-            payload.error ||
-              'Admin authentication is not configured yet. Please set the Cloudflare admin secrets.',
+            'Admin authentication is temporarily unavailable. Please try again shortly.',
           );
           return false;
         }

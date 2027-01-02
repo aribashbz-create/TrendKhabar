@@ -135,7 +135,6 @@ function AdminDashboardContent({
   const {
     user: adminUser,
     authReady,
-    configured: adminAuthConfigured,
     isAuthenticated: isAdminAuthenticated,
     hasGoogleAdmin,
     activeSession,
@@ -686,9 +685,7 @@ function AdminDashboardContent({
             Admin Sign-In Required
           </h1>
           <p className="text-[15px] text-[#6E6E73] leading-relaxed">
-            {adminAuthConfigured
-              ? 'Redirecting to the dedicated administrator login page...'
-              : 'Admin login is unavailable until the required Cloudflare admin secrets are configured.'}
+            Redirecting to the dedicated administrator login page...
           </p>
           <div className="pt-2">
             <Link
