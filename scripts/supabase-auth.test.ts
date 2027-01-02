@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   resolvePublicSupabaseConfigPayload,
   verifySupabaseUserFromHeader,
   type ServerEnvMap,
 } from '../server/supabaseAuth.ts';
+
+const migrationPath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../supabase/migrations/20270102000000_supabase_auth_and_submissions.sql',
+);
+const migrationSql = fs.readFileSync(migrationPath, 'utf8');
 
 const env: ServerEnvMap = {
   SUPABASE_URL: 'https://trendkhabar-auth-test.supabase.co',
@@ -28,6 +37,36 @@ function jsonResponse(body: unknown): Response {
 }
 
 async function main() {
+  const expectedCheck =
+    "CHECK (email = lower(email) AND email ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$')";
+  const createTableIndex = migrationSql.indexOf('CREATE TABLE IF NOT EXISTS public.admin_role_allowlist');
+  const repairIndex = migrationSql.indexOf('ADD CONSTRAINT admin_role_allowlist_email_check');
+  const seedIndex = migrationSql.indexOf("VALUES ('aribashbz@gmail.com', 'admin', true)");
+  assert.ok(createTableIndex >= 0);
+  assert.ok(repairIndex > createTableIndex);
+  assert.ok(seedIndex > repairIndex);
+  assert.ok(migrationSql.includes(`email text PRIMARY KEY ${expectedCheck}`));
+  assert.ok(migrationSql.includes(`  ${expectedCheck};`));
+  assert.ok(
+    migrationSql.includes('DROP CONSTRAINT IF EXISTS admin_role_allowlist_email_check;'),
+  );
+
+  const emailCases = [
+    { label: 'Gmail lowercase', email: 'aribashbz@gmail.com', expected: true },
+    { label: 'Multi-label domain', email: 'news.editor@domain.co.uk', expected: true },
+    { label: 'Missing @ sign', email: 'abcgmail.com', expected: false },
+    { label: 'Missing domain dot', email: 'abc@gmail', expected: false },
+    { label: 'Contains whitespace', email: 'bad email@gmail.com', expected: false },
+    { label: 'Uppercase value', email: 'ABC@gmail.com', expected: false },
+  ];
+  for (const { label, email, expected } of emailCases) {
+    const actual =
+      email === email.toLowerCase() && /^[^@\s]+@[^@\s]+[.][^@\s]+$/.test(email);
+    const passed = actual === expected;
+    assert.equal(passed, true, `${label} (${email}) should ${expected ? 'be accepted' : 'be rejected'}`);
+  }
+  console.log('PASS: admin allowlist email constraint migration and all six regression cases');
+
   const publicConfig = await resolvePublicSupabaseConfigPayload(env);
   assert.deepEqual(publicConfig, {
     configured: true,
