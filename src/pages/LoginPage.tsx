@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
 import { SeoHead } from '../components/SeoHead.tsx';
 import { useRouter, Link } from '../lib/router.tsx';
@@ -37,9 +37,7 @@ export function LoginPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
     authError,
     signingIn,
     signInWithGoogle,
-    completeCallbackFromUrl,
   } = useSupabaseAuth();
-  const [handlingCallback, setHandlingCallback] = useState(false);
 
   const nextPath = useMemo(() => {
     const params = new URLSearchParams(search || '');
@@ -47,20 +45,10 @@ export function LoginPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
   }, [search]);
 
   useEffect(() => {
-    const params = new URLSearchParams(search || '');
-    if (params.get('oauth_complete') === '1' || params.get('code')) {
-      setHandlingCallback(true);
-      void completeCallbackFromUrl(search, window.location.hash || '').finally(() => {
-        setHandlingCallback(false);
-      });
-    }
-  }, [search, completeCallbackFromUrl]);
-
-  useEffect(() => {
-    if (!loading && !handlingCallback && user) {
+    if (!loading && user) {
       navigate(nextPath);
     }
-  }, [loading, handlingCallback, user, nextPath, navigate]);
+  }, [loading, user, nextPath, navigate]);
 
   const siteName = bootstrap?.settings?.siteName || 'Trend Khabar';
 
@@ -124,11 +112,11 @@ export function LoginPage({ bootstrap }: { bootstrap: BootstrapData | null }) {
         <div className="pt-1">
           <button
             type="button"
-            disabled={loading || signingIn || handlingCallback || !configured}
+            disabled={loading || signingIn || !configured}
             onClick={() => void signInWithGoogle(nextPath)}
             className="w-full min-h-[48px] inline-flex items-center justify-center gap-3 px-6 py-3 rounded-full border border-black/15 bg-white hover:bg-[#F5F4FA] text-[15px] font-semibold text-[#17152B] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {loading || signingIn || handlingCallback ? (
+            {loading || signingIn ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>Connecting to Google...</span>

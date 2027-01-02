@@ -9,6 +9,15 @@ import {
   type ReactNode,
 } from 'react';
 import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js';
+import {
+  completeSupabaseOAuthCallback,
+  getSupabaseOAuthRedirectUrl,
+  isSupabaseOAuthPopupMessage,
+  RETURN_TO_STORAGE_KEY,
+  sanitizeSafeReturnPath,
+} from './supabaseOAuthCallback.ts';
+
+export { sanitizeSafeReturnPath } from './supabaseOAuthCallback.ts';
 
 export interface AuthenticatedSupabaseUser {
   id: string;
@@ -26,23 +35,11 @@ interface PublicSupabaseConfig {
   storageBucket: string;
 }
 
-const RETURN_TO_STORAGE_KEY = 'tk_oauth_return_to';
-const CALLBACK_MESSAGE_TYPE = 'SUPABASE_OAUTH_CALLBACK';
-
 let singletonClient: SupabaseClient | null = null;
 let singletonConfig: PublicSupabaseConfig | null = null;
 let configPromise: Promise<PublicSupabaseConfig> | null = null;
 let latestAccessToken: string | null = null;
 let latestVerifiedSupabaseAdmin = false;
-
-export function sanitizeSafeReturnPath(raw?: string | null, fallback = '/submit-article'): string {
-  if (!raw) return fallback;
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\') || /[\r\n]/.test(trimmed)) {
-    return fallback;
-  }
-  return trimmed;
-}
 
 async function loadPublicSupabaseConfig(): Promise<PublicSupabaseConfig> {
   if (singletonConfig) return singletonConfig;
@@ -303,55 +300,15 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
 
   const exchangeCallbackParams = useCallback(
     async (client: SupabaseClient, search: string, hash: string): Promise<boolean> => {
-      const searchParams = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
-      const hashParams = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
-
-      const oauthErr =
-        searchParams.get('error_description') ||
-        searchParams.get('error') ||
-        hashParams.get('error_description') ||
-        hashParams.get('error');
-      if (oauthErr) {
-        if (mountedRef.current) setAuthError(oauthErr);
-        return false;
-      }
-
-      const code = searchParams.get('code');
-      if (code) {
-        const { data, error } = await client.auth.exchangeCodeForSession(code);
-        if (error || !data.session) {
-          if (mountedRef.current) {
-            setAuthError(error?.message || 'Google sign-in could not be completed.');
-          }
-          return false;
-        }
-        await applySession(data.session);
-        return true;
-      }
-
-      const accessToken = hashParams.get('access_token');
-      const refreshToken = hashParams.get('refresh_token');
-      if (accessToken && refreshToken) {
-        const { data, error } = await client.auth.setSession({
-          access_token: accessToken,
-          refresh_token: refreshToken,
-        });
-        if (error || !data.session) {
-          if (mountedRef.current) {
-            setAuthError(error?.message || 'Google sign-in could not be completed.');
-          }
-          return false;
-        }
-        await applySession(data.session);
-        return true;
-      }
-
-      const { data } = await client.auth.getSession();
-      if (data.session) {
-        await applySession(data.session);
-        return true;
-      }
-      return false;
+      return completeSupabaseOAuthCallback(
+        search,
+        hash,
+        client.auth,
+        applySession,
+        (message) => {
+          if (mountedRef.current) setAuthError(message);
+        },
+      );
     },
     [applySession],
   );
@@ -422,7 +379,7 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
 
       setSigningIn(true);
       try {
-        const redirectTo = `${window.location.origin}/auth/supabase-callback`;
+        const redirectTo = getSupabaseOAuthRedirectUrl(window.location.origin);
         const { data, error } = await client.auth.signInWithOAuth({
           provider: 'google',
           options: {
@@ -475,6 +432,9 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
 
         return await new Promise<boolean>((resolve) => {
           let settled = false;
+          let callbackProcessing = false;
+          let checkingSession = false;
+          let popupClosedAt: number | null = null;
 
           const cleanup = () => {
             window.removeEventListener('message', onMessage);
@@ -494,10 +454,10 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
           };
 
           const onMessage = (event: MessageEvent) => {
-            if (event.origin !== window.location.origin) return;
-            if (popupRef.current && event.source && event.source !== popupRef.current) return;
+            if (!isSupabaseOAuthPopupMessage(event, window.location.origin, popupRef.current)) return;
             const payload = event.data as { type?: string; search?: string; hash?: string } | null;
-            if (!payload || payload.type !== CALLBACK_MESSAGE_TYPE) return;
+            if (!payload) return;
+            callbackProcessing = true;
             void exchangeCallbackParams(
               client,
               String(payload.search || ''),
@@ -508,14 +468,23 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
           window.addEventListener('message', onMessage);
 
           popupTimerRef.current = window.setInterval(() => {
-            if (popup.closed) {
+            if (popup.closed && !callbackProcessing && !checkingSession) {
+              popupClosedAt ??= Date.now();
+              checkingSession = true;
               void client.auth.getSession().then(async ({ data: sessionData }) => {
                 if (sessionData.session) {
                   await applySession(sessionData.session);
                   finish(true);
-                } else {
+                } else if (popupClosedAt !== null && Date.now() - popupClosedAt >= 5_000) {
                   finish(false);
                 }
+              }).catch((error: unknown) => {
+                if (mountedRef.current) {
+                  setAuthError(error instanceof Error ? error.message : 'Google sign-in could not be completed.');
+                }
+                finish(false);
+              }).finally(() => {
+                checkingSession = false;
               });
             }
           }, 400);
