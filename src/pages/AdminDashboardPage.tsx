@@ -515,6 +515,7 @@ function AdminDashboardContent({
           seoTitle: article.seoTitle,
           seoDescription: article.seoDescription,
           readingTimeMinutes: article.readingTimeMinutes,
+          viewsCount: article.viewsCount || 0,
           publishedAtMs: Date.now(),
           updatedAt: new Date().toISOString(),
         },
@@ -1309,7 +1310,7 @@ function AdminDashboardContent({
                         ? overview.availability.privatePostsAvailable
                           ? `Across ${overview.stats.totalArticlesCount.toLocaleString()} total articles`
                           : `Published articles only (${overview.stats.publishedCount.toLocaleString()})`
-                        : 'Firestore viewsCount sum',
+                        : 'Article viewsCount sum',
                   },
                 ].map((stat) => (
                   <div
@@ -1637,7 +1638,7 @@ function AdminDashboardContent({
                       ) : !overview && adminError ? (
                         <tr>
                           <td colSpan={7} className="py-10 text-center text-[#6E6E73]">
-                            Data unavailable. Unable to load articles from Firestore.
+                            Data unavailable. Unable to load articles from the database.
                           </td>
                         </tr>
                       ) : filteredArticles.length === 0 ? (

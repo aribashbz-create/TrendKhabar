@@ -7,6 +7,10 @@ import {
   resolveGoogleEnvConfig,
   type RuntimeEnvMap,
 } from './googleAnalyticsGsc.ts';
+import {
+  listCutoverPosts,
+  type SupabaseEnvMap,
+} from './supabaseAdapter.ts';
 import { renderPublicAppHtml } from '../src/entry-server.tsx';
 import {
   buildArticleSeo,
@@ -33,11 +37,14 @@ import {
   DEFAULT_SITE_SETTINGS_PUBLIC,
   estimateReadingTimeMinutes,
   formatMetaDescription,
+  matchesCategorySlugOrName,
   normalizeAssetUrl,
+  normalizeCategorySlug,
   normalizeSingleSpaces,
   normalizeTagList,
   resolvePublicAuthor,
   sanitizePublicEmail,
+  toTitleCase,
 } from '../src/lib/sharedUtils.ts';
 import type {
   ArticleDetailData,
@@ -688,7 +695,7 @@ export interface SharedSnapshotCacheAdapter {
 }
 
 const MAX_SSR_HTML_CACHE_ENTRIES = 60;
-const SSR_HTML_CACHE_TTL_MS = 2 * 60_000;
+const SSR_HTML_CACHE_TTL_MS = 30_000;
 const ssrHtmlCache = new Map<string, { html: string; cachedAtMs: number }>();
 
 let cachedSnapshot: PublicCatalogSnapshot | null = null;
@@ -696,8 +703,8 @@ let lastKnownGoodSnapshot: PublicCatalogSnapshot | null = null;
 let inFlightSnapshot: Promise<PublicCatalogSnapshot> | null = null;
 let quotaCooldownUntilMs = 0;
 let lastQuotaWarningAtMs = 0;
-const SNAPSHOT_TTL_MS = 30 * 60_000;
-const SNAPSHOT_DEGRADED_TTL_MS = 60_000;
+const SNAPSHOT_TTL_MS = 60_000;
+const SNAPSHOT_DEGRADED_TTL_MS = 30_000;
 const STALE_FALLBACK_MAX_AGE_MS = 24 * 60 * 60_000;
 const QUOTA_COOLDOWN_DEFAULT_MS = 2 * 60_000;
 const QUOTA_COOLDOWN_MIN_MS = 30_000;
@@ -1151,8 +1158,120 @@ export function getEmptyFallbackSeoSnapshot(): PublicCatalogSnapshot {
   };
 }
 
+export function mapSupabaseRowToFirestorePost(
+  row: Record<string, unknown>,
+): FirestorePost | null {
+  const rawSlug = typeof row.slug === 'string' ? row.slug : typeof row.id === 'string' ? row.id : '';
+  const slug = rawSlug.trim().toLowerCase();
+  if (!slug || !VALID_POST_SLUG_RE.test(slug)) return null;
+
+  const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : 'published';
+  const status: 'draft' | 'published' | 'scheduled' =
+    rawStatus === 'draft' || rawStatus === 'scheduled' ? rawStatus : 'published';
+
+  const nowIso = new Date().toISOString();
+  const createdAtIso =
+    typeof row.created_at === 'string' && Number.isFinite(Date.parse(row.created_at))
+      ? new Date(Date.parse(row.created_at)).toISOString()
+      : nowIso;
+  const updatedAtIso =
+    typeof row.updated_at === 'string' && Number.isFinite(Date.parse(row.updated_at))
+      ? new Date(Date.parse(row.updated_at)).toISOString()
+      : createdAtIso;
+
+  const rawPublishedMs = Number(row.published_at_ms);
+  const rawPublishedIsoMs =
+    typeof row.published_at === 'string' && Number.isFinite(Date.parse(row.published_at))
+      ? Date.parse(row.published_at)
+      : 0;
+  const publishedAtMs =
+    Number.isFinite(rawPublishedMs) && rawPublishedMs > 0
+      ? Math.floor(rawPublishedMs)
+      : rawPublishedIsoMs > 0
+        ? Math.floor(rawPublishedIsoMs)
+        : 0;
+  const publishedAtIso = publishedAtMs > 0 ? new Date(publishedAtMs).toISOString() : createdAtIso;
+  const content = typeof row.content === 'string' ? row.content : '';
+  const rawReadTime = Math.floor(Number(row.reading_time_minutes || 0));
+
+  const tagSlugs = Array.isArray(row.tag_slugs)
+    ? row.tag_slugs.map((v) => String(v || '').trim()).filter(Boolean)
+    : [];
+  const tagNames = Array.isArray(row.tag_names)
+    ? row.tag_names.map((v) => String(v || '').trim()).filter(Boolean)
+    : [];
+
+  return {
+    id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : slug,
+    title: normalizeSingleSpaces(typeof row.title === 'string' ? row.title : ''),
+    slug,
+    excerpt: normalizeSingleSpaces(typeof row.excerpt === 'string' ? row.excerpt : ''),
+    content,
+    featuredImage: (typeof row.featured_image === 'string' ? row.featured_image : '').trim(),
+    featuredImageAlt: normalizeSingleSpaces(typeof row.featured_image_alt === 'string' ? row.featured_image_alt : ''),
+    categorySlug: normalizeCategorySlug(
+      typeof row.category_slug === 'string' ? row.category_slug : '',
+      typeof row.category_name === 'string' ? row.category_name : '',
+    ),
+    categoryName: normalizeSingleSpaces(typeof row.category_name === 'string' ? row.category_name : ''),
+    tagSlugs,
+    tagNames,
+    authorName: normalizeSingleSpaces(typeof row.author_name === 'string' ? row.author_name : ''),
+    authorBio: normalizeSingleSpaces(typeof row.author_bio === 'string' ? row.author_bio : ''),
+    authorPhoto: normalizeSingleSpaces(typeof row.author_photo === 'string' ? row.author_photo : ''),
+    seoTitle: normalizeSingleSpaces(typeof row.seo_title === 'string' ? row.seo_title : ''),
+    seoDescription: normalizeSingleSpaces(typeof row.seo_description === 'string' ? row.seo_description : ''),
+    publishedAtMs,
+    createdAtIso,
+    updatedAtIso,
+    publishedAtIso,
+    isBreaking: Boolean(row.is_breaking),
+    isTrending: Boolean(row.is_trending),
+    isFeatured: Boolean(row.is_featured),
+    editorsChoice: Boolean(row.editors_choice),
+    viewsCount: Math.max(0, Math.floor(Number(row.views_count || 0))),
+    readingTimeMinutes: rawReadTime > 0 ? rawReadTime : estimateReadingTimeMinutes(content),
+    trendingStartedAtMs: Math.max(0, Math.floor(Number(row.trending_started_at_ms || 0))),
+    trendingExpiresAtMs: Math.max(0, Math.floor(Number(row.trending_expires_at_ms || 0))),
+    status,
+  };
+}
+
+export function mergeLegacyAndSupabasePosts(
+  legacyPosts: FirestorePost[],
+  supabaseRows: Record<string, unknown>[],
+): FirestorePost[] {
+  const bySlug = new Map<string, FirestorePost>();
+  for (const post of legacyPosts) {
+    const slug = (post.slug || '').trim().toLowerCase();
+    if (!slug || !VALID_POST_SLUG_RE.test(slug)) continue;
+    bySlug.set(slug, post);
+  }
+
+  for (const row of supabaseRows) {
+    const mapped = mapSupabaseRowToFirestorePost(row);
+    if (!mapped) continue;
+    // Supabase state overrides any legacy Firebase document with the same slug,
+    // including suppressing legacy published copies when unpublished/drafted/scheduled in Supabase.
+    bySlug.set(mapped.slug, mapped);
+  }
+
+  const merged = Array.from(bySlug.values()).filter((post) => {
+    const status = typeof post.status === 'string' ? post.status.trim().toLowerCase() : '';
+    return (!status || status === 'published') && !isSlugDeleted(post.slug);
+  });
+
+  merged.sort(
+    (a, b) =>
+      (b.publishedAtMs || Date.parse(b.createdAtIso) || 0) -
+      (a.publishedAtMs || Date.parse(a.createdAtIso) || 0),
+  );
+  return merged;
+}
+
 export async function getPublicSeoSnapshot(
   sharedCache?: SharedSnapshotCacheAdapter,
+  options?: { env?: SupabaseEnvMap },
 ): Promise<PublicCatalogSnapshot> {
   const now = Date.now();
   if (isSnapshotFresh(cachedSnapshot, now)) {
@@ -1189,7 +1308,7 @@ export async function getPublicSeoSnapshot(
       }
     }
 
-    const fresh = await loadPublicSeoSnapshotFromFirestore();
+    const fresh = await loadPublicSeoSnapshotFromFirestore(options?.env);
     if (sharedCache && !fresh.degraded) {
       await sharedCache.put(fresh).catch(() => {});
     }
@@ -1200,12 +1319,14 @@ export async function getPublicSeoSnapshot(
   return inFlightSnapshot;
 }
 
-async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapshot> {
+async function loadPublicSeoSnapshotFromFirestore(
+  supabaseEnv?: SupabaseEnvMap,
+): Promise<PublicCatalogSnapshot> {
   const { projectId, apiKey, firestoreDatabaseId } = getFirebaseConfig();
   const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents`;
   const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
 
-  const [settingsRes, categoriesRes, navigationRes, sponsorsRes, postRowsResult] = await Promise.allSettled([
+  const [settingsRes, categoriesRes, navigationRes, sponsorsRes, postRowsResult, supabasePostsRes] = await Promise.allSettled([
     fetchWithTimeout(`${base}/settings/site${keyParam}`, {
       headers: { Referer: PUBLIC_SITE_REFERER },
     }),
@@ -1256,9 +1377,14 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
       }),
     }),
     fetchPublishedPostPages(base, keyParam, projectId, firestoreDatabaseId),
+    listCutoverPosts({ env: supabaseEnv, status: 'all', limit: 1000 }),
   ]);
 
-  if (postRowsResult.status === 'rejected') {
+  const supabaseAvailable =
+    supabasePostsRes.status === 'fulfilled' && supabasePostsRes.value.configured;
+  const supabaseRows = supabaseAvailable ? supabasePostsRes.value.rows : [];
+
+  if (postRowsResult.status === 'rejected' && !supabaseAvailable) {
     const reason = postRowsResult.reason;
     const stale = cachedSnapshot || lastKnownGoodSnapshot;
     if (isQuotaError(reason)) {
@@ -1319,11 +1445,12 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
     for (const row of rows) {
       const f = row.document?.fields;
       if (!f) continue;
-      const slug = readStr(f, 'slug') || (row.document?.name?.split('/').pop() || '');
+      const rawSlug = readStr(f, 'slug') || (row.document?.name?.split('/').pop() || '');
+      const slug = normalizeCategorySlug(rawSlug, readStr(f, 'name', ''));
       if (!slug) continue;
       categories.push({
         id: slug,
-        name: normalizeSingleSpaces(readStr(f, 'name', slug)) || slug,
+        name: toTitleCase(normalizeSingleSpaces(readStr(f, 'name', slug)) || slug),
         slug,
         description: normalizeSingleSpaces(readStr(f, 'description', '')),
         displayOrder: readNum(f, 'displayOrder', 0),
@@ -1377,7 +1504,7 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
     navigation = DEFAULT_NAVIGATION_SEED.map((n) => ({ ...n }));
   }
 
-  const posts: FirestorePost[] = [];
+  const legacyPosts: FirestorePost[] = [];
   if (postRowsResult.status === 'fulfilled') {
     const rows = postRowsResult.value;
     const nowIso = new Date().toISOString();
@@ -1402,7 +1529,7 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
       const publishedAtIso = publishedAtMs > 0 ? new Date(publishedAtMs).toISOString() : createdAtIso;
       const content = readStr(f, 'content', '');
       const readTimeRaw = Math.floor(readNum(f, 'readingTimeMinutes', 0));
-      posts.push({
+      legacyPosts.push({
         id: slug,
         title: normalizeSingleSpaces(readStr(f, 'title', '')),
         slug,
@@ -1410,13 +1537,13 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
         content,
         featuredImage: readStr(f, 'featuredImage', '').trim(),
         featuredImageAlt: normalizeSingleSpaces(readStr(f, 'featuredImageAlt', '')),
-        categorySlug: readStr(f, 'categorySlug', '').trim().toLowerCase(),
+        categorySlug: normalizeCategorySlug(readStr(f, 'categorySlug', ''), readStr(f, 'categoryName', '')),
         categoryName: normalizeSingleSpaces(readStr(f, 'categoryName', '')),
         tagSlugs: readStrArray(f, 'tagSlugs'),
         tagNames: readStrArray(f, 'tagNames'),
         authorName: normalizeSingleSpaces(readStr(f, 'authorName', '')),
         authorBio: normalizeSingleSpaces(readStr(f, 'authorBio', '')),
-        authorPhoto: '',
+        authorPhoto: normalizeSingleSpaces(readStr(f, 'authorPhoto', '')),
         seoTitle: normalizeSingleSpaces(readStr(f, 'seoTitle', '')),
         seoDescription: normalizeSingleSpaces(readStr(f, 'seoDescription', '')),
         publishedAtMs,
@@ -1434,12 +1561,17 @@ async function loadPublicSeoSnapshotFromFirestore(): Promise<PublicCatalogSnapsh
         status: 'published',
       });
     }
-    posts.sort(
-      (a, b) =>
-        (b.publishedAtMs || Date.parse(b.createdAtIso) || 0) -
-        (a.publishedAtMs || Date.parse(a.createdAtIso) || 0),
-    );
+  } else if (priorGood?.posts?.length) {
+    auxiliaryFailureCount += 1;
+    legacyPosts.push(...priorGood.posts);
+  } else {
+    auxiliaryFailureCount += 1;
   }
+
+  if (supabasePostsRes.status === 'rejected') {
+    auxiliaryFailureCount += 1;
+  }
+  const posts = mergeLegacyAndSupabasePosts(legacyPosts, supabaseRows);
 
   let sponsors: SponsorBanner[] = [];
   let sponsorsLoaded = false;
@@ -1520,12 +1652,6 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function sanitizeXmlComment(value: string): string {
-  return value
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
-    .replace(/--/g, '- -')
-    .trim();
-}
 
 function escapeHtmlAttr(value: string): string {
   return value
@@ -1568,6 +1694,7 @@ export function buildRobotsTxt(_baseUrl?: string): string {
     'Allow: /api/media/',
     'Allow: /cdn-cgi/image/',
     'Disallow: /cdn-cgi/',
+    'Disallow: /admin',
     'Disallow: /admin/',
     'Disallow: /api/',
     '',
@@ -1577,6 +1704,7 @@ export function buildRobotsTxt(_baseUrl?: string): string {
     'Allow: /api/media/',
     'Allow: /cdn-cgi/image/',
     'Disallow: /cdn-cgi/',
+    'Disallow: /admin',
     'Disallow: /admin/',
     'Disallow: /api/',
     '',
@@ -1586,6 +1714,7 @@ export function buildRobotsTxt(_baseUrl?: string): string {
     'Allow: /api/media/',
     'Allow: /cdn-cgi/image/',
     'Disallow: /cdn-cgi/',
+    'Disallow: /admin',
     'Disallow: /admin/',
     'Disallow: /api/',
     '',
@@ -1595,6 +1724,7 @@ export function buildRobotsTxt(_baseUrl?: string): string {
     'Allow: /api/media/',
     'Allow: /cdn-cgi/image/',
     'Disallow: /cdn-cgi/',
+    'Disallow: /admin',
     'Disallow: /admin/',
     'Disallow: /api/',
     '',
@@ -1604,6 +1734,7 @@ export function buildRobotsTxt(_baseUrl?: string): string {
     'Allow: /api/media/',
     'Allow: /cdn-cgi/image/',
     'Disallow: /cdn-cgi/',
+    'Disallow: /admin',
     'Disallow: /admin/',
     'Disallow: /api/',
     '',
@@ -1615,29 +1746,17 @@ export function buildRobotsTxt(_baseUrl?: string): string {
 export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, page?: number): string {
   const normalizedBaseUrl = (baseUrl || PRODUCTION_CANONICAL_ORIGIN).replace(/\/+$/, '');
   const todayIso = new Date().toISOString();
-  const staticUrls = [
-    { path: '/', lastmod: snap.posts[0]?.updatedAtIso || todayIso, changefreq: 'hourly', priority: '1.0' },
-    { path: '/latest', lastmod: snap.posts[0]?.updatedAtIso || todayIso, changefreq: 'hourly', priority: '0.9' },
-    { path: '/trending', lastmod: snap.posts[0]?.updatedAtIso || todayIso, changefreq: 'hourly', priority: '0.9' },
-    { path: '/about', lastmod: todayIso, changefreq: 'monthly', priority: '0.6' },
-    { path: '/editorial-policy', lastmod: todayIso, changefreq: 'monthly', priority: '0.6' },
-    { path: '/contact', lastmod: todayIso, changefreq: 'monthly', priority: '0.5' },
-    { path: '/privacy-policy', lastmod: todayIso, changefreq: 'monthly', priority: '0.4' },
-    { path: '/terms', lastmod: todayIso, changefreq: 'monthly', priority: '0.4' },
-    { path: '/disclaimer', lastmod: todayIso, changefreq: 'monthly', priority: '0.4' },
+  const latestContentModIso = snap.posts[0]?.updatedAtIso || snap.posts[0]?.publishedAtIso || '';
+  const staticUrls: Array<{ path: string; lastmod?: string; changefreq: string; priority: string }> = [
+    { path: '/', lastmod: latestContentModIso || undefined, changefreq: 'hourly', priority: '1.0' },
+    { path: '/latest', lastmod: latestContentModIso || undefined, changefreq: 'hourly', priority: '0.9' },
+    { path: '/about', changefreq: 'monthly', priority: '0.6' },
+    { path: '/editorial-policy', changefreq: 'monthly', priority: '0.6' },
+    { path: '/contact', changefreq: 'monthly', priority: '0.5' },
+    { path: '/privacy-policy', changefreq: 'monthly', priority: '0.4' },
+    { path: '/terms', changefreq: 'monthly', priority: '0.4' },
+    { path: '/disclaimer', changefreq: 'monthly', priority: '0.4' },
   ];
-
-  const categoryUrls = snap.categories
-    .filter((cat) => Boolean(cat.slug && VALID_POST_SLUG_RE.test(cat.slug.trim().toLowerCase())))
-    .map((cat) => {
-      const catSlug = cat.slug.trim().toLowerCase();
-      return {
-        path: `/category/${encodeURIComponent(catSlug)}`,
-        lastmod: snap.posts.find((p) => p.categorySlug === catSlug)?.updatedAtIso || todayIso,
-        changefreq: 'daily',
-        priority: '0.8',
-      };
-    });
 
   const publishedPosts = snap.posts.filter((post) => {
     const status = typeof post.status === 'string' ? post.status.trim().toLowerCase() : '';
@@ -1645,6 +1764,26 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
     const slug = typeof post.slug === 'string' ? post.slug.trim().toLowerCase() : '';
     return Boolean(slug && VALID_POST_SLUG_RE.test(slug) && !isSlugDeleted(slug));
   });
+
+  // Include only active categories that have at least 1 published post
+  const categoryUrls = snap.categories
+    .filter((cat) => {
+      const catSlug = (cat.slug || '').trim().toLowerCase();
+      if (!catSlug || !VALID_POST_SLUG_RE.test(catSlug)) return false;
+      return publishedPosts.some((p) => matchesCategorySlugOrName(p, catSlug, cat.name));
+    })
+    .map((cat) => {
+      const catSlug = cat.slug.trim().toLowerCase();
+      const latestInCat = publishedPosts.find((p) =>
+        matchesCategorySlugOrName(p, catSlug, cat.name),
+      );
+      return {
+        path: `/category/${encodeURIComponent(catSlug)}`,
+        lastmod: latestInCat?.updatedAtIso || latestInCat?.publishedAtIso || todayIso,
+        changefreq: 'daily',
+        priority: '0.8',
+      };
+    });
 
   const authorsSeen = new Map<string, string>();
   for (const post of publishedPosts) {
@@ -1668,7 +1807,7 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
   }));
 
   const seenLocs = new Set<string>();
-  const entries: Array<{ path: string; lastmod: string; changefreq: string; priority: string }> = [];
+  const entries: Array<{ path: string; lastmod?: string; changefreq: string; priority: string }> = [];
   for (const item of [...staticUrls, ...categoryUrls, ...authorUrls, ...articleUrls]) {
     const loc = `${normalizedBaseUrl}${item.path}`;
     if (seenLocs.has(loc)) continue;
@@ -1699,10 +1838,12 @@ export function buildSitemapXml(baseUrl: string, snap: PublicCatalogSnapshot, pa
     : entries.slice(Math.max(0, page) * sitemapPageSize, (Math.max(0, page) + 1) * sitemapPageSize);
 
   const xmlRows = sitemapEntries
-    .map(
-      (entry) =>
-        `  <url>\n    <loc>${escapeXml(`${normalizedBaseUrl}${entry.path}`)}</loc>\n    <lastmod>${escapeXml(entry.lastmod)}</lastmod>\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>\n  </url>`,
-    )
+    .map((entry) => {
+      const lastmodLine = entry.lastmod
+        ? `\n    <lastmod>${escapeXml(entry.lastmod)}</lastmod>`
+        : '';
+      return `  <url>\n    <loc>${escapeXml(`${normalizedBaseUrl}${entry.path}`)}</loc>${lastmodLine}\n    <changefreq>${entry.changefreq}</changefreq>\n    <priority>${entry.priority}</priority>\n  </url>`;
+    })
     .join('\n');
 
   return [
@@ -1766,8 +1907,6 @@ export function buildNewsSitemapResult(
 
     // Never advertise an image-only or empty article as a fresh Google News story.
     const readableBody = stripHtmlToPlainText(typeof post.content === 'string' ? post.content : '');
-    const visibleImageOnly = /<img\b/i.test(typeof post.content === 'string' ? post.content : '');
-    if (readableBody.length === 0 || (visibleImageOnly && readableBody.length === 0)) continue;
     if (!readableBody) continue;
 
     const slug = typeof post.slug === 'string' ? post.slug.trim().toLowerCase() : '';
@@ -1819,20 +1958,23 @@ export function buildNewsSitemapResult(
   const isEmpty = recentNewsCount === 0;
 
   const diagnostic = publishedEligibleCount === 0
-    ? 'No published eligible article URLs found in Firestore posts collection. The News Sitemap is intentionally empty.'
+    ? 'No published eligible news articles found. Serving the regular sitemap as a valid fallback.'
     : isEmpty
-      ? `No articles published within the last 48 hours. ${olderPublishedCount} older article(s) remain in /sitemap.xml.`
+      ? `No articles published within the last 48 hours. Serving the regular sitemap as a valid fallback; ${olderPublishedCount} older article(s) remain in /sitemap.xml.`
       : `OK: ${recentNewsCount} article(s) published within the last 48 hours; ${olderPublishedCount} older article(s) remain exclusively in /sitemap.xml.`;
 
-  const xml = [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">',
-    ...(newsXmlRows
-      ? [newsXmlRows]
-      : [`  <!-- ${sanitizeXmlComment(diagnostic)} -->`]),
-    '</urlset>',
-    '',
-  ].join('\n');
+  // A Google News sitemap must contain only articles published in the last 48 hours.
+  // When there are no qualifying stories, serve the regular sitemap instead of an
+  // empty <urlset>; Search Console rejects empty sitemaps because they contain no <url>.
+  const xml = recentNewsPosts.length > 0
+    ? [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">',
+        newsXmlRows,
+        '</urlset>',
+        '',
+      ].join('\n')
+    : buildSitemapXml(normalizedBaseUrl, snap);
   return {
     xml,
     stats: {
@@ -1874,7 +2016,8 @@ export function auditXmlSitemapsAndRobots(
   const normalizedBaseUrl = (baseUrl || PRODUCTION_CANONICAL_ORIGIN).replace(/\/+$/, '');
   const issues: string[] = [];
   const mainXml = buildSitemapXml(normalizedBaseUrl, snap);
-  const { xml: newsXml } = buildNewsSitemapResult(normalizedBaseUrl, snap, nowMs);
+  const newsSitemapResult = buildNewsSitemapResult(normalizedBaseUrl, snap, nowMs);
+  const { xml: newsXml } = newsSitemapResult;
   const robotsTxt = buildRobotsTxt(normalizedBaseUrl);
 
   const extractLocs = (xml: string): string[] => {
@@ -1906,9 +2049,12 @@ export function auditXmlSitemapsAndRobots(
 
   const newsLocs = extractLocs(newsXml);
   const uniqueNews = new Set(newsLocs);
-  const newsHasRoot = newsXml.includes('<?xml') && newsXml.includes('<urlset') && newsXml.includes('sitemap-news/0.9');
+  const newsHasGoogleNewsNamespace = newsXml.includes('sitemap-news/0.9');
+  const newsUsesRegularFallback = newsSitemapResult.stats.isEmpty && !newsHasGoogleNewsNamespace;
+  const newsHasRoot = newsXml.includes('<?xml') && newsXml.includes('<urlset') &&
+    (newsHasGoogleNewsNamespace || (newsUsesRegularFallback && newsLocs.length > 0));
   const newsHasUnescapedAmp = /&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/.test(newsXml);
-  if (!newsHasRoot) issues.push('/news-sitemap.xml is missing Google News namespace or root <urlset>.');
+  if (!newsHasRoot) issues.push('/news-sitemap.xml is missing a valid XML root or URL entries.');
   if (newsHasUnescapedAmp) issues.push('/news-sitemap.xml contains unescaped XML ampersand characters.');
   if (newsLocs.length !== uniqueNews.size) issues.push('/news-sitemap.xml contains duplicate URLs.');
 
@@ -1925,7 +2071,8 @@ export function auditXmlSitemapsAndRobots(
   if (newsSitemapExpiredCount > 0) {
     issues.push(`/news-sitemap.xml contains ${newsSitemapExpiredCount} article(s) outside the 48-hour freshness window.`);
   }
-  if (newsLocs.length > 0 && (!newsXml.includes('<news:name>') || !newsXml.includes('<news:language>en</news:language>'))) {
+  if (!newsUsesRegularFallback && newsLocs.length > 0 &&
+      (!newsXml.includes('<news:name>') || !newsXml.includes('<news:language>en</news:language>'))) {
     issues.push('/news-sitemap.xml entries missing publication name or language metadata.');
   }
 
@@ -1991,7 +2138,7 @@ export function buildRssXml(baseUrl: string, snap: PublicCatalogSnapshot): strin
       if (status && status !== 'published') return false;
       const slug = typeof post.slug === 'string' ? post.slug.trim().toLowerCase() : '';
       const title = typeof post.title === 'string' ? normalizeNewsText(post.title) : '';
-      return Boolean(slug && VALID_POST_SLUG_RE.test(slug) && title);
+      return Boolean(slug && VALID_POST_SLUG_RE.test(slug) && !isSlugDeleted(slug) && title);
     })
     .slice(0, 50);
 
@@ -2075,14 +2222,16 @@ export function buildLlmsTxt(baseUrl: string, snap: PublicCatalogSnapshot): stri
     `- [About ${siteName}](${baseUrl}/about): Publication overview, mission, coverage desks, and editorial leadership.`,
     `- [Editorial Policy & Standards](${baseUrl}/editorial-policy): Primary-source verification, attribution rules, independence charter, and corrections policy.`,
     `- [Contact the Newsroom](${baseUrl}/contact): Press office, corrections desk, and editorial inquiries (${snap.settings.contactEmail}).`,
-    `- [Trending Index](${baseUrl}/trending): Rolling 10-day editorial showcase of high-impact global dispatches.`,
+    `- [Latest News](${baseUrl}/latest): Chronological archive of all published articles.`,
     '',
     '## Coverage Categories',
     '',
-    ...snap.categories.map(
-      (cat) =>
-        `- [${cat.name}](${baseUrl}/category/${cat.slug}): ${cat.description || `${cat.name} news and reporting.`}`,
-    ),
+    ...snap.categories
+      .filter((cat) => snap.posts.some((p) => matchesCategorySlugOrName(p, cat.slug, cat.name)))
+      .map(
+        (cat) =>
+          `- [${toTitleCase(cat.name)}](${baseUrl}/category/${cat.slug}): ${cat.description || `${toTitleCase(cat.name)} news and reporting.`}`,
+      ),
     '',
     '## Latest News Headlines',
     '',
@@ -2138,9 +2287,12 @@ export function buildLlmsFullTxt(baseUrl: string, snap: PublicCatalogSnapshot): 
     '',
     '## Editorial Sections',
     '',
-    ...snap.categories.map(
-      (cat) => `- **${cat.name}** (${baseUrl}/category/${cat.slug}): ${cat.description}`,
-    ),
+    ...snap.categories
+      .filter((cat) => snap.posts.some((p) => matchesCategorySlugOrName(p, cat.slug, cat.name)))
+      .map(
+        (cat) =>
+          `- **${toTitleCase(cat.name)}** (${baseUrl}/category/${cat.slug}): ${cat.description || `${toTitleCase(cat.name)} news and reporting.`}`,
+      ),
     '',
     '## Full Article Archive Digest',
     '',
@@ -2212,7 +2364,7 @@ export function routeExistsInSnapshot(
     return true;
   }
 
-  const articleMatch = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
+  const articleMatch = pathname.match(/^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([^/]+)$/);
   if (articleMatch) {
     const slug = safeDecodeSegment(articleMatch[1] || '').toLowerCase();
     if (isSlugDeleted(slug)) return false;
@@ -2248,7 +2400,7 @@ export function resolveRouteHttpStatus(
   const clean = rawPathname.split('?')[0] || '/';
   const decodedPath = safeDecodeSegment(clean);
   const pathname = (decodedPath.length > 1 ? decodedPath.replace(/\/+$/, '') : decodedPath || '/').toLowerCase();
-  const articleMatch = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
+  const articleMatch = pathname.match(/^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([^/]+)$/);
   if (articleMatch) {
     const slug = safeDecodeSegment(articleMatch[1] || '').toLowerCase();
     if (isSlugDeleted(slug)) {
@@ -2258,13 +2410,15 @@ export function resolveRouteHttpStatus(
   return 404;
 }
 
-function toPublicCategory(cat: FirestoreCategory): Category {
+function toPublicCategory(cat: FirestoreCategory, postCount?: number): Category {
+  const cleanSlug = normalizeCategorySlug(cat.slug, cat.name);
   return {
-    id: cat.id || cat.slug,
-    name: cat.name,
-    slug: cat.slug,
+    id: cat.id || cleanSlug,
+    name: toTitleCase(cat.name || cleanSlug.replace(/-/g, ' ')),
+    slug: cleanSlug,
     description: cat.description,
     displayOrder: cat.displayOrder,
+    ...(typeof postCount === 'number' ? { postCount } : {}),
   };
 }
 
@@ -2352,21 +2506,39 @@ function toPublicArticle(
 export function snapshotToArticles(
   snap: PublicCatalogSnapshot,
   nowMs = Date.now(),
+  includeBodyHtml = true,
 ): Article[] {
   const catMap = new Map<string, Category>();
   for (const cat of snap.categories) {
     catMap.set(cat.slug, toPublicCategory(cat));
   }
-  return snap.posts.map((post) => toPublicArticle(post, catMap, nowMs, snap.settings));
+  return snap.posts.map((post) => toPublicArticle(post, catMap, nowMs, snap.settings, includeBodyHtml));
 }
 
 function buildBootstrapFromSnapshot(
   snap: PublicCatalogSnapshot,
   articles: Article[],
 ): BootstrapData {
-  const categories = snap.categories.map(toPublicCategory);
+  // Compute published post count per category and hide empty categories from public nav/footer/ribbon
+  const activeCategories = snap.categories
+    .map((cat) => {
+      const count = articles.filter((a) => matchesCategorySlugOrName(a, cat.slug, cat.name)).length;
+      return toPublicCategory(cat, count);
+    })
+    .filter((cat) => (cat.postCount || 0) > 0);
+  const activeCatSlugs = new Set(activeCategories.map((c) => c.slug));
+
   const navigation: NavItem[] = snap.navigation
-    .filter((n) => !/^\/admin(?:\/|$)/i.test((n.href || '').trim()))
+    .filter((n) => {
+      const href = (n.href || '').trim();
+      if (/^\/admin(?:\/|$)/i.test(href)) return false;
+      const catMatch = href.match(/^\/category\/([^/?#]+)/i);
+      if (catMatch) {
+        const catSlug = normalizeCategorySlug(safeDecodeSegment(catMatch[1]));
+        if (!activeCatSlugs.has(catSlug)) return false;
+      }
+      return true;
+    })
     .map((n) => ({
       id: n.id,
       label: n.label,
@@ -2380,7 +2552,7 @@ function buildBootstrapFromSnapshot(
     siteName: snap.settings.siteName,
     tagline: snap.settings.tagline,
     logoText: snap.settings.logoText,
-    contactEmail: snap.settings.contactEmail,
+    contactEmail: sanitizePublicEmail(snap.settings.contactEmail),
     defaultSeoTitle: snap.settings.defaultSeoTitle,
     defaultSeoDescription: snap.settings.defaultSeoDescription,
     twitterHandle: snap.settings.twitterHandle,
@@ -2404,12 +2576,17 @@ function buildBootstrapFromSnapshot(
     if (s.endAtMs && s.endAtMs <= nowMs) return false;
     return true;
   });
+  const latestPublishedAtMs = articles.reduce(
+    (max, a) => Math.max(max, a.publishedAtMs || 0),
+    0,
+  );
   return {
     settings,
-    categories,
+    categories: activeCategories,
     navigation,
     breaking: articles.filter((a) => a.isBreaking).slice(0, 5),
     activeSponsors,
+    latestPublishedAtMs,
   };
 }
 
@@ -2520,19 +2697,28 @@ export function buildSsrPayloadForRequest(
     const items = activeTrending.slice((page - 1) * pageSize, page * pageSize);
     route = { kind: 'trending', sort, page, data: { items, total, page, totalPages } };
   } else if (pathname.startsWith('/category/')) {
-    const slug = safeDecodeSegment(pathname.replace('/category/', '').split('/')[0] || '').toLowerCase();
+    const slug = normalizeCategorySlug(safeDecodeSegment(pathname.replace('/category/', '').split('/')[0] || ''));
     const page = parsePageParam(params);
     const category = catMap.get(slug) || null;
     if (!category) {
       route = { kind: 'category', slug, page, data: null };
     } else {
-      const matching = published.filter((a) => a.categorySlug === slug);
+      const matching = published.filter((a) =>
+        matchesCategorySlugOrName(a, category.slug, category.name),
+      );
       const popular = [...matching].sort((a, b) => b.viewsCount - a.viewsCount).slice(0, 5);
       const pageSize = 9;
       const total = matching.length;
       const totalPages = Math.max(1, Math.ceil(total / pageSize));
       const items = matching.slice((page - 1) * pageSize, page * pageSize);
-      const data: CategoryDetailData = { category, items, popular, total, page, totalPages };
+      const data: CategoryDetailData = {
+        category: { ...category, postCount: total },
+        items,
+        popular,
+        total,
+        page,
+        totalPages,
+      };
       route = { kind: 'category', slug, page, data };
     }
   } else if (pathname.startsWith('/author/')) {
@@ -2569,9 +2755,9 @@ export function buildSsrPayloadForRequest(
       };
       route = { kind: 'author', slug, page, data };
     }
-  } else if (/^\/(post|news|article|blog)\/[^/]+/.test(pathname)) {
+  } else if (/^\/(post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/[^/]+/.test(pathname)) {
     const slug = safeDecodeSegment(
-      pathname.replace(/^\/(post|news|article|blog)\//, '').split('/')[0] || '',
+      pathname.replace(/^\/(post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\//, '').split('/')[0] || '',
     ).toLowerCase();
     const targetPost = snap.posts.find((p) => p.slug === slug) || null;
     if (!targetPost) {
@@ -2751,8 +2937,8 @@ export function buildRouteHeadMetadata(
     return buildNotFoundSeo('page', '', snap.settings, baseUrl);
   }
 
-  // Article Route (/post/:slug, /news/:slug, /article/:slug, /blog/:slug)
-  const articleMatch = cleanPath.match(/^\/(post|news|article|blog)\/([^/]+)/);
+  // Article Route (canonical and legacy article URL prefixes)
+  const articleMatch = cleanPath.match(/^\/(post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([^/]+)/);
   if (articleMatch) {
     const slug = safeDecodeSegment(articleMatch[2]).toLowerCase();
     const post = snap.posts.find((p) => p.slug === slug);
@@ -2764,14 +2950,19 @@ export function buildRouteHeadMetadata(
 
   // Category Route (/category/:slug)
   if (cleanPath.startsWith('/category/')) {
-    const slug = safeDecodeSegment(cleanPath.replace('/category/', '').split('/')[0]).toLowerCase();
-    const cat = snap.categories.find((c) => c.slug === slug);
+    const slug = normalizeCategorySlug(safeDecodeSegment(cleanPath.replace('/category/', '').split('/')[0] || ''));
+    const cat = snap.categories.find((c) => normalizeCategorySlug(c.slug, c.name) === slug);
     if (!cat) {
       return buildNotFoundSeo('category', slug, snap.settings, baseUrl);
     }
-    const firstPost = snap.posts.find((p) => p.categorySlug === slug);
+    const matchingPosts = snap.posts.filter((p) =>
+      matchesCategorySlugOrName(p, cat.slug, cat.name),
+    );
+    const firstPost = matchingPosts[0];
     return buildCategorySeo(cat, {
       page,
+      total: matchingPosts.length,
+      noIndex: matchingPosts.length === 0,
       leadArticle: firstPost
         ? { title: firstPost.title, featuredImage: firstPost.featuredImage }
         : null,
@@ -2940,8 +3131,10 @@ export function injectFallbackCanonicalIntoHtml(html: string, reqPath: string): 
   }
 
   const additions = [`<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`];
-  if (isAdminRoute || isSearchRoute) {
-    additions.push('<meta name="robots" content="noindex,follow" />');
+  if (isAdminRoute) {
+    additions.push('<meta name="robots" content="noindex, nofollow" />');
+  } else if (isSearchRoute) {
+    additions.push('<meta name="robots" content="noindex, follow" />');
   }
   return out.replace('</head>', `    ${additions.join('\n    ')}\n  </head>`);
 }
@@ -3006,8 +3199,9 @@ export async function injectSeoIntoHtml(
     `<meta name="twitter:image" content="${escapeHtmlAttr(meta.twitterImage)}" />`,
   ];
 
-  if (meta.noIndex) {
-    headAdditions.push('<meta name="robots" content="noindex,follow" />');
+  if (meta.noIndex || meta.robotsContent) {
+    const robotsValue = meta.robotsContent || 'noindex, follow';
+    headAdditions.push(`<meta name="robots" content="${escapeHtmlAttr(robotsValue)}" />`);
   }
 
   if (twitterSite) {

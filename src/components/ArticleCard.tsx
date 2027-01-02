@@ -179,7 +179,9 @@ export function ArticleCard({
                 {article.authorName}
               </Link>
             </span>
-            <span className="font-tabular">{article.viewsCount.toLocaleString('en-US')} views</span>
+            {article.viewsCount >= 500 && (
+              <span className="font-tabular">{article.viewsCount.toLocaleString('en-US')} views</span>
+            )}
           </div>
         </div>
       </article>

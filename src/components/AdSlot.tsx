@@ -17,6 +17,40 @@ function isSponsorBannerLiveClient(banner: SponsorBanner, nowMs = Date.now()): b
   return true;
 }
 
+const PLACEHOLDER_SPONSOR_TITLE_RE = /^(?:ad\s*slot|advertisement\s*slot|placeholder|reserved)$/i;
+
+function isUsableSponsorImageUrl(raw: string): boolean {
+  const value = raw.trim();
+  if (!value || value.startsWith('//')) return false;
+  if (value.startsWith('/')) return true;
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isUsableSponsorTargetUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw.trim());
+    return url.protocol === 'https:' && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+/** Ignore legacy empty ad-slot records; only real, safe campaign creatives reach visitors. */
+export function isRenderableSponsorBanner(banner: SponsorBanner, nowMs = Date.now()): boolean {
+  const title = banner.title.trim();
+  return (
+    isSponsorBannerLiveClient(banner, nowMs) &&
+    Boolean(title) &&
+    !PLACEHOLDER_SPONSOR_TITLE_RE.test(title) &&
+    isUsableSponsorImageUrl(banner.imageUrl) &&
+    isUsableSponsorTargetUrl(banner.targetUrl)
+  );
+}
+
 /**
  * AdSense Auto Ads remain deferred in index.html.
  * Manual sponsor placements hydrate synchronously from SSR activeSponsors when available,
@@ -29,7 +63,7 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
   const ssrSponsors = ssrData?.bootstrap?.activeSponsors;
   const ssrMatch =
     ssrSponsors?.find(
-      (item) => item.placement === variant && isSponsorBannerLiveClient(item, ssrData?.nowMs),
+      (item) => item.placement === variant && isRenderableSponsorBanner(item, ssrData?.nowMs),
     ) || null;
   const [banner, setBanner] = useState<SponsorBanner | null>(ssrMatch);
   const [imageFailed, setImageFailed] = useState(false);
@@ -43,25 +77,29 @@ export function AdSlot({ variant, className = '' }: AdSlotProps) {
     let active = true;
     let expiryTimer: number | undefined;
 
-    void getActiveSponsorBanners().then((items) => {
-      if (!active) return;
-      const match =
-        items.find((item) => item.placement === variant && isSponsorBannerLiveClient(item)) || null;
-      // Avoid injecting a top-banner above <main> after initial load if SSR had no top-banner
-      if (variant === 'top-banner' && !ssrMatch && match) {
-        return;
-      }
-      setBanner(match);
-
-      if (match?.endAtMs) {
-        const msRemaining = match.endAtMs - Date.now();
-        if (msRemaining > 0 && msRemaining <= 6 * 60 * 60 * 1000) {
-          expiryTimer = window.setTimeout(() => {
-            if (active) setBanner(null);
-          }, msRemaining + 250);
+    void getActiveSponsorBanners()
+      .then((items) => {
+        if (!active) return;
+        const match =
+          items.find((item) => item.placement === variant && isRenderableSponsorBanner(item)) || null;
+        // Avoid injecting a top-banner above <main> after initial load if SSR had no top-banner
+        if (variant === 'top-banner' && !ssrMatch && match) {
+          return;
         }
-      }
-    });
+        setBanner(match);
+
+        if (match?.endAtMs) {
+          const msRemaining = match.endAtMs - Date.now();
+          if (msRemaining > 0 && msRemaining <= 6 * 60 * 60 * 1000) {
+            expiryTimer = window.setTimeout(() => {
+              if (active) setBanner(null);
+            }, msRemaining + 250);
+          }
+        }
+      })
+      .catch(() => {
+        if (active) setBanner(null);
+      });
 
     return () => {
       active = false;

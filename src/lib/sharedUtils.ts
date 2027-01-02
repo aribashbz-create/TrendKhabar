@@ -1,13 +1,54 @@
 import sanitizeHtml from 'sanitize-html';
 import type { SiteSettings, Tag } from '../types/news.ts';
 
-export const PUBLIC_EDITORIAL_EMAIL = 'Admin@trendkhabar.com';
+export const PUBLIC_EDITORIAL_EMAIL = 'admin@trendkhabar.com';
 
 export const DEFAULT_PUBLIC_AUTHOR = {
   name: 'Tariq Mahmood',
-  bio: 'Senior Newsroom Editor at Trend Khabar covering U.S. policy, global affairs, and international economic developments with primary-source verification.',
+  bio: '',
   photo: '',
 } as const;
+
+export function toTitleCase(value?: string | null): string {
+  const clean = normalizeSingleSpaces(value);
+  if (!clean) return '';
+  const minor = new Set(['a', 'an', 'and', 'as', 'at', 'by', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'vs']);
+  return clean
+    .split(/\s+/)
+    .map((word, index) => {
+      if (word.toUpperCase() === word && word.length <= 4 && /^[A-Z0-9]+$/.test(word)) {
+        return word;
+      }
+      const lower = word.toLowerCase();
+      if (index > 0 && minor.has(lower)) {
+        return lower;
+      }
+      return lower
+        .split('-')
+        .map((part) => (part ? part.charAt(0).toUpperCase() + part.slice(1) : ''))
+        .join('-');
+    })
+    .join(' ');
+}
+
+export function normalizeCategorySlug(rawSlug?: string | null, rawName?: string | null): string {
+  const candidate = normalizeSingleSpaces(rawSlug) || normalizeSingleSpaces(rawName);
+  return slugifyTag(candidate);
+}
+
+export function matchesCategorySlugOrName(
+  article: { categorySlug?: string | null; categoryName?: string | null; category?: { slug?: string | null; name?: string | null } | null },
+  targetSlug: string,
+  targetName?: string | null,
+): boolean {
+  const normTarget = slugifyTag(targetSlug);
+  const normTargetName = slugifyTag(targetName || '');
+  const artSlug = normalizeCategorySlug(article.categorySlug || article.category?.slug, article.categoryName || article.category?.name);
+  const artNameSlug = slugifyTag(article.categoryName || article.category?.name || '');
+  if (normTarget && (artSlug === normTarget || artNameSlug === normTarget)) return true;
+  if (normTargetName && (artSlug === normTargetName || artNameSlug === normTargetName)) return true;
+  return false;
+}
 
 export function normalizeSingleSpaces(value?: string | null): string {
   if (!value) return '';
@@ -136,10 +177,11 @@ export function normalizeTagList(
     }
 
     for (const part of parts) {
-      const cleanSlug = slugifyTag(part);
+      const cleanedName = normalizeSingleSpaces(part.replace(/^#+/, ''));
+      const cleanSlug = slugifyTag(cleanedName);
       if (!cleanSlug || seen.has(cleanSlug)) continue;
       seen.add(cleanSlug);
-      result.push({ id: cleanSlug, slug: cleanSlug, name: part });
+      result.push({ id: cleanSlug, slug: cleanSlug, name: cleanedName });
     }
   }
 
@@ -188,26 +230,23 @@ export function resolvePublicAuthor(input: {
     settingsAuthorName && !isGenericAdminAuthor(settingsAuthorName)
       ? settingsAuthorName
       : DEFAULT_PUBLIC_AUTHOR.name;
-  const configuredDefaultBio =
-    normalizeSingleSpaces(input.settings?.defaultAuthorBio) || DEFAULT_PUBLIC_AUTHOR.bio;
-
   const rawName = normalizeSingleSpaces(input.authorName);
   const useDefault = isGenericAdminAuthor(rawName);
   const name = useDefault ? configuredDefaultName : rawName;
-  const matchesDefaultAuthor = useDefault || name.toLowerCase() === configuredDefaultName.toLowerCase();
 
-  const rawBio = normalizeSingleSpaces(input.authorBio);
-  const bio =
-    rawBio ||
-    (matchesDefaultAuthor
-      ? configuredDefaultBio
-      : `Journalist at Trend Khabar covering ${normalizeSingleSpaces(input.categoryName).toLowerCase() || 'global'} news, policy developments, and primary-source reporting.`);
+  // Never infer credentials, experience, or a reporting beat from an author's category.
+  const bio = normalizeSingleSpaces(input.authorBio);
+  const rawPhoto = normalizeSingleSpaces(input.authorPhoto) || normalizeSingleSpaces(input.settings?.defaultAuthorPhoto);
+  const photo =
+    /^https?:\/\//i.test(rawPhoto) || (rawPhoto.startsWith('/') && !rawPhoto.startsWith('//'))
+      ? rawPhoto
+      : '';
 
   return {
     name,
     slug: authorToSlug(name),
     bio,
-    photo: '',
+    photo,
   };
 }
 
@@ -353,6 +392,7 @@ const ALLOWED_HTML_TAGS = new Set([
   'td',
   'hr',
   'br',
+  'aside',
 ]);
 
 function extractAttr(attrs: string, attrName: string): string {
@@ -592,6 +632,7 @@ export function sanitizeIsomorphicHtml(rawHtml: string, fallbackAlt = ''): strin
       a: ['href', 'target', 'rel'],
       img: ['src', 'alt', 'title', 'width', 'height', 'loading', 'decoding'],
       div: ['class', 'data-internal-links'],
+      aside: ['class'],
     },
     allowedSchemes: ['http', 'https', 'mailto'],
     allowedSchemesByTag: {
@@ -607,14 +648,32 @@ export function sanitizeIsomorphicHtml(rawHtml: string, fallbackAlt = ''): strin
     ],
     transformTags: {
       div: (_tagName, attribs) => {
+        const rawClass = (attribs.class || '').trim().toLowerCase();
         const isContextualBox =
-          attribs.class === 'tk-contextual-links' && attribs['data-internal-links'] === 'true';
+          rawClass === 'tk-contextual-links' && attribs['data-internal-links'] === 'true';
+        const isCalloutBox =
+          /\b(?:tk-callout|callout|tldr|key-takeaways|takeaways|summary-box|info-box|note-box)\b/.test(
+            rawClass,
+          );
         const outAttribs: Record<string, string> = isContextualBox
           ? { class: 'tk-contextual-links', 'data-internal-links': 'true' }
-          : {};
+          : isCalloutBox
+            ? { class: 'tk-callout' }
+            : {};
         return {
           tagName: 'div',
           attribs: outAttribs,
+        };
+      },
+      aside: (_tagName, attribs) => {
+        const rawClass = (attribs.class || '').trim().toLowerCase();
+        const isCalloutBox =
+          /\b(?:tk-callout|callout|tldr|key-takeaways|takeaways|summary-box|info-box|note-box)\b/.test(
+            rawClass,
+          );
+        return {
+          tagName: 'aside',
+          attribs: isCalloutBox ? { class: 'tk-callout' } : { class: 'tk-callout' },
         };
       },
       a: (_tagName, attribs) => {
@@ -669,25 +728,21 @@ export function sanitizeIsomorphicHtml(rawHtml: string, fallbackAlt = ''): strin
 export const DEFAULT_SITE_SETTINGS_PUBLIC: SiteSettings = {
   id: 'site',
   siteName: 'Trend Khabar',
-  tagline: 'Independent Global Journalism & Trending Reporting',
+  tagline: 'Pakistan Affairs, Economy, Policy, Technology & Global Trends',
   logoText: 'Trend Khabar',
   contactEmail: PUBLIC_EDITORIAL_EMAIL,
-  defaultSeoTitle: 'Global News, Breaking Stories & Trends — Trend Khabar',
+  defaultSeoTitle: 'Pakistan News, Policy & Global Trends — Trend Khabar',
   defaultSeoDescription:
-    'Explore breaking global news, verified investigations, and in-depth reporting across world affairs, technology, business, and culture on Trend Khabar.',
-  twitterHandle: '@trendkhabar',
+    'Independent digital newsroom covering Pakistan affairs, economy, policy, technology, and major global trends with primary-source context on Trend Khabar.',
+  twitterHandle: '',
   commentsEnabled: false,
   newsletterHeading: 'The Morning Dispatch',
   newsletterSubheading:
-    'Essential global reporting and trending investigations delivered every weekday morning.',
+    'Key Pakistan policy, economy, technology, and global trend briefings delivered when major stories break.',
   tickerText: '',
   footerAbout:
-    'An independent international newsroom dedicated to verifiable reporting, investigative depth, and clear daily coverage of global affairs.',
-  socialLinksJson: JSON.stringify({
-    x: 'https://x.com',
-    linkedin: 'https://linkedin.com',
-    youtube: 'https://youtube.com',
-  }),
+    'An independent digital newsroom covering Pakistan affairs, economy, policy, technology, and major global trends with clear sourcing and practical context.',
+  socialLinksJson: '{}',
   ga4MeasurementId: '',
   gscVerificationTag: '',
   gscSiteUrl: 'https://www.trendkhabar.com/',
@@ -706,7 +761,7 @@ export const DEFAULT_CATEGORIES_SEED: {
     name: 'World',
     slug: 'world',
     description:
-      'International diplomacy, geopolitical shifts, and cross-border reporting from global bureaus.',
+      'Major international developments, diplomacy, trade, and geopolitical trends analyzed for readers.',
     displayOrder: 1,
   },
   {

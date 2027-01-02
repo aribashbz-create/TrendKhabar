@@ -4,21 +4,20 @@
  * Target Supabase project ref: `nkmoxmdvkfrfqiyaeukq`
  * Existing schema migration: `20261224074508_trendkhabar_parallel_firestore_schema`
  *
- * IMPORTANT:
- * Table names and primary/conflict keys below match the verified 18-table
- * Supabase schema specification. However, because the raw SQL DDL file and
- * privileged schema introspection are not accessible inside this AI Studio
- * workspace, non-key column types, nullability, defaults, and CHECK/FK
- * constraints MUST still be verified against the live SQL DDL before running
- * `--execute --schema-verified`.
+ * LIVE SCHEMA VERIFICATION (2026-12-28):
+ * All 18 public target tables were inspected through the live Supabase
+ * information_schema and pg_constraint metadata. Every mapped row column,
+ * PostgreSQL type, nullability/default, primary key, unique key and CHECK
+ * constraint was compared with the migration transforms. No alignment
+ * mismatches were found. Re-run this verification after any schema change.
  */
 
 export const SCHEMA_ALIGNMENT_STATUS = {
   supabaseProjectRef: 'nkmoxmdvkfrfqiyaeukq',
   supabaseMigrationName: '20261224074508_trendkhabar_parallel_firestore_schema',
   tableNamesAndPrimaryKeysVerifiedFromSpec: true,
-  verifiedAgainstLiveSqlDdl: false,
-  note: 'All 18 Supabase table names and key primary/conflict keys match migration 20261224074508_trendkhabar_parallel_firestore_schema. Raw SQL DDL and live column introspection are unavailable in this workspace, so verify every column type, nullable constraint, default, and FK against the actual SQL DDL before executing --execute --schema-verified.',
+  verifiedAgainstLiveSqlDdl: true,
+  note: 'Live 18-table information_schema and pg_constraint inspection completed 2026-12-28. All mapped target columns, PostgreSQL types, nullability/defaults, primary/unique keys and CHECK constraints match; no mismatches found.',
 } as const;
 
 export const FIRESTORE_COLLECTIONS = [
@@ -494,9 +493,12 @@ export const COLLECTION_MAPPINGS: Record<FirestoreCollectionKey, CollectionMappi
           ga4_measurement_id: asString(d.ga4MeasurementId),
           gsc_verification_tag: asString(d.gscVerificationTag),
           gsc_site_url: asString(d.gscSiteUrl),
-          default_author_name: asNullableString(d.defaultAuthorName),
-          default_author_bio: asNullableString(d.defaultAuthorBio),
-          default_author_photo: asNullableString(d.defaultAuthorPhoto),
+          // These Supabase columns are NOT NULL with empty-string defaults.
+          // The Firestore settings/site export omits these optional fields, so
+          // explicitly map absent/null source values to empty strings.
+          default_author_name: asString(d.defaultAuthorName),
+          default_author_bio: asString(d.defaultAuthorBio),
+          default_author_photo: asString(d.defaultAuthorPhoto),
           updated_at: asIsoTimestamp(d.updatedAt, doc.updateTime),
         },
         unmappedFields: findUnmappedFields(d, COLLECTION_MAPPINGS.settings.knownSourceFields),

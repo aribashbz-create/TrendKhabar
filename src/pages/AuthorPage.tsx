@@ -38,6 +38,7 @@ export function AuthorPage({
 
   const [authorName, setAuthorName] = useState(ssrAuthor?.authorName ?? '');
   const [authorBio, setAuthorBio] = useState(ssrAuthor?.authorBio ?? '');
+  const [authorPhoto, setAuthorPhoto] = useState(ssrAuthor?.authorPhoto ?? '');
   const [items, setItems] = useState<Article[]>(ssrAuthor?.items ?? []);
   const [totalPages, setTotalPages] = useState(ssrAuthor?.totalPages ?? 1);
   const [total, setTotal] = useState(ssrAuthor?.total ?? 0);
@@ -57,6 +58,7 @@ export function AuthorPage({
       if (ssrAuthor === null) {
         setAuthorName('');
         setAuthorBio('');
+        setAuthorPhoto('');
         setItems([]);
         setTotalPages(1);
         setTotal(0);
@@ -64,6 +66,7 @@ export function AuthorPage({
       } else {
         setAuthorName(ssrAuthor.authorName);
         setAuthorBio(ssrAuthor.authorBio || '');
+        setAuthorPhoto(ssrAuthor.authorPhoto || '');
         setItems(ssrAuthor.items);
         setTotalPages(ssrAuthor.totalPages);
         setTotal(ssrAuthor.total);
@@ -87,6 +90,7 @@ export function AuthorPage({
         }
         setAuthorName(res.authorName);
         setAuthorBio(res.authorBio || '');
+        setAuthorPhoto(res.authorPhoto || '');
         setItems(res.items);
         setTotalPages(res.totalPages);
         setTotal(res.total);
@@ -105,7 +109,7 @@ export function AuthorPage({
   const resolvedAuthor = resolvePublicAuthor({
     authorName: authorName || items[0]?.authorName || slug.replace(/-/g, ' '),
     authorBio: authorBio || items[0]?.authorBio,
-    authorPhoto: '',
+    authorPhoto: authorPhoto || items[0]?.authorPhoto || '',
     categoryName: items[0]?.category?.name,
     settings: bootstrap?.settings,
   });
@@ -138,7 +142,7 @@ export function AuthorPage({
       name: displayAuthor,
       slug,
       bio: displayBio,
-      photo: '',
+      photo: resolvedAuthor.photo,
     },
     {
       page,
@@ -156,6 +160,14 @@ export function AuthorPage({
       <section className="aurora-hero-backdrop text-white pt-12 pb-14 px-4 sm:px-6 lg:px-10 border-b border-white/10 relative overflow-hidden">
         <div className="max-w-[1400px] mx-auto relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-6">
           <div className="min-w-0">
+              {resolvedAuthor.photo && (
+                <img
+                  src={resolvedAuthor.photo}
+                  alt={`${displayAuthor} profile`}
+                  className="w-20 h-20 rounded-full object-cover border-2 border-white/25 mb-4"
+                  loading="lazy"
+                />
+              )}
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-white text-xs font-bold uppercase tracking-wider mb-3 backdrop-blur-md border border-white/15">
                 <UserCheck className="w-3.5 h-3.5 text-[#FF9138]" />
                 <span>Author Archive</span>
@@ -164,7 +176,7 @@ export function AuthorPage({
                 {displayAuthor}
               </h1>
               <p className="mt-2.5 text-base sm:text-lg text-white/75 leading-relaxed max-w-2xl font-normal">
-                {displayBio}{' '}
+                {displayBio || 'Contributor biography has not been supplied by the newsroom yet.'}{' '}
                 <Link to="/editorial-policy" className="text-[#FF9138] hover:underline font-semibold">
                   Editorial Policy &amp; Verification Standards
                 </Link>

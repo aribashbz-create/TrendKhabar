@@ -19,6 +19,8 @@
 import assert from 'node:assert/strict';
 import { onRequest } from '../functions/[[path]].ts';
 import { validateArticleForPublishing } from '../src/lib/articleSeoValidation.ts';
+import { resolvePublicAuthor } from '../src/lib/sharedUtils.ts';
+import { upsertCutoverPost } from '../server/supabaseAdapter.ts';
 import {
   clearGoogleTokenCacheForTesting,
   cleanupStaleSeoRecords,
@@ -30,11 +32,14 @@ import {
 } from '../server/googleAnalyticsGsc.ts';
 import {
   auditXmlSitemapsAndRobots,
+  buildLlmsFullTxt,
   buildNewsSitemapResult,
   buildRobotsTxt,
+  buildRssXml,
   buildSitemapXml,
   clearDeletedSlug,
   injectSeoIntoHtml,
+  mapSupabaseRowToFirestorePost,
   markSlugDeleted,
   PRODUCTION_CANONICAL_ORIGIN,
   resetSeoSnapshotStateForTesting,
@@ -42,11 +47,14 @@ import {
   type FirestorePost,
   type PublicCatalogSnapshot,
 } from '../server/seoService.ts';
+import { buildArticleSeo, buildAuthorSeo, buildCategorySeo, buildHomeSeo, optimizeSeoTitle } from '../src/lib/seo.ts';
 import {
   executePublishingSeoWorkflow,
   runScheduledSeoMaintenance,
 } from '../server/seoWorkflow.ts';
 import { DEFAULT_SITE_SETTINGS_PUBLIC } from '../src/lib/sharedUtils.ts';
+import { buildGuaranteedRelatedArticles } from '../src/lib/internalLinking.ts';
+import type { Article } from '../src/types/news.ts';
 import cronWorker, { resetWorkerSyncStateForTesting } from '../workers/seo-cron-worker.ts';
 
 let passed = 0;
@@ -158,10 +166,113 @@ const MOCK_SUPABASE_ENV = {
   SUPABASE_SERVICE_ROLE_KEY: 'supabase-service-role-secret-for-test',
 };
 
+function makeRelatedTestArticle(overrides: Partial<Article> = {}): Article {
+  return {
+    id: 'target',
+    title: 'How to Check FBR Active Taxpayer List Status',
+    slug: 'fbr-active-taxpayer-list-status',
+    excerpt: 'FBR ATL online verification and income tax filer status in Pakistan.',
+    categorySlug: 'pakistan',
+    categoryName: 'Pakistan',
+    tags: [{ id: 'fbr', name: 'FBR', slug: 'fbr' }],
+    publishedAtMs: 1,
+    ...overrides,
+  } as unknown as Article;
+}
+
 async function main(): Promise<void> {
   const origFetch = globalThis.fetch;
 
   try {
+    await runTest('Schema graph uses stable publisher and author entity IDs', () => {
+      const home = buildHomeSeo(DEFAULT_SITE_SETTINGS_PUBLIC);
+      const homeNodes = (home.schemaData || []) as Array<Record<string, unknown>>;
+      const homeOrg = homeNodes.find((node) => node['@type'] === 'Organization');
+      const website = homeNodes.find((node) => node['@type'] === 'WebSite');
+      assert.equal(homeOrg?.['@id'], `${PRODUCTION_CANONICAL_ORIGIN}/#organization`);
+      assert.equal(website?.['@id'], `${PRODUCTION_CANONICAL_ORIGIN}/#website`);
+      assert.deepEqual(website?.['publisher'], { '@id': `${PRODUCTION_CANONICAL_ORIGIN}/#organization` });
+      assert.equal(Object.prototype.hasOwnProperty.call(homeOrg || {}, 'sameAs'), false);
+
+      const article = buildArticleSeo({
+        title: 'How to Check FBR ATL Status Online',
+        slug: 'how-to-check-fbr-atl-status-online',
+        excerpt: 'A practical guide to checking FBR Active Taxpayer List status.',
+        content: '<p>Check the status using the official FBR process.</p>',
+        featuredImage: `${PRODUCTION_CANONICAL_ORIGIN}/Khabar-01.png`,
+        categorySlug: 'pakistan',
+        categoryName: 'Pakistan',
+        authorName: 'Tariq Mahmood',
+        authorBio: 'Editor at Trend Khabar covering Pakistan affairs and policy.',
+        publishedAt: '2026-12-22T13:40:32.414Z',
+        updatedAt: '2026-12-22T13:59:41.212Z',
+      }, DEFAULT_SITE_SETTINGS_PUBLIC);
+      const articleNodes = (article.schemaData || []) as Array<Record<string, unknown>>;
+      const newsArticle = articleNodes.find((node) => node['@type'] === 'NewsArticle');
+      const articleOrg = articleNodes.find((node) => node['@type'] === 'Organization');
+      const person = newsArticle?.['author'] as Record<string, unknown> | undefined;
+      assert.equal(person?.['@id'], `${PRODUCTION_CANONICAL_ORIGIN}/author/tariq-mahmood#person`);
+      assert.deepEqual(person?.['worksFor'], { '@id': `${PRODUCTION_CANONICAL_ORIGIN}/#organization` });
+      assert.deepEqual(newsArticle?.['publisher'], { '@id': `${PRODUCTION_CANONICAL_ORIGIN}/#organization` });
+      assert.equal(articleOrg?.['@id'], `${PRODUCTION_CANONICAL_ORIGIN}/#organization`);
+
+      const authorPage = buildAuthorSeo({
+        name: 'Tariq Mahmood',
+        slug: 'tariq-mahmood',
+        bio: 'Editor at Trend Khabar covering Pakistan affairs and policy.',
+      }, { settings: DEFAULT_SITE_SETTINGS_PUBLIC });
+      const authorNodes = (authorPage.schemaData || []) as Array<Record<string, unknown>>;
+      const authorPerson = authorNodes.find((node) => node['@type'] === 'Person');
+      const profilePage = authorNodes.find((node) => node['@type'] === 'ProfilePage');
+      assert.equal(authorPerson?.['@id'], `${PRODUCTION_CANONICAL_ORIGIN}/author/tariq-mahmood#person`);
+      assert.deepEqual(profilePage?.['mainEntity'], { '@id': authorPerson?.['@id'] });
+    });
+
+    await runTest('Related coverage excludes unrelated recent posts', () => {
+      const target = makeRelatedTestArticle();
+      const tagMatch = makeRelatedTestArticle({
+        id: 'tax-guide',
+        slug: 'tax-guide',
+        title: 'Pakistan Tax Guide for Individuals',
+        excerpt: 'How FBR filing and taxpayer records work.',
+        categorySlug: 'business',
+        categoryName: 'Business',
+        publishedAtMs: 2,
+      });
+      const keywordMatch = makeRelatedTestArticle({
+        id: 'atl-help',
+        slug: 'atl-help',
+        title: 'FBR Active Taxpayer List Verification Guide',
+        excerpt: 'Steps to verify active taxpayer status through the FBR portal.',
+        categorySlug: 'technology',
+        categoryName: 'Technology',
+        tags: [],
+        publishedAtMs: 3,
+      });
+      const unrelatedRecent = makeRelatedTestArticle({
+        id: 'psl-cricket',
+        slug: 'psl-cricket',
+        title: 'PSL Cricket Team Announces New Squad',
+        excerpt: 'A cricket team has announced its latest tournament squad.',
+        categorySlug: 'sports',
+        categoryName: 'Sports',
+        tags: [{ id: 'cricket', name: 'Cricket', slug: 'cricket' }],
+        publishedAtMs: 999,
+      });
+
+      const related = buildGuaranteedRelatedArticles(
+        target,
+        [target, tagMatch, keywordMatch, unrelatedRecent],
+        3,
+        4,
+      );
+      const slugs = related.map((article) => article.slug);
+      assert.ok(slugs.includes('tax-guide'));
+      assert.ok(slugs.includes('atl-help'));
+      assert.ok(!slugs.includes('psl-cricket'));
+      assert.equal(related.length, 2);
+    });
+
     // TEST A: Publishing article executes validation, Supabase sync, sitemaps, GSC ping & telemetry
     await runTest('Test A: Publish workflow validates metadata, syncs Supabase, updates main + news sitemaps, and notifies GSC', async () => {
       const nowMs = Date.now();
@@ -263,7 +374,7 @@ async function main(): Promise<void> {
       assert.match(html, /SSR Crawlable News Article Headline/);
       assert.match(html, /<h1[\s>]/);
       assert.match(html, /"@type":"NewsArticle"/);
-      assert.match(html, /"@type":"NewsMediaOrganization"/);
+      assert.match(html, /"@type":"Organization"/);
       assert.match(html, /"@type":"BreadcrumbList"/);
       assert.match(html, /property="og:type" content="article"/);
       assert.doesNotMatch(html, /<meta name="robots" content="noindex/);
@@ -318,6 +429,21 @@ async function main(): Promise<void> {
       assert.equal(healthAudit.healthy, true);
       assert.equal(healthAudit.expiredInNewsCount, 0);
       assert.equal(healthAudit.duplicateCount, 0);
+
+      // With no articles in the 48-hour News window, the endpoint must still return
+      // a parseable, non-empty regular sitemap instead of an empty <urlset>.
+      const noRecentSnap = makeSnapshot([olderPost]);
+      const fallbackRes = buildNewsSitemapResult(PRODUCTION_CANONICAL_ORIGIN, noRecentSnap, nowMs);
+      assert.equal(fallbackRes.stats.recentNewsCount, 0);
+      assert.equal(fallbackRes.stats.isEmpty, true);
+      assert.match(fallbackRes.xml, /<urlset[^>]*>/);
+      assert.match(fallbackRes.xml, /<url>\s*<loc>/);
+      assert.doesNotMatch(fallbackRes.xml, /<news:news>/);
+      assert.match(fallbackRes.xml, new RegExp(`/post/${olderPost.slug}</loc>`));
+
+      const fallbackAudit = auditXmlSitemapsAndRobots(PRODUCTION_CANONICAL_ORIGIN, noRecentSnap, nowMs);
+      assert.equal(fallbackAudit.newsSitemapOk, true);
+      assert.equal(fallbackAudit.healthy, true);
     });
 
     // TEST E: GSC API reuse + Prohibition of Google Indexing API
@@ -660,7 +786,7 @@ async function main(): Promise<void> {
     });
 
     // TEST J: Article SEO Validation Rules & robots.txt Crawlability Policy
-    await runTest('Test J: Validation blocks duplicate titles / empty bodies / data: URLs, and robots.txt permits Googlebot & Google-InspectionTool', () => {
+    await runTest('Test J: Validation blocks duplicate titles / empty bodies / data: URLs, and robots.txt permits Googlebot & Google-InspectionTool', async () => {
       const existing = [{ id: 'a1', slug: 'existing-headline', title: 'Existing Headline For Economy' }];
 
       const duplicate = validateArticleForPublishing(
@@ -687,12 +813,159 @@ async function main(): Promise<void> {
       assert.ok(emptyBody.errors.some((e) => /generic admin/i.test(e)));
       assert.ok(emptyBody.errors.some((e) => /data\/blob/i.test(e)));
 
+      const incompleteTaxGuide = validateArticleForPublishing({
+        slug: 'fbr-tax-guide',
+        title: 'FBR Income Tax Filing Guide for Pakistan',
+        content: '<p>Steps for understanding an income tax return.</p>',
+        categorySlug: 'tax',
+        categoryName: 'Tax',
+        authorName: 'Reporter One',
+        authorBio: 'Reporter covering public policy and Pakistan tax administration.',
+        status: 'published',
+      });
+      assert.equal(incompleteTaxGuide.canPublish, false);
+      assert.ok(incompleteTaxGuide.errors.some((e) => /official government|regulator/i.test(e)));
+      assert.ok(incompleteTaxGuide.errors.some((e) => /last verified/i.test(e)));
+      assert.ok(incompleteTaxGuide.errors.some((e) => /reviewed by/i.test(e)));
+      assert.ok(incompleteTaxGuide.errors.some((e) => /how we verified|original evidence/i.test(e)));
+
+      const verifiedTaxGuide = validateArticleForPublishing({
+        slug: 'fbr-tax-guide-verified',
+        title: 'FBR Income Tax Filing Guide for Pakistan',
+        content: '<p>Use the current process described by FBR.</p><p>Last verified: 2026-12-30</p><p>Reviewed by: Sana Malik</p><h2>How we verified</h2><p>We checked the official FBR instructions against the live portal and recorded the steps that were available on the verification date.</p><p><a href="https://www.fbr.gov.pk/">Federal Board of Revenue official guidance</a></p>',
+        categorySlug: 'tax',
+        categoryName: 'Tax',
+        authorName: 'Reporter One',
+        authorBio: 'Reporter covering public policy and Pakistan tax administration with editorial experience.',
+        featuredImage: 'https://www.trendkhabar.com/Khabar-01.png',
+        status: 'published',
+      });
+      assert.equal(verifiedTaxGuide.canPublish, true, verifiedTaxGuide.errors.join(' | '));
+
+      await assert.rejects(
+        () => upsertCutoverPost({
+          env: {
+            SUPABASE_URL: 'https://test.supabase.co',
+            SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+          },
+          bypassAdminCheck: true,
+          payload: {
+            title: 'FBR Income Tax Filing Guide for Pakistan',
+            slug: 'server-gate-fbr-tax-guide',
+            content: '<p>Tax return guidance for individuals.</p>',
+            categorySlug: 'tax',
+            categoryName: 'Tax',
+            authorName: 'Reporter One',
+            authorBio: 'Reporter covering public policy and Pakistan tax administration.',
+            status: 'published',
+          },
+          fetchImpl: async () => new Response('[]', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        }),
+        /Tax\/solar publishing requires verified source and editorial evidence/i,
+      );
+
+      const authorWithoutBio = resolvePublicAuthor({
+        authorName: 'A real contributor',
+        authorBio: '',
+        categoryName: 'Tax',
+      });
+      assert.equal(authorWithoutBio.bio, '', 'Missing author bio must not generate experience claims.');
+      const authorWithPhoto = resolvePublicAuthor({
+        authorName: 'A real contributor',
+        authorBio: 'Verified role and reporting background supplied by the newsroom.',
+        authorPhoto: 'https://www.trendkhabar.com/media/author.jpg',
+      });
+      assert.equal(authorWithPhoto.photo, 'https://www.trendkhabar.com/media/author.jpg');
+
       const robots = buildRobotsTxt(PRODUCTION_CANONICAL_ORIGIN);
       assert.match(robots, /User-agent:\s*Googlebot\b[\s\S]*Allow:\s*\//);
       assert.match(robots, /User-agent:\s*Google-InspectionTool\b[\s\S]*Allow:\s*\//);
       assert.match(robots, /User-agent:\s*Googlebot-News\b[\s\S]*Allow:\s*\//);
       assert.match(robots, /Sitemap:\s*https:\/\/www\.trendkhabar\.com\/sitemap\.xml/);
       assert.match(robots, /Sitemap:\s*https:\/\/www\.trendkhabar\.com\/news-sitemap\.xml/);
+    });
+
+    // TEST K: Production audit regressions (brand-safe titles, /admin X-Robots-Tag, llms-full, static lastmod, published_at fallback, RSS tombstones)
+    await runTest('Test K: Preserves full brand in titles, enforces /admin X-Robots-Tag, filters empty llms-full categories, avoids static lastmod churn, and maps Supabase published_at', async () => {
+      // 1. Homepage title never cuts off "Trend Khabar" even if legacy 61-char title is stored
+      const homeSeo = buildHomeSeo({
+        siteName: 'Trend Khabar',
+        defaultSeoTitle: 'Pakistan News, Economy, Policy & Global Trends — Trend Khabar',
+      });
+      assert.ok(homeSeo.title.endsWith('— Trend Khabar'), `Expected untruncated brand suffix, got: ${homeSeo.title}`);
+      assert.ok(homeSeo.title.length >= 50 && homeSeo.title.length <= 60, `Expected 50..60 chars, got ${homeSeo.title.length}: ${homeSeo.title}`);
+
+      // 2. Category title keeps brand suffix at the very end (not "— Trend Khabar: Latest Updates")
+      const catSeo = buildCategorySeo({ name: 'world', slug: 'world', description: 'World news.' });
+      assert.ok(catSeo.title.endsWith('— Trend Khabar'), `Expected qualifier before brand suffix, got: ${catSeo.title}`);
+      assert.ok(!catSeo.title.includes('Trend Khabar:'), `Unexpected suffix after brand: ${catSeo.title}`);
+      const trimmedLong = optimizeSeoTitle('Major Energy Reform Across South Asian Power Grids — Trend Khabar', {
+        siteName: 'Trend Khabar',
+      });
+      assert.ok(trimmedLong.endsWith('— Trend Khabar'), `Long branded title lost brand suffix: ${trimmedLong}`);
+      assert.ok(trimmedLong.length <= 60);
+
+      // 3. /admin HTTP header includes X-Robots-Tag: noindex, nofollow even when snapshot is skipped
+      const adminRes = await onRequest({
+        request: new Request('https://www.trendkhabar.com/admin', { method: 'GET' }),
+        env: {},
+        next: async () =>
+          new Response(SHELL_HTML, {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Access-Control-Allow-Origin': '*',
+            },
+          }),
+      });
+      assert.equal(adminRes.status, 200);
+      assert.equal(adminRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+      assert.equal(adminRes.headers.get('Cache-Control'), 'no-store, private');
+      assert.equal(adminRes.headers.get('Access-Control-Allow-Origin'), null);
+
+      // 4. llms-full.txt excludes empty categories
+      const post = makePost({ slug: 'world-audit-post', categorySlug: 'world', categoryName: 'World' });
+      const snap = makeSnapshot([post]);
+      snap.categories = [
+        { id: 'world', name: 'World', slug: 'world', description: 'World news.', displayOrder: 1 },
+        { id: 'politics', name: 'Politics', slug: 'politics', description: 'Empty desk.', displayOrder: 2 },
+      ];
+      const llmsFull = buildLlmsFullTxt(PRODUCTION_CANONICAL_ORIGIN, snap);
+      assert.match(llmsFull, /\*\*World\*\*/);
+      assert.doesNotMatch(llmsFull, /\*\*Politics\*\*/);
+
+      // 5. Static pages in /sitemap.xml omit churning <lastmod>
+      const mainXml = buildSitemapXml(PRODUCTION_CANONICAL_ORIGIN, snap);
+      const aboutBlock = mainXml.match(/<url>\s*<loc>https:\/\/www\.trendkhabar\.com\/about<\/loc>[\s\S]*?<\/url>/)?.[0] || '';
+      assert.ok(aboutBlock.length > 0);
+      assert.doesNotMatch(aboutBlock, /<lastmod>/);
+
+      // 6. Supabase mapping falls back to published_at ISO when published_at_ms is absent/0
+      const isoPub = new Date(Date.now() - 2 * 3_600_000).toISOString();
+      const mapped = mapSupabaseRowToFirestorePost({
+        id: 'iso-fallback-post',
+        slug: 'iso-fallback-post',
+        title: 'ISO Published Fallback Story',
+        status: 'published',
+        content: '<p>Full body copy for ISO published fallback check.</p>',
+        published_at_ms: 0,
+        published_at: isoPub,
+        created_at: new Date(Date.now() - 7 * 86_400_000).toISOString(),
+      });
+      assert.ok(mapped);
+      assert.equal(mapped.publishedAtMs, Date.parse(isoPub));
+
+      // 7. RSS excludes deleted slugs
+      markSlugDeleted('world-audit-post');
+      try {
+        const rss = buildRssXml(PRODUCTION_CANONICAL_ORIGIN, snap);
+        assert.doesNotMatch(rss, /world-audit-post/);
+      } finally {
+        clearDeletedSlug('world-audit-post');
+      }
     });
   } finally {
     globalThis.fetch = origFetch;

@@ -50,14 +50,18 @@ import {
   cleanImageCaption,
   DEFAULT_PUBLIC_AUTHOR,
   isGenericAdminAuthor,
+  matchesCategorySlugOrName,
+  normalizeCategorySlug,
   normalizeSingleSpaces,
   normalizeTagList,
   resolvePublicAuthor,
+  toTitleCase,
 } from './sharedUtils.ts';
 import {
   appendContextualLinksToBodyHtml,
   buildGuaranteedRelatedArticles,
 } from './internalLinking.ts';
+import { fetchWithAdminAuth } from './indexingClient.ts';
 import type { ArticleDetailData, SsrPayload } from './ssrContext.tsx';
 import type {
   ActiveSessionRecord,
@@ -146,25 +150,21 @@ function toSafeId(raw: string): string {
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   id: 'site',
   siteName: 'Trend Khabar',
-  tagline: 'Independent Global Journalism & Trending Investigations',
+  tagline: 'Pakistan Affairs, Economy, Policy, Technology & Global Trends',
   logoText: 'Trend Khabar',
   contactEmail: PUBLIC_EDITORIAL_EMAIL,
-  defaultSeoTitle: 'Global News, Breaking Stories & Trends — Trend Khabar',
+  defaultSeoTitle: 'Pakistan News, Policy & Global Trends — Trend Khabar',
   defaultSeoDescription:
-    'Explore breaking global news, verified investigations, and in-depth reporting across world affairs, technology, business, and culture on Trend Khabar.',
-  twitterHandle: '@trendkhabar',
+    'Independent digital newsroom covering Pakistan affairs, economy, policy, technology, and major global trends with primary-source context on Trend Khabar.',
+  twitterHandle: '',
   commentsEnabled: false,
   newsletterHeading: 'The Morning Dispatch',
   newsletterSubheading:
-    'Essential global reporting and trending investigations delivered every weekday morning.',
+    'Key Pakistan policy, economy, technology, and global trend briefings delivered when major stories break.',
   tickerText: '',
   footerAbout:
-    'An independent international newsroom dedicated to verifiable reporting, investigative depth, and clear daily coverage of global affairs.',
-  socialLinksJson: JSON.stringify({
-    x: 'https://x.com',
-    linkedin: 'https://linkedin.com',
-    youtube: 'https://youtube.com',
-  }),
+    'An independent digital newsroom covering Pakistan affairs, economy, policy, technology, and major global trends with clear sourcing and practical context.',
+  socialLinksJson: '{}',
   ga4MeasurementId: '',
   gscVerificationTag: '',
   gscSiteUrl: 'https://www.trendkhabar.com/',
@@ -183,7 +183,7 @@ export const DEFAULT_CATEGORIES_SEED: {
     name: 'World',
     slug: 'world',
     description:
-      'International diplomacy, geopolitical shifts, and cross-border reporting from global bureaus.',
+      'Major international developments, diplomacy, trade, and geopolitical trends analyzed for readers.',
     displayOrder: 1,
   },
   {
@@ -376,11 +376,12 @@ function hydrateArticle(
   const remainingHours = isTrendingActive ? Math.ceil(diffMs / (60 * 60 * 1000)) : 0;
   const remainingDays = isTrendingActive ? Math.ceil(diffMs / DAY_MS) : 0;
 
-  const categoryObj: Category | null = raw.categorySlug
-    ? catLookup.get(raw.categorySlug) || {
-        id: raw.categorySlug,
-        name: raw.categoryName || raw.categorySlug,
-        slug: raw.categorySlug,
+  const normalizedCatSlug = normalizeCategorySlug(raw.categorySlug, raw.categoryName);
+  const categoryObj: Category | null = normalizedCatSlug
+    ? catLookup.get(normalizedCatSlug) || {
+        id: normalizedCatSlug,
+        name: toTitleCase(raw.categoryName || normalizedCatSlug.replace(/-/g, ' ')),
+        slug: normalizedCatSlug,
         description: '',
         displayOrder: 0,
       }
@@ -399,7 +400,7 @@ function hydrateArticle(
   const resolvedAuthor = resolvePublicAuthor({
     authorName: raw.authorName,
     authorBio: raw.authorBio,
-    authorPhoto: '',
+    authorPhoto: raw.authorPhoto || '',
     categoryName: raw.categoryName || categoryObj?.name,
     settings,
   });
@@ -412,9 +413,9 @@ function hydrateArticle(
     content: raw.content,
     featuredImage: normalizeAssetUrl(raw.featuredImage),
     featuredImageAlt: cleanImageCaption(raw.featuredImageAlt),
-    categoryId: raw.categorySlug || null,
-    categorySlug: raw.categorySlug || '',
-    categoryName: normalizeSingleSpaces(raw.categoryName || ''),
+    categoryId: normalizedCatSlug || null,
+    categorySlug: normalizedCatSlug,
+    categoryName: toTitleCase(normalizeSingleSpaces(raw.categoryName || categoryObj?.name || '')),
     authorUid: raw.authorUid,
     authorName: resolvedAuthor.name,
     authorEmail: raw.authorEmail,
@@ -452,7 +453,7 @@ function sortByPublishedDesc(a: Article, b: Article): number {
   return (b.publishedAtMs || 0) - (a.publishedAtMs || 0);
 }
 
-const PUBLIC_READ_CACHE_TTL_MS = 5 * 60_000;
+const PUBLIC_READ_CACHE_TTL_MS = 60_000;
 
 interface TimedCache<T> {
   value: T;
@@ -724,6 +725,141 @@ async function fetchNavigationDocs(forceRefresh = false): Promise<QueryDocumentS
   return promise;
 }
 
+function isBrowserHttpRuntime(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof fetch === 'function' &&
+    /^https?:$/i.test(window.location?.protocol || '')
+  );
+}
+
+export function mapSupabasePostRowToArticle(
+  row: Record<string, unknown>,
+  catLookup: Map<string, Category>,
+  settings?: Partial<SiteSettings> | null,
+): Article | null {
+  const rawSlug = typeof row.slug === 'string' ? row.slug : typeof row.id === 'string' ? row.id : '';
+  const cleanSlug = rawSlug.trim().toLowerCase();
+  if (!cleanSlug) return null;
+
+  const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : 'draft';
+  const status: 'draft' | 'published' | 'scheduled' =
+    rawStatus === 'published' || rawStatus === 'scheduled' ? rawStatus : 'draft';
+
+  const now = Date.now();
+  const startedMs = Math.max(0, Math.floor(Number(row.trending_started_at_ms || 0)));
+  const expiresMs = Math.max(0, Math.floor(Number(row.trending_expires_at_ms || 0)));
+  const isTrending = Boolean(row.is_trending);
+  const isTrendingActive = Boolean(isTrending && status === 'published' && expiresMs > now);
+  const diffMs = Math.max(0, expiresMs - now);
+
+  const categorySlug = typeof row.category_slug === 'string' ? row.category_slug.trim().toLowerCase() : '';
+  const categoryName = normalizeSingleSpaces(typeof row.category_name === 'string' ? row.category_name : '');
+  const categoryObj: Category | null = categorySlug
+    ? catLookup.get(categorySlug) || {
+        id: categorySlug,
+        name: categoryName || categorySlug,
+        slug: categorySlug,
+        description: '',
+        displayOrder: 0,
+      }
+    : null;
+
+  const tagSlugs = Array.isArray(row.tag_slugs)
+    ? row.tag_slugs.map((v) => String(v || '').trim()).filter(Boolean)
+    : [];
+  const tagNames = Array.isArray(row.tag_names)
+    ? row.tag_names.map((v) => String(v || '').trim()).filter(Boolean)
+    : [];
+  const tags = normalizeTagList(tagNames, tagSlugs);
+
+  const resolvedAuthor = resolvePublicAuthor({
+    authorName: typeof row.author_name === 'string' ? row.author_name : '',
+    authorBio: typeof row.author_bio === 'string' ? row.author_bio : '',
+    authorPhoto: typeof row.author_photo === 'string' ? row.author_photo : '',
+    categoryName: categoryName || categoryObj?.name,
+    settings,
+  });
+
+  const createdAtIso =
+    typeof row.created_at === 'string' && Number.isFinite(Date.parse(row.created_at))
+      ? new Date(Date.parse(row.created_at)).toISOString()
+      : new Date().toISOString();
+  const updatedAtIso =
+    typeof row.updated_at === 'string' && Number.isFinite(Date.parse(row.updated_at))
+      ? new Date(Date.parse(row.updated_at)).toISOString()
+      : createdAtIso;
+  const createdMs = Date.parse(createdAtIso) || now;
+
+  const publishedAtMs = Math.max(0, Math.floor(Number(row.published_at_ms || 0)));
+  const scheduledForMs = Math.max(0, Math.floor(Number(row.scheduled_for_ms || 0)));
+  const rawViews = row.views_count;
+  const hasViewData =
+    typeof rawViews === 'number' && Number.isFinite(rawViews) && rawViews >= 0;
+
+  return {
+    id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : cleanSlug,
+    title: normalizeSingleSpaces(typeof row.title === 'string' ? row.title : ''),
+    slug: cleanSlug,
+    excerpt: typeof row.excerpt === 'string' ? row.excerpt : '',
+    content: typeof row.content === 'string' ? row.content : '',
+    featuredImage: normalizeAssetUrl(typeof row.featured_image === 'string' ? row.featured_image : ''),
+    featuredImageAlt: cleanImageCaption(typeof row.featured_image_alt === 'string' ? row.featured_image_alt : ''),
+    categoryId: categorySlug || null,
+    categorySlug,
+    categoryName,
+    authorUid: typeof row.author_uid === 'string' ? row.author_uid : '',
+    authorName: resolvedAuthor.name,
+    authorEmail: typeof row.author_email === 'string' ? row.author_email : PUBLIC_EDITORIAL_EMAIL,
+    authorBio: resolvedAuthor.bio,
+    authorPhoto: resolvedAuthor.photo,
+    status,
+    isTrending,
+    isTrendingActive,
+    trendingStartedAt: startedMs > 0 ? new Date(startedMs).toISOString() : null,
+    trendingExpiresAt: expiresMs > 0 ? new Date(expiresMs).toISOString() : null,
+    trendingStartedAtMs: startedMs,
+    trendingExpiresAtMs: expiresMs,
+    trendingRemainingDays: isTrendingActive ? Math.ceil(diffMs / DAY_MS) : 0,
+    trendingRemainingHours: isTrendingActive ? Math.ceil(diffMs / (60 * 60 * 1000)) : 0,
+    isBreaking: Boolean(row.is_breaking),
+    isFeatured: Boolean(row.is_featured),
+    editorsChoice: Boolean(row.editors_choice),
+    seoTitle: normalizeSingleSpaces(typeof row.seo_title === 'string' ? row.seo_title : ''),
+    seoDescription: normalizeSingleSpaces(typeof row.seo_description === 'string' ? row.seo_description : ''),
+    readingTimeMinutes: Math.max(1, Math.floor(Number(row.reading_time_minutes || 3))),
+    viewsCount: hasViewData ? Math.floor(rawViews as number) : 0,
+    hasViewData,
+    scheduledFor: scheduledForMs > 0 ? new Date(scheduledForMs).toISOString() : null,
+    scheduledForMs,
+    publishedAt: publishedAtMs > 0 ? new Date(publishedAtMs).toISOString() : null,
+    publishedAtMs: publishedAtMs || createdMs,
+    updatedAt: updatedAtIso,
+    createdAt: createdAtIso,
+    category: categoryObj,
+    tags,
+  };
+}
+
+function hydrateServerArticle(
+  item: Article,
+  catMap: Map<string, Category>,
+  now: number,
+): Article {
+  const expiresMs = item.trendingExpiresAtMs || 0;
+  const isTrendingActive = Boolean(item.isTrending && item.status === 'published' && expiresMs > now);
+  const diffMs = Math.max(0, expiresMs - now);
+  const resolvedCategory = item.categorySlug ? catMap.get(item.categorySlug) || item.category : item.category;
+  return {
+    ...item,
+    featuredImage: normalizeAssetUrl(item.featuredImage),
+    category: resolvedCategory,
+    isTrendingActive,
+    trendingRemainingDays: isTrendingActive ? Math.ceil(diffMs / DAY_MS) : 0,
+    trendingRemainingHours: isTrendingActive ? Math.ceil(diffMs / (60 * 60 * 1000)) : 0,
+  };
+}
+
 async function fetchPublishedPosts(
   catMap?: Map<string, Category>,
   settings?: Partial<SiteSettings> | null,
@@ -738,9 +874,33 @@ async function fetchPublishedPosts(
   }
   const promise = (async () => {
     const [resolvedMap, resolvedSettings] = await Promise.all([
-      catMap ? Promise.resolve(catMap) : fetchCategoriesMap(forceRefresh).then((r) => r.map),
+      catMap ? Promise.resolve(catMap) : fetchCategoriesMap(forceRefresh).then((r) => r.map).catch(() => new Map<string, Category>()),
       settings ? Promise.resolve(settings) : fetchSiteSettingsSafe(forceRefresh),
     ]);
+
+    if (isBrowserHttpRuntime()) {
+      try {
+        const res = await fetch('/api/public/posts', {
+          method: 'GET',
+          credentials: 'same-origin',
+        });
+        if (res.ok) {
+          const payload = (await res.json().catch(() => null)) as { articles?: Article[] } | null;
+          if (payload && Array.isArray(payload.articles)) {
+            const currentNow = Date.now();
+            const items = payload.articles
+              .filter((a) => !a.status || a.status === 'published')
+              .map((a) => hydrateServerArticle(a, resolvedMap, currentNow))
+              .sort(sortByPublishedDesc);
+            cachedPublishedPosts = { value: items, fetchedAtMs: currentNow };
+            return items;
+          }
+        }
+      } catch {
+        // Fall through to read-only Firestore fallback when API is unreachable
+      }
+    }
+
     try {
       const docs = await fetchAllDocs('posts', [where('status', '==', 'published')]);
       const items = docs
@@ -798,28 +958,58 @@ export async function getPublicBootstrap(options?: {
   }
 
   let breaking: Article[] = [];
+  let published: Article[] = [];
   try {
-    const published = await fetchPublishedPosts(catMap, settings, forceRefresh);
+    published = await fetchPublishedPosts(catMap, settings, forceRefresh);
     breaking = published.filter((a) => a.isBreaking).slice(0, 5);
   } catch {
     breaking = [];
+    published = [];
   }
+
+  const baseCategories =
+    categoriesList.length > 0
+      ? categoriesList
+      : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug }));
+
+  const activeCategories = baseCategories
+    .map((cat) => {
+      const slug = normalizeCategorySlug(cat.slug, cat.name);
+      const count = published.filter((a) => matchesCategorySlugOrName(a, slug, cat.name)).length;
+      return { ...cat, slug, name: toTitleCase(cat.name || slug.replace(/-/g, ' ')), postCount: count };
+    })
+    .filter((cat) => (cat.postCount || 0) > 0);
+  const activeCatSlugs = new Set(activeCategories.map((c) => c.slug));
+
+  const baseNavigation =
+    navList.length > 0
+      ? navList
+      : DEFAULT_NAVIGATION_SEED.map((n) => ({ ...n, isActive: true }));
+  const filteredNavigation = baseNavigation.filter((n) => {
+    const href = (n.href || '').trim();
+    if (/^\/admin(?:\/|$)/i.test(href)) return false;
+    const catMatch = href.match(/^\/category\/([^/?#]+)/i);
+    if (catMatch) {
+      const catSlug = normalizeCategorySlug(decodeURIComponent(catMatch[1]));
+      if (!activeCatSlugs.has(catSlug)) return false;
+    }
+    return true;
+  });
 
   const activeSponsors =
     sponsorsResult.status === 'fulfilled' ? sponsorsResult.value : [];
+  const latestPublishedAtMs = published.reduce(
+    (max, a) => Math.max(max, a.publishedAtMs || 0),
+    0,
+  );
 
   return {
     settings,
-    categories:
-      categoriesList.length > 0
-        ? categoriesList
-        : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug })),
-    navigation:
-      navList.length > 0
-        ? navList
-        : DEFAULT_NAVIGATION_SEED.map((n) => ({ ...n, isActive: true })),
+    categories: activeCategories,
+    navigation: filteredNavigation,
     breaking,
     activeSponsors,
+    latestPublishedAtMs,
   };
 }
 
@@ -914,7 +1104,7 @@ export async function getCategoryArticles(opts: {
   page?: number;
   limit?: number;
 }) {
-  const cleanSlug = opts.slug.trim().toLowerCase();
+  const cleanSlug = normalizeCategorySlug(opts.slug);
   const { map: catMap } = await fetchCategoriesMap();
   let category: Category | null = catMap.get(cleanSlug) || null;
 
@@ -928,7 +1118,9 @@ export async function getCategoryArticles(opts: {
   if (!category) return null;
 
   const published = await fetchPublishedPosts(catMap);
-  const matching = published.filter((a) => a.categorySlug === cleanSlug);
+  const matching = published.filter((a) =>
+    matchesCategorySlugOrName(a, category!.slug, category!.name),
+  );
   const popular = [...matching].sort((a, b) => b.viewsCount - a.viewsCount).slice(0, 5);
 
   const pageSize = opts.limit || 9;
@@ -937,7 +1129,14 @@ export async function getCategoryArticles(opts: {
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const items = matching.slice((page - 1) * pageSize, page * pageSize);
 
-  return { category, items, popular, total, page, totalPages };
+  return {
+    category: { ...category, name: toTitleCase(category.name), postCount: total },
+    items,
+    popular,
+    total,
+    page,
+    totalPages,
+  };
 }
 
 export async function getAuthorArticles(opts: {
@@ -960,7 +1159,7 @@ export async function getAuthorArticles(opts: {
   const resolvedAuthor = resolvePublicAuthor({
     authorName: matching[0].authorName,
     authorBio: matching[0].authorBio,
-    authorPhoto: '',
+    authorPhoto: matching[0].authorPhoto || '',
     categoryName: matching[0].category?.name,
     settings,
   });
@@ -1010,7 +1209,31 @@ export async function getArticleBySlug(slug: string): Promise<ArticleDetailData 
     const published = await fetchPublishedPosts(catMap, settings);
     let targetDoc: Article | null = published.find((a) => a.slug === cleanSlug) || null;
 
-    if (!targetDoc) {
+    let serverConfirmedMissing = false;
+    if ((!targetDoc || !targetDoc.content.trim()) && isBrowserHttpRuntime()) {
+      try {
+        const res = await fetch(`/api/public/posts/${encodeURIComponent(cleanSlug)}`, {
+          method: 'GET',
+          credentials: 'same-origin',
+        });
+        if (res.ok) {
+          const data = (await res.json().catch(() => null)) as { article?: Article } | null;
+          if (data?.article && (!data.article.status || data.article.status === 'published')) {
+            targetDoc = hydrateServerArticle(data.article, catMap, Date.now());
+          }
+        } else if (res.status === 404) {
+          const contentType = (res.headers?.get('content-type') || '').toLowerCase();
+          if (!contentType.includes('text/html')) {
+            targetDoc = null;
+            serverConfirmedMissing = true;
+          }
+        }
+      } catch {
+        // Ignore network error and use cached/fallback lookup
+      }
+    }
+
+    if (!targetDoc && !serverConfirmedMissing) {
       try {
         const snap = await getDoc(doc(db, 'posts', cleanSlug));
         if (snap.exists()) {
@@ -1137,6 +1360,25 @@ export async function incrementArticleView(
   try {
     if (options?.incrementRemote) {
       await options.incrementRemote(cleanId);
+    } else if (isBrowserHttpRuntime()) {
+      const res = await fetch(`/api/public/posts/${encodeURIComponent(cleanId)}/view`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+      });
+      if (!res.ok) {
+        if (res.status === 404) {
+          // Legacy Firestore-only published post fallback (never fails silently if missing)
+          await updateDoc(doc(db, 'posts', cleanId), {
+            viewsCount: increment(1),
+          });
+        } else {
+          throw new Error(`View counter failed (HTTP ${res.status}).`);
+        }
+      }
     } else {
       await updateDoc(doc(db, 'posts', cleanId), {
         viewsCount: increment(1),
@@ -1442,18 +1684,76 @@ export async function getAdminArticles(): Promise<Article[]> {
   if (!isFirebaseAdminActive()) {
     return fetchPublishedPosts();
   }
-  try {
-    const [{ map: catMap }, settings] = await Promise.all([
-      fetchCategoriesMap(),
-      fetchSiteSettingsSafe(false),
-    ]);
-    const docs = await fetchAllDocs('posts');
-    return docs
-      .map((d) => hydrateArticle(d.id, d.data() as RawPostDoc, catMap, settings))
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'posts');
+  const [{ map: catMap }, settings] = await Promise.all([
+    fetchCategoriesMap().catch(() => ({ map: new Map<string, Category>() })),
+    fetchSiteSettingsSafe(false),
+  ]);
+
+  const [supabaseRes, firestoreRes] = await Promise.allSettled([
+    isBrowserHttpRuntime()
+      ? fetchWithAdminAuth('/api/admin/posts?limit=500', { method: 'GET' })
+      : Promise.resolve(null),
+    fetchAllDocs('posts'),
+  ]);
+
+  const mergedBySlug = new Map<string, Article>();
+  let anySourceSucceeded = false;
+
+  if (firestoreRes.status === 'fulfilled') {
+    anySourceSucceeded = true;
+    for (const d of firestoreRes.value) {
+      const hydrated = hydrateArticle(d.id, d.data() as RawPostDoc, catMap, settings);
+      const key = (hydrated.slug || hydrated.id).trim().toLowerCase();
+      if (key) mergedBySlug.set(key, hydrated);
+    }
   }
+
+  let supabaseError: Error | null = null;
+  if (supabaseRes.status === 'fulfilled' && supabaseRes.value) {
+    const resp = supabaseRes.value;
+    if (resp.ok) {
+      const data = (await resp.json().catch(() => ({}))) as {
+        configured?: boolean;
+        rows?: Record<string, unknown>[];
+      };
+      if (Array.isArray(data.rows)) {
+        anySourceSucceeded = true;
+        for (const row of data.rows) {
+          const mapped = mapSupabasePostRowToArticle(row, catMap, settings);
+          if (!mapped) continue;
+          const key = (mapped.slug || mapped.id).trim().toLowerCase();
+          if (key) mergedBySlug.set(key, mapped);
+        }
+      }
+    } else if (resp.status !== 404) {
+      const contentType = (resp.headers?.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('text/html')) {
+        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+        supabaseError = new Error(errData.error || `Failed to load Supabase articles (HTTP ${resp.status}).`);
+      }
+    }
+  } else if (supabaseRes.status === 'rejected') {
+    supabaseError =
+      supabaseRes.reason instanceof Error
+        ? supabaseRes.reason
+        : new Error('Unable to reach Supabase articles endpoint.');
+  }
+
+  if (supabaseError && firestoreRes.status !== 'fulfilled') {
+    throw supabaseError;
+  }
+  if (!anySourceSucceeded) {
+    if (firestoreRes.status === 'rejected') {
+      handleFirestoreError(firestoreRes.reason, OperationType.LIST, 'posts');
+    }
+  }
+  if (supabaseError) {
+    throw supabaseError;
+  }
+
+  return Array.from(mergedBySlug.values()).sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+  );
 }
 
 export function buildAdminOverviewFromArticles(
@@ -1604,7 +1904,7 @@ export interface PostSavePayload {
 }
 
 export async function saveAdminPost(
-  user: User,
+  _user: User,
   payload: PostSavePayload,
   existingArticle?: Article | null,
 ): Promise<string> {
@@ -1620,195 +1920,79 @@ export async function saveAdminPost(
   if (payload.status !== 'draft' && countReadableWords(rawContent) === 0) {
     throw new Error('Add readable article text before publishing or scheduling. An image alone is not an article body.');
   }
-  const cleanedBody = cleanArticleBodyHtml(rawContent, cleanTitle, payload.featuredImageAlt);
-  const cleanContent = cleanedBody.slice(0, BLUEPRINT_LIMITS.contentMaxLength) || '<p></p>';
-
-  const newTagsToCreate: { ref: ReturnType<typeof doc>; name: string; slug: string }[] = [];
-  const existingSplitTags = normalizeTagList(payload.tagNames, payload.tagSlugs);
-  const tagSlugs = existingSplitTags.map((t) => t.slug);
-  const tagNames = existingSplitTags.map((t) => t.name);
-
-  for (const splitTag of normalizeTagList(payload.newTagNames || [], [])) {
-    const tName = splitTag.name.trim().slice(0, BLUEPRINT_LIMITS.tagNameMaxLength);
-    if (!tName) continue;
-    const tSlug = slugify(tName, BLUEPRINT_LIMITS.taxonomySlugMaxLength);
-    if (!tagSlugs.includes(tSlug) && tagSlugs.length < BLUEPRINT_LIMITS.maxTagsPerPost) {
-      tagSlugs.push(tSlug);
-      tagNames.push(tName);
-      const tagRef = doc(db, 'tags', tSlug);
-      const existingTag = await getDoc(tagRef);
-      if (!existingTag.exists()) {
-        newTagsToCreate.push({ ref: tagRef, name: tName, slug: tSlug });
-      }
-    }
-  }
-
-  const now = Date.now();
-  let trendingStartedAtMs = existingArticle?.trendingStartedAtMs || 0;
-  let trendingExpiresAtMs = existingArticle?.trendingExpiresAtMs || 0;
-
-  if (payload.isTrending) {
-    if (payload.trendingStartedAt) {
-      const parsed = new Date(payload.trendingStartedAt).getTime();
-      if (!Number.isNaN(parsed) && parsed > 0) {
-        trendingStartedAtMs = parsed;
-        trendingExpiresAtMs = parsed + TEN_DAYS_MS;
-      }
-    } else if (!existingArticle?.isTrendingActive) {
-      trendingStartedAtMs = now;
-      trendingExpiresAtMs = now + TEN_DAYS_MS;
-    }
-  } else {
-    trendingStartedAtMs = 0;
-    trendingExpiresAtMs = 0;
-  }
-
-  let scheduledForMs = 0;
-  if (payload.status === 'scheduled' && payload.scheduledFor) {
-    const parsed = new Date(payload.scheduledFor).getTime();
-    if (!Number.isNaN(parsed) && parsed > 0) scheduledForMs = parsed;
-  }
-
-  let publishedAtMs = existingArticle?.publishedAtMs || 0;
-  if (payload.status === 'published' && publishedAtMs === 0) {
-    publishedAtMs = now;
-  }
-
-  let preservedViewsCount = Math.max(0, Math.floor(existingArticle?.viewsCount || 0));
-  if (existingArticle) {
-    try {
-      const currentRef = doc(db, 'posts', existingArticle.id);
-      const currentSnap = await getDocFromServer(currentRef).catch(() => getDoc(currentRef));
-      if (currentSnap.exists()) {
-        const currentData = currentSnap.data() as {
-          viewsCount?: unknown;
-        };
-        const latestViews = Number(currentData.viewsCount || 0);
-        if (Number.isFinite(latestViews) && latestViews > preservedViewsCount) {
-          preservedViewsCount = Math.floor(latestViews);
-        }
-      }
-    } catch {
-      // Fall back to existingArticle values if live read fails
-    }
-  }
 
   const rawAuthorName = payload.authorName.trim().slice(0, BLUEPRINT_LIMITS.displayNameMaxLength);
   const cleanAuthorName = isGenericAdminAuthor(rawAuthorName)
     ? DEFAULT_PUBLIC_AUTHOR.name
     : rawAuthorName;
-  const cleanAuthorBio = (payload.authorBio || '')
-    .trim()
-    .slice(0, BLUEPRINT_LIMITS.authorBioMaxLength);
-  const cleanAuthorPhoto = '';
   const cleanAlt = (
     cleanImageCaption(payload.featuredImageAlt) ||
     payload.featuredImageAlt.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()
   ).slice(0, BLUEPRINT_LIMITS.altMaxLength);
 
-  const normalizedFields = {
-    title: cleanTitle,
-    slug: cleanSlug,
-    excerpt: payload.excerpt.trim().slice(0, BLUEPRINT_LIMITS.excerptMaxLength),
-    content: cleanContent,
-    featuredImage: payload.featuredImage.trim().slice(0, BLUEPRINT_LIMITS.urlMaxLength),
-    featuredImageAlt: cleanAlt,
-    categorySlug: payload.categorySlug.trim().slice(0, BLUEPRINT_LIMITS.taxonomySlugMaxLength),
-    categoryName: payload.categoryName.trim().slice(0, BLUEPRINT_LIMITS.categoryNameMaxLength),
-    tagSlugs: tagSlugs.slice(0, BLUEPRINT_LIMITS.maxTagsPerPost),
-    tagNames: tagNames.slice(0, BLUEPRINT_LIMITS.maxTagsPerPost),
-    authorName: cleanAuthorName,
-    authorEmail: PUBLIC_EDITORIAL_EMAIL,
-    ...(cleanAuthorBio ? { authorBio: cleanAuthorBio } : {}),
-    ...(cleanAuthorPhoto ? { authorPhoto: cleanAuthorPhoto } : {}),
-    status: payload.status,
-    isTrending: Boolean(payload.isTrending),
-    trendingStartedAtMs: Math.max(0, Math.floor(trendingStartedAtMs)),
-    trendingExpiresAtMs: Math.max(0, Math.floor(trendingExpiresAtMs)),
-    isBreaking: Boolean(payload.isBreaking),
-    isFeatured: Boolean(payload.isFeatured),
-    editorsChoice: Boolean(payload.editorsChoice),
-    seoTitle: payload.seoTitle.trim().slice(0, BLUEPRINT_LIMITS.seoTitleMaxLength),
-    seoDescription: payload.seoDescription.trim().slice(0, BLUEPRINT_LIMITS.seoDescMaxLength),
-    readingTimeMinutes: estimateReadingTimeMinutes(cleanContent),
-    viewsCount: preservedViewsCount,
-    scheduledForMs: Math.max(0, Math.floor(scheduledForMs)),
-    publishedAtMs: Math.max(0, Math.floor(publishedAtMs)),
-  };
+  const response = await fetchWithAdminAuth('/api/admin/posts', {
+    method: 'POST',
+    body: JSON.stringify({
+      id: cleanSlug,
+      originalId: existingArticle?.id || '',
+      title: cleanTitle,
+      slug: cleanSlug,
+      excerpt: payload.excerpt.trim().slice(0, BLUEPRINT_LIMITS.excerptMaxLength),
+      content: rawContent.slice(0, BLUEPRINT_LIMITS.contentMaxLength),
+      featuredImage: payload.featuredImage.trim().slice(0, BLUEPRINT_LIMITS.urlMaxLength),
+      featuredImageAlt: cleanAlt,
+      categorySlug: payload.categorySlug.trim().slice(0, BLUEPRINT_LIMITS.taxonomySlugMaxLength),
+      categoryName: payload.categoryName.trim().slice(0, BLUEPRINT_LIMITS.categoryNameMaxLength),
+      tagSlugs: payload.tagSlugs.slice(0, BLUEPRINT_LIMITS.maxTagsPerPost),
+      tagNames: payload.tagNames.slice(0, BLUEPRINT_LIMITS.maxTagsPerPost),
+      newTagNames: payload.newTagNames || [],
+      authorName: cleanAuthorName,
+      authorBio: (payload.authorBio || '').trim().slice(0, BLUEPRINT_LIMITS.authorBioMaxLength),
+      authorPhoto: (payload.authorPhoto || '').trim().slice(0, BLUEPRINT_LIMITS.urlMaxLength),
+      status: payload.status,
+      isTrending: Boolean(payload.isTrending),
+      trendingStartedAt: payload.trendingStartedAt ?? null,
+      trendingStartedAtMs: existingArticle?.trendingStartedAtMs || 0,
+      trendingExpiresAtMs: existingArticle?.trendingExpiresAtMs || 0,
+      isBreaking: Boolean(payload.isBreaking),
+      isFeatured: Boolean(payload.isFeatured),
+      editorsChoice: Boolean(payload.editorsChoice),
+      seoTitle: payload.seoTitle.trim().slice(0, BLUEPRINT_LIMITS.seoTitleMaxLength),
+      seoDescription: payload.seoDescription.trim().slice(0, BLUEPRINT_LIMITS.seoDescMaxLength),
+      scheduledFor: payload.scheduledFor ?? null,
+      publishedAtMs: existingArticle?.publishedAtMs || 0,
+      viewsCount: existingArticle?.viewsCount || 0,
+      createdAt: existingArticle?.createdAt || null,
+    }),
+  });
 
-  if (existingArticle && existingArticle.id === cleanSlug) {
-    const path = `posts/${cleanSlug}`;
-    try {
-      const batch = writeBatch(db);
-      for (const t of newTagsToCreate) {
-        batch.set(t.ref, {
-          name: t.name,
-          slug: t.slug,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      batch.update(doc(db, 'posts', cleanSlug), {
-        ...normalizedFields,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-      invalidatePublishedPostsCache();
-      if (newTagsToCreate.length > 0) invalidateTagsCache();
-      return cleanSlug;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
-    }
-  } else {
-    const path = `posts/${cleanSlug}`;
-    try {
-      const existingCheck = await getDoc(doc(db, 'posts', cleanSlug));
-      if (existingCheck.exists() && existingArticle?.id !== cleanSlug) {
-        throw new Error(`An article with slug "${cleanSlug}" already exists.`);
-      }
-      const batch = writeBatch(db);
-      for (const t of newTagsToCreate) {
-        batch.set(t.ref, {
-          name: t.name,
-          slug: t.slug,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      // firestore.rules requires incoming().authorUid == request.auth.uid and
-      // incoming().createdAt == request.time on create. Both set + delete execute
-      // atomically inside this writeBatch so a rename never leaves duplicate posts.
-      batch.set(doc(db, 'posts', cleanSlug), {
-        ...normalizedFields,
-        authorUid: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      if (existingArticle && existingArticle.id !== cleanSlug) {
-        batch.delete(doc(db, 'posts', existingArticle.id));
-      }
-      await batch.commit();
-      invalidatePublishedPostsCache();
-      if (newTagsToCreate.length > 0) invalidateTagsCache();
-      return cleanSlug;
-    } catch (error) {
-      if (error instanceof Error && error.message.includes('already exists')) {
-        throw error;
-      }
-      handleFirestoreError(error, OperationType.CREATE, path);
-    }
+  const data = (await response.json().catch(() => ({}))) as {
+    slug?: string;
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || `Unable to save article in Supabase (HTTP ${response.status}).`);
   }
+
+  invalidatePublishedPostsCache();
+  if (payload.newTagNames && payload.newTagNames.length > 0) {
+    invalidateTagsCache();
+  }
+  return data.slug || cleanSlug;
 }
 
 export async function deleteAdminPost(postId: string): Promise<void> {
   await assertFirebaseAdminWrite();
-  const path = `posts/${postId}`;
-  try {
-    await deleteDoc(doc(db, 'posts', postId));
-    invalidatePublishedPostsCache();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+  const cleanId = postId.trim();
+  if (!cleanId) throw new Error('Article ID is required.');
+  const response = await fetchWithAdminAuth(`/api/admin/posts/${encodeURIComponent(cleanId)}`, {
+    method: 'DELETE',
+  });
+  const data = (await response.json().catch(() => ({}))) as { error?: string };
+  if (!response.ok) {
+    throw new Error(data.error || `Unable to delete article from Supabase (HTTP ${response.status}).`);
   }
+  invalidatePublishedPostsCache();
 }
 
 export async function updateTrendingControl(
@@ -1817,34 +2001,49 @@ export async function updateTrendingControl(
   days = 10,
 ): Promise<void> {
   await assertFirebaseAdminWrite();
-  const path = `posts/${post.id}`;
-  const now = Date.now();
-  let isTrending = true;
-  let trendingStartedAtMs = post.trendingStartedAtMs || now;
-  let trendingExpiresAtMs = post.trendingExpiresAtMs || now + TEN_DAYS_MS;
-
-  if (action === 'activate') {
-    trendingStartedAtMs = now;
-    trendingExpiresAtMs = now + TEN_DAYS_MS;
-  } else if (action === 'extend') {
-    const baseMs = trendingExpiresAtMs > now ? trendingExpiresAtMs : now;
-    trendingExpiresAtMs = baseMs + Math.max(1, days) * DAY_MS;
-  } else {
-    isTrending = false;
-    trendingExpiresAtMs = now;
+  const response = await fetchWithAdminAuth(
+    `/api/admin/posts/${encodeURIComponent(post.id)}/trending`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        action,
+        days,
+        existingPostFallback: {
+          id: post.id,
+          title: post.title,
+          slug: post.slug,
+          excerpt: post.excerpt,
+          content: post.content,
+          featuredImage: post.featuredImage,
+          featuredImageAlt: post.featuredImageAlt,
+          categorySlug: post.categorySlug,
+          categoryName: post.categoryName,
+          tagSlugs: post.tags.map((t) => t.slug),
+          tagNames: post.tags.map((t) => t.name),
+          authorName: post.authorName,
+          authorBio: post.authorBio,
+          status: post.status,
+          isTrending: post.isTrending,
+          trendingStartedAtMs: post.trendingStartedAtMs,
+          trendingExpiresAtMs: post.trendingExpiresAtMs,
+          isBreaking: post.isBreaking,
+          isFeatured: post.isFeatured,
+          editorsChoice: post.editorsChoice,
+          seoTitle: post.seoTitle,
+          seoDescription: post.seoDescription,
+          scheduledForMs: post.scheduledForMs,
+          publishedAtMs: post.publishedAtMs,
+          viewsCount: post.viewsCount,
+          createdAt: post.createdAt,
+        },
+      }),
+    },
+  );
+  const data = (await response.json().catch(() => ({}))) as { error?: string };
+  if (!response.ok) {
+    throw new Error(data.error || `Unable to update trending status (HTTP ${response.status}).`);
   }
-
-  try {
-    await updateDoc(doc(db, 'posts', post.id), {
-      isTrending,
-      trendingStartedAtMs: Math.max(0, Math.floor(trendingStartedAtMs)),
-      trendingExpiresAtMs: Math.max(0, Math.floor(trendingExpiresAtMs)),
-      updatedAt: serverTimestamp(),
-    });
-    invalidatePublishedPostsCache();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  invalidatePublishedPostsCache();
 }
 
 export async function getAdminCategories(): Promise<Category[]> {
@@ -2092,31 +2291,73 @@ export async function getAdminMedia(): Promise<MediaItem[]> {
   if (!isFirebaseAdminActive()) {
     return [];
   }
-  try {
-    const docs = await fetchAllDocs('media');
-    return docs
-      .map((d) => {
-        const data = d.data() as Omit<MediaItem, 'id' | 'createdAt'> & { createdAt?: unknown };
-        return {
-          id: d.id,
-          filename: data.filename,
-          mimeType: data.mimeType,
-          url: data.url,
-          driveFileId: data.driveFileId,
-          altText: data.altText,
-          caption: data.caption,
-          ownerUid: data.ownerUid,
-          createdAt: new Date(toTimestampMs(data.createdAt)).toISOString(),
-        };
-      })
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'media');
+  const [supaRes, firestoreRes] = await Promise.allSettled([
+    isBrowserHttpRuntime()
+      ? fetchWithAdminAuth('/api/admin/media?limit=250', { method: 'GET' })
+      : Promise.resolve(null),
+    fetchAllDocs('media'),
+  ]);
+
+  const byKey = new Map<string, MediaItem>();
+  let anySucceeded = false;
+
+  if (firestoreRes.status === 'fulfilled') {
+    anySucceeded = true;
+    for (const d of firestoreRes.value) {
+      const data = d.data() as Omit<MediaItem, 'id' | 'createdAt'> & { createdAt?: unknown };
+      const item: MediaItem = {
+        id: d.id,
+        filename: data.filename,
+        mimeType: data.mimeType,
+        url: data.url,
+        driveFileId: data.driveFileId,
+        altText: data.altText,
+        caption: data.caption,
+        ownerUid: data.ownerUid,
+        createdAt: new Date(toTimestampMs(data.createdAt)).toISOString(),
+      };
+      byKey.set(item.url || item.id, item);
+    }
   }
+
+  if (supaRes.status === 'fulfilled' && supaRes.value && supaRes.value.ok) {
+    const data = (await supaRes.value.json().catch(() => ({}))) as {
+      rows?: Array<Record<string, unknown>>;
+    };
+    if (Array.isArray(data.rows)) {
+      anySucceeded = true;
+      for (const row of data.rows) {
+        const url = typeof row.url === 'string' ? row.url : '';
+        const id = typeof row.id === 'string' ? row.id : url;
+        if (!id || !url) continue;
+        byKey.set(url || id, {
+          id,
+          filename: typeof row.filename === 'string' ? row.filename : 'image.jpg',
+          mimeType: typeof row.mime_type === 'string' ? row.mime_type : 'image/jpeg',
+          url,
+          altText: typeof row.alt_text === 'string' ? row.alt_text : '',
+          caption: typeof row.caption === 'string' ? row.caption : '',
+          ownerUid: typeof row.owner_uid === 'string' ? row.owner_uid : '',
+          createdAt:
+            typeof row.created_at === 'string'
+              ? row.created_at
+              : new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  if (!anySucceeded && firestoreRes.status === 'rejected') {
+    handleFirestoreError(firestoreRes.reason, OperationType.LIST, 'media');
+  }
+
+  return Array.from(byKey.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
 }
 
 export async function addAdminMediaAsset(
-  user: User,
+  _user: User,
   input: {
     filename: string;
     mimeType?: string;
@@ -2131,35 +2372,42 @@ export async function addAdminMediaAsset(
   if (!cleanUrl || !/^(https?:\/\/|\/)/i.test(cleanUrl)) {
     throw new Error('Image URL must start with https://, http://, or /.');
   }
-  const id = toSafeId(`media-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
-  const payload: Record<string, unknown> = {
-    filename: input.filename.trim().slice(0, 240) || 'image.jpg',
-    mimeType: (input.mimeType?.trim() || 'image/jpeg').slice(0, 120),
-    url: cleanUrl,
-    altText: input.altText.trim().slice(0, 300),
-    caption: (input.caption || '').trim().slice(0, 300),
-    ownerUid: user.uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  if (input.driveFileId) {
-    payload.driveFileId = input.driveFileId.slice(0, 200);
-  }
 
-  try {
-    await setDoc(doc(db, 'media', id), payload);
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `media/${id}`);
+  const response = await fetchWithAdminAuth('/api/admin/media', {
+    method: 'POST',
+    body: JSON.stringify({
+      filename: input.filename.trim().slice(0, 240) || 'image.jpg',
+      mimeType: (input.mimeType?.trim() || 'image/jpeg').slice(0, 120),
+      url: cleanUrl,
+      altText: input.altText.trim().slice(0, 300),
+      caption: (input.caption || '').trim().slice(0, 300),
+    }),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    id?: string;
+    error?: string;
+  };
+  if (!response.ok || !data.id) {
+    throw new Error(data.error || `Unable to save media asset to Supabase (HTTP ${response.status}).`);
   }
+  return data.id;
 }
 
 export async function deleteAdminMediaAsset(mediaId: string): Promise<void> {
   await assertFirebaseAdminWrite();
-  try {
-    await deleteDoc(doc(db, 'media', mediaId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `media/${mediaId}`);
+  const response = await fetchWithAdminAuth(`/api/admin/media/${encodeURIComponent(mediaId)}`, {
+    method: 'DELETE',
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    deletedAssetRow?: boolean;
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || `Unable to delete media asset (HTTP ${response.status}).`);
+  }
+  // If this asset existed only in legacy Firestore media metadata, remove the legacy entry cleanly.
+  if (!data.deletedAssetRow) {
+    await deleteDoc(doc(db, 'media', mediaId)).catch(() => {});
   }
 }
 

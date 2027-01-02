@@ -175,11 +175,11 @@ export function SeoHead(props: SeoHeadProps) {
     canonicalEl.setAttribute('href', resolvedSeo.canonicalUrl);
 
     const normalizedPathname = window.location.pathname.replace(/\/+$/, '') || '/';
-    const shouldNoIndex =
-      Boolean(resolvedSeo.noIndex) ||
+    const isAdminRoute =
       resolvedSeo.canonicalPath === '/admin' ||
       normalizedPathname === '/admin' ||
       normalizedPathname.startsWith('/admin/');
+    const shouldNoIndex = Boolean(resolvedSeo.noIndex) || Boolean(resolvedSeo.robotsContent) || isAdminRoute;
     let robotsEl = document.head.querySelector('meta[name="robots"]') as HTMLMetaElement | null;
     if (shouldNoIndex) {
       if (!robotsEl) {
@@ -187,7 +187,7 @@ export function SeoHead(props: SeoHeadProps) {
         robotsEl.name = 'robots';
         document.head.appendChild(robotsEl);
       }
-      robotsEl.content = 'noindex,follow';
+      robotsEl.content = resolvedSeo.robotsContent || (isAdminRoute ? 'noindex, nofollow' : 'noindex, follow');
     } else {
       robotsEl?.remove();
     }
@@ -226,6 +226,7 @@ export function SeoHead(props: SeoHeadProps) {
     resolvedSeo.section,
     resolvedSeo.author,
     resolvedSeo.noIndex,
+    resolvedSeo.robotsContent,
     serializedTags,
     serializedSchema,
   ]);

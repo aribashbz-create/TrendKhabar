@@ -5,6 +5,7 @@ export interface Category {
   description: string;
   displayOrder: number;
   createdAt?: string;
+  postCount?: number;
 }
 
 export interface Tag {
@@ -128,6 +129,7 @@ export interface BootstrapData {
   categories: Category[];
   breaking: Article[];
   activeSponsors?: SponsorBanner[];
+  latestPublishedAtMs?: number;
 }
 
 export interface HomeData {
@@ -393,6 +395,17 @@ export interface GscSearchAnalyticsSnapshot {
   topPages: Array<{
     page: string;
     path: string;
+    clicks: number;
+    impressions: number;
+    ctr: number;
+    position: number;
+  }>;
+  /** Search-demand intersections by exact query, landing page and country. */
+  queryPageRows: Array<{
+    query: string;
+    page: string;
+    path: string;
+    country: string;
     clicks: number;
     impressions: number;
     ctr: number;

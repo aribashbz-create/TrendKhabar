@@ -173,40 +173,41 @@ export function extractInternalLinksFromHtml(html: string): ExtractedInternalLin
   return results;
 }
 
-function scoreRelatedCandidate(target: Article, candidate: Article): number {
+/**
+ * Returns only genuinely related articles, in a stable order:
+ *   1. Same-category articles, ranked by tags, keyword overlap, then recency.
+ *   2. Cross-category articles only when they share a topic tag or at least
+ *      two meaningful keywords with the current article.
+ * Never pads the section with unrelated recent posts just to reach a count.
+ * Deterministic across SSR and client hydration.
+ */
+function scoreRelatedCandidate(source: Article, candidate: Article): number {
+  const sourceCatSlug = (source.categorySlug || source.category?.slug || '').trim().toLowerCase();
+  const sourceCatName = (source.categoryName || source.category?.name || '').trim().toLowerCase();
+  const candCatSlug = (candidate.categorySlug || candidate.category?.slug || '').trim().toLowerCase();
+  const candCatName = (candidate.categoryName || candidate.category?.name || '').trim().toLowerCase();
   let score = 0;
-  if (target.categorySlug && candidate.categorySlug === target.categorySlug) {
-    score += 30;
+  if (
+    (sourceCatSlug && candCatSlug && candCatSlug === sourceCatSlug) ||
+    (sourceCatName && candCatName && candCatName === sourceCatName)
+  ) {
+    score += 40;
   }
-
-  const clusterNeighbors = RELATED_CATEGORY_CLUSTERS[target.categorySlug] || [];
-  const clusterIdx = clusterNeighbors.indexOf(candidate.categorySlug);
-  if (clusterIdx !== -1) {
-    score += Math.max(4, 12 - clusterIdx * 2);
+  const sourceTags = new Set(source.tags.map((t) => t.slug.toLowerCase()));
+  if (sourceTags.size > 0) {
+    const sharedTags = candidate.tags.filter((t) => sourceTags.has(t.slug.toLowerCase())).length;
+    score += sharedTags * 15;
   }
-
-  const targetTags = new Set(target.tags.map((t) => t.slug));
-  const sharedTags = candidate.tags.filter((t) => targetTags.has(t.slug)).length;
-  score += sharedTags * 10;
-
-  const targetKw = extractKeywords(`${target.title} ${target.excerpt}`);
+  const sourceKw = extractKeywords(`${source.title} ${source.excerpt}`);
   const candKw = extractKeywords(`${candidate.title} ${candidate.excerpt}`);
   let kwOverlap = 0;
   for (const w of candKw) {
-    if (targetKw.has(w)) kwOverlap += 1;
+    if (sourceKw.has(w)) kwOverlap += 1;
   }
-  score += Math.min(18, kwOverlap * 3);
-
-  if (candidate.isTrendingActive) score += 2;
-  if (candidate.isFeatured || candidate.editorsChoice) score += 1;
+  score += Math.min(20, kwOverlap * 4);
   return score;
 }
 
-/**
- * Guarantees every article receives at least `minCount` related published articles
- * (or all available published sibling articles when fewer than minCount + 1 exist).
- * Deterministic across SSR and client hydration.
- */
 export function buildGuaranteedRelatedArticles(
   target: Article,
   published: Article[],
@@ -216,25 +217,90 @@ export function buildGuaranteedRelatedArticles(
   const candidates = published.filter((a) => a.id !== target.id && a.slug !== target.slug);
   if (candidates.length === 0) return [];
 
-  const ranked = candidates
-    .map((candidate) => ({
-      article: candidate,
-      score: scoreRelatedCandidate(target, candidate),
-    }))
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return b.article.publishedAtMs - a.article.publishedAtMs;
-    })
-    .map((entry) => entry.article);
+  const targetCatSlug = (target.categorySlug || target.category?.slug || '').trim().toLowerCase();
+  const targetCatName = (target.categoryName || target.category?.name || '').trim().toLowerCase();
+  const targetTags = new Set(target.tags.map((t) => t.slug.toLowerCase()));
+  const targetKw = extractKeywords(`${target.title} ${target.excerpt}`);
 
-  const count = Math.min(ranked.length, Math.max(minCount, maxCount));
-  return ranked.slice(0, count);
+  const computeRelevance = (candidate: Article) => {
+    const candCatSlug = (candidate.categorySlug || candidate.category?.slug || '').trim().toLowerCase();
+    const candCatName = (candidate.categoryName || candidate.category?.name || '').trim().toLowerCase();
+    const isSameCategory = Boolean(
+      (targetCatSlug && candCatSlug && candCatSlug === targetCatSlug) ||
+        (targetCatName && candCatName && candCatName === targetCatName),
+    );
+    const sharedTags =
+      targetTags.size > 0
+        ? candidate.tags.filter((t) => targetTags.has(t.slug.toLowerCase())).length
+        : 0;
+    const candKw = extractKeywords(`${candidate.title} ${candidate.excerpt}`);
+    let kwOverlap = 0;
+    for (const w of candKw) {
+      if (targetKw.has(w)) kwOverlap += 1;
+    }
+    return {
+      article: candidate,
+      isSameCategory,
+      sharedTags,
+      kwOverlap,
+      score: sharedTags * 15 + Math.min(20, kwOverlap * 4),
+    };
+  };
+
+  const sortBucket = (
+    list: ReturnType<typeof computeRelevance>[],
+  ): Article[] =>
+    list
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        return b.article.publishedAtMs - a.article.publishedAtMs;
+      })
+      .map((entry) => entry.article);
+
+  const scored = candidates.map(computeRelevance);
+  const sameCategory = sortBucket(scored.filter((s) => s.isSameCategory));
+  const desiredMax = Math.max(minCount, maxCount);
+
+  if (sameCategory.length >= desiredMax) {
+    return sameCategory.slice(0, desiredMax);
+  }
+
+  const result: Article[] = [...sameCategory];
+  const seenIds = new Set(result.map((a) => a.id));
+
+  if (result.length < minCount) {
+    const matchingTags = sortBucket(
+      scored.filter((s) => !s.isSameCategory && s.sharedTags > 0 && !seenIds.has(s.article.id)),
+    );
+    for (const art of matchingTags) {
+      result.push(art);
+      seenIds.add(art.id);
+      if (result.length >= desiredMax) break;
+    }
+  }
+
+  if (result.length < minCount) {
+    const relevantCrossCategory = sortBucket(
+      scored.filter(
+        (s) =>
+          !s.isSameCategory &&
+          !seenIds.has(s.article.id) &&
+          (s.sharedTags > 0 || s.kwOverlap >= 2),
+      ),
+    );
+    for (const art of relevantCrossCategory) {
+      result.push(art);
+      seenIds.add(art.id);
+      if (result.length >= desiredMax) break;
+    }
+  }
+
+  return result.slice(0, desiredMax);
 }
 
 /**
- * Selects up to `limit` related or underlinked category desks for an article page,
- * ensuring every category page (including desks with zero current dispatches) receives
- * contextual incoming internal links with descriptive anchor text.
+ * Selects up to `limit` related active category desks for an article page.
+ * Empty categories (0 published posts) are strictly excluded to prevent thin-page crawl waste.
  */
 export function selectContextualCategoryDesks(
   currentCategorySlug: string,
@@ -246,35 +312,38 @@ export function selectContextualCategoryDesks(
 
   const articleCountByCategory = new Map<string, number>();
   for (const art of allPublished) {
-    if (art.categorySlug) {
-      articleCountByCategory.set(
-        art.categorySlug,
-        (articleCountByCategory.get(art.categorySlug) || 0) + 1,
-      );
+    const slug = (art.categorySlug || art.category?.slug || '').trim().toLowerCase();
+    if (slug) {
+      articleCountByCategory.set(slug, (articleCountByCategory.get(slug) || 0) + 1);
     }
   }
 
+  const activeCategories = allCategories.filter((cat) => {
+    if (typeof cat.postCount === 'number') {
+      return cat.postCount > 0;
+    }
+    return (articleCountByCategory.get(cat.slug.toLowerCase()) || 0) > 0;
+  });
+
+  if (activeCategories.length === 0) return [];
+
   const neighbors = RELATED_CATEGORY_CLUSTERS[currentCategorySlug] || [];
-  const ranked = allCategories
+  const ranked = activeCategories
     .map((cat) => {
       const nIdx = neighbors.indexOf(cat.slug);
-      const count = articleCountByCategory.get(cat.slug) || 0;
       let score = 0;
       if (cat.slug === currentCategorySlug) score += 25;
       if (nIdx !== -1) score += 20 - nIdx * 3;
-      if (count === 0) score += 14; // Prioritize underlinked / empty category desks
       score += Math.max(0, 12 - (cat.displayOrder || 0));
-      return { category: cat, score, isClusterMatch: nIdx !== -1, isEmpty: count === 0 };
+      return { category: cat, score };
     })
     .sort((a, b) => b.score - a.score || a.category.displayOrder - b.category.displayOrder)
     .slice(0, limit);
 
-  return ranked.map(({ category, isEmpty }) => ({
+  return ranked.map(({ category }) => ({
     category,
     descriptiveAnchor: `${category.name} news coverage and desk reports`,
-    reason: isEmpty
-      ? `Connects readers to our ${category.name} editorial desk.`
-      : `Related reporting from the ${category.name} coverage desk.`,
+    reason: `Related reporting from the ${category.name} coverage desk.`,
   }));
 }
 
@@ -372,7 +441,7 @@ export function buildContextualProseLinksHtml(
           ? `${deskAnchors[0]} and ${deskAnchors[1]}`
           : `${deskAnchors.slice(0, -1).join(', ')}, and ${deskAnchors[deskAnchors.length - 1]}`;
     lines.push(
-      `<p>Continue following developing stories across our ${joinedDesks}, or browse our <a href="/trending">10-day trending investigations index</a>.</p>`,
+      `<p>Continue following developing stories across our ${joinedDesks}, or browse our <a href="/latest">latest published dispatches</a>.</p>`,
     );
   }
 

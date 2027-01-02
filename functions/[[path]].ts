@@ -11,6 +11,7 @@ import {
   buildRssXml,
   buildSitemapXml,
   buildTemporaryUnavailableHtml,
+  clearDeletedSlug,
   createNewsletterSignupDoc,
   createPendingCommentDoc,
   fetchUploadedImageDoc,
@@ -21,9 +22,11 @@ import {
   injectFallbackCanonicalIntoHtml,
   injectSeoIntoHtml,
   invalidateSeoSnapshotCache,
+  markSlugDeleted,
   resolveRouteHttpStatus,
   routeExistsInSnapshot,
   setCachedSsrHtml,
+  snapshotToArticles,
   verifyAuthorizedFirebaseAdminBearer,
 } from '../server/seoService.ts';
 import {
@@ -43,10 +46,21 @@ import {
 import {
   ADMIN_READABLE_TABLES,
   SupabaseAdapterError,
+  addCutoverMediaAsset,
   createSupabaseParallelAdapter,
+  deleteCutoverMediaAsset,
+  deleteCutoverPost,
+  getCutoverUploadedImageById,
+  incrementCutoverArticleView,
+  listCutoverMediaAssets,
+  listCutoverPosts,
   resolveSupabaseStatusPayload,
+  updateCutoverTrending,
+  uploadCutoverMediaToStorage,
+  upsertCutoverPost,
   verifyFirebaseIdTokenFromHeader,
   type AdminReadableSupabaseTable,
+  type CutoverPostSaveInput,
   type SupabaseEnvMap,
 } from '../server/supabaseAdapter.ts';
 import {
@@ -68,7 +82,7 @@ const securityHeaders = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'accelerometer=(), autoplay=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()',
-  'Content-Security-Policy-Report-Only': "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://firebasestorage.googleapis.com; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://firebasestorage.googleapis.com https://www.googleapis.com https://oauth2.googleapis.com https://analyticsdata.googleapis.com https://www.google-analytics.com https://region1.google-analytics.com https://searchconsole.googleapis.com; frame-src 'self' https://www.googletagmanager.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://accounts.google.com; frame-ancestors 'self'; form-action 'self' https://accounts.google.com; media-src 'self' blob: data:; worker-src 'self' blob:; upgrade-insecure-requests",
+  'Content-Security-Policy-Report-Only': "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://firebasestorage.googleapis.com https://*.supabase.co; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://firebasestorage.googleapis.com https://www.googleapis.com https://oauth2.googleapis.com https://analyticsdata.googleapis.com https://www.google-analytics.com https://region1.google-analytics.com https://searchconsole.googleapis.com; frame-src 'self' https://www.googletagmanager.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://accounts.google.com; frame-ancestors 'self'; form-action 'self' https://accounts.google.com; media-src 'self' blob: data:; worker-src 'self' blob:; upgrade-insecure-requests",
 };
 
 function getDefaultEdgeCache(): Cache | null {
@@ -234,6 +248,7 @@ function json(data: unknown, status = 200, headers?: HeadersInit): Response {
 interface CronSyncRunResult {
   ok: true;
   syncedAtMs: number;
+  promotedScheduledCount: number;
   articlesInspected: number;
   sitemapSubmission: { status: string; skippedDuplicate: boolean; message: string };
   sitemapHealth: SitemapHealthReport;
@@ -413,6 +428,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
     pathname.startsWith('/api/admin/ga4/') ||
     pathname.startsWith('/api/admin/gsc/');
   const env = needsGoogleEnv ? (await resolveRuntimeEnvMap(context.env)) ?? {} : {};
+  const supabaseEnv = (context.env || {}) as SupabaseEnvMap;
   const baseUrl = getBaseUrl(request, context.env);
 
   if (pathname === '/api/seo/invalidate-cache' && request.method === 'POST') {
@@ -441,7 +457,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
     const shouldSubmitGsc = url.searchParams.get('submitGsc') === '1' || Boolean(body.submitGsc);
     if (shouldSubmitGsc) {
       try {
-        const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter).catch(() => null);
+        const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv }).catch(() => null);
         const trigger = typeof body.trigger === 'string' ? body.trigger : 'cache-invalidation';
         const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
         await appendSitemapSubmissionLog(entry, {
@@ -497,7 +513,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
         edgeGen,
         context.waitUntil?.bind(context),
       );
-      const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter);
+      const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv });
       const report = await runFullSeoSync({
         baseUrl,
         articles: snap.posts,
@@ -554,7 +570,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
         nextEdgeGen,
         context.waitUntil?.bind(context),
       );
-      const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter).catch(() => null);
+      const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv }).catch(() => null);
       const body = parsedBody.data as { trigger?: unknown };
       const trigger = typeof body.trigger === 'string' ? body.trigger : 'manual';
       const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
@@ -604,14 +620,21 @@ async function handleApi(context: PagesContext): Promise<Response> {
             ? body.article.slug
             : '';
       const cleanSlug = rawSlug.trim().toLowerCase();
-      if (edgeCache && cleanSlug) {
-        const goneCacheUrl = `${url.origin}/__tk_internal_cache/gone/${encodeURIComponent(cleanSlug)}`;
+      if (cleanSlug) {
         if (action === 'delete') {
-          await edgeCache
-            .put(goneCacheUrl, new Response('1', { status: 200, headers: { 'Cache-Control': 'public, max-age=2592000' } }))
-            .catch(() => {});
+          markSlugDeleted(cleanSlug);
         } else {
-          await edgeCache.delete(goneCacheUrl).catch(() => {});
+          clearDeletedSlug(cleanSlug);
+        }
+        if (edgeCache) {
+          const goneCacheUrl = `${url.origin}/__tk_internal_cache/gone/${encodeURIComponent(cleanSlug)}`;
+          if (action === 'delete') {
+            await edgeCache
+              .put(goneCacheUrl, new Response('1', { status: 200, headers: { 'Cache-Control': 'public, max-age=2592000' } }))
+              .catch(() => {});
+          } else {
+            await edgeCache.delete(goneCacheUrl).catch(() => {});
+          }
         }
       }
       const result = await executePublishingSeoWorkflow({
@@ -648,7 +671,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
         nextEdgeGen,
         context.waitUntil?.bind(context),
       );
-      const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter);
+      const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv });
       const sitemapHealth = auditXmlSitemapsAndRobots(baseUrl, snap);
       const authOpts = {
         adminBearerHeader: request.headers.get('Authorization') || undefined,
@@ -710,6 +733,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
       return {
         ok: true,
         syncedAtMs: result.syncedAtMs,
+        promotedScheduledCount: result.promotedScheduledCount,
         articlesInspected: result.articlesInspected,
         sitemapSubmission: result.sitemapSubmission,
         sitemapHealth: result.sitemapHealth,
@@ -816,7 +840,312 @@ async function handleApi(context: PagesContext): Promise<Response> {
   if (pathname.startsWith('/api/admin/indexing')) {
     return json({ error: 'Google Indexing API does not support ordinary news articles. Use XML sitemaps and Search Console crawling.' }, 410);
   }
-  const supabaseEnv = (context.env || {}) as SupabaseEnvMap;
+  if (pathname === '/api/public/posts' && request.method === 'GET') {
+    const edgeCache = getDefaultEdgeCache();
+    const edgeGen = await getEdgeCacheGeneration(edgeCache, url.origin);
+    const sharedSnapshotAdapter = createSharedSnapshotCacheAdapter(
+      edgeCache,
+      url.origin,
+      edgeGen,
+      context.waitUntil?.bind(context),
+    );
+    try {
+      const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv });
+      const articles = snapshotToArticles(snap, Date.now(), false);
+      return json(
+        { articles, generatedAtMs: snap.fetchedAtMs },
+        200,
+        { 'Cache-Control': 'public, max-age=30, s-maxage=60, stale-while-revalidate=120' },
+      );
+    } catch (err) {
+      if (err instanceof FirestoreQuotaError) {
+        return json(
+          { error: 'Public catalog temporarily unavailable.' },
+          503,
+          { 'Cache-Control': 'no-store', 'Retry-After': String(getSeoQuotaRetryAfterSeconds()) },
+        );
+      }
+      return json({ error: err instanceof Error ? err.message : 'Unable to load public articles.' }, 502);
+    }
+  }
+
+  const publicPostViewMatch = pathname.match(/^\/api\/public\/posts\/([a-z0-9-]+)\/view$/i);
+  if (publicPostViewMatch && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const slug = publicPostViewMatch[1].toLowerCase();
+    try {
+      const result = await incrementCutoverArticleView(slug, { env: supabaseEnv });
+      if (!result.updated) {
+        return json({ ok: false, error: 'Article not found in Supabase.' }, 404);
+      }
+      return json({ ok: true, backend: 'supabase', viewsCount: result.viewsCount });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to record article view.' }, 502);
+    }
+  }
+
+  const publicPostSlugMatch = pathname.match(/^\/api\/public\/posts\/([a-z0-9-]+)$/i);
+  if (publicPostSlugMatch && request.method === 'GET') {
+    const slug = publicPostSlugMatch[1].toLowerCase();
+    const edgeCache = getDefaultEdgeCache();
+    const edgeGen = await getEdgeCacheGeneration(edgeCache, url.origin);
+    const sharedSnapshotAdapter = createSharedSnapshotCacheAdapter(
+      edgeCache,
+      url.origin,
+      edgeGen,
+      context.waitUntil?.bind(context),
+    );
+    try {
+      const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv });
+      const articles = snapshotToArticles(snap, Date.now(), true);
+      const article = articles.find((a) => a.slug.toLowerCase() === slug);
+      if (!article) return json({ error: 'Article not found.' }, 404);
+      return json(
+        { article },
+        200,
+        { 'Cache-Control': 'public, max-age=30, s-maxage=60, stale-while-revalidate=120' },
+      );
+    } catch (err) {
+      if (err instanceof FirestoreQuotaError) {
+        return json(
+          { error: 'Article temporarily unavailable.' },
+          503,
+          { 'Cache-Control': 'no-store', 'Retry-After': String(getSeoQuotaRetryAfterSeconds()) },
+        );
+      }
+      return json({ error: err instanceof Error ? err.message : 'Unable to load article.' }, 502);
+    }
+  }
+
+  if (pathname === '/api/admin/posts' && request.method === 'GET') {
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const rawLimit = Number(url.searchParams.get('limit') || 500);
+    try {
+      const result = await listCutoverPosts({
+        env: supabaseEnv,
+        status: 'all',
+        limit: Number.isFinite(rawLimit) ? rawLimit : 500,
+      });
+      return json({ configured: result.configured, rows: result.rows }, 200, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to load Supabase posts.' }, 502);
+    }
+  }
+
+  if (pathname === '/api/admin/posts' && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const parsedBody = await readBoundedJsonBody(request, 3 * 1024 * 1024);
+    if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
+    if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
+    try {
+      const saved = await upsertCutoverPost({
+        env: supabaseEnv,
+        authHeader: request.headers.get('Authorization') || undefined,
+        payload: parsedBody.data as unknown as CutoverPostSaveInput,
+      });
+      clearDeletedSlug(saved.slug);
+      invalidateSeoSnapshotCache();
+      const edgeCache = getDefaultEdgeCache();
+      await bumpEdgeCacheGeneration(edgeCache, url.origin);
+      if (edgeCache && saved.slug) {
+        await edgeCache
+          .delete(`${url.origin}/__tk_internal_cache/gone/${encodeURIComponent(saved.slug)}`)
+          .catch(() => {});
+      }
+      return json({ ok: true, id: saved.id, slug: saved.slug, row: saved.row });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: err instanceof Error ? err.message : 'Unable to save article in Supabase.' }, 502);
+    }
+  }
+
+  const adminPostTrendingMatch = pathname.match(/^\/api\/admin\/posts\/([^/]+)\/trending$/);
+  if (adminPostTrendingMatch && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const parsedBody = await readBoundedJsonBody(request, 512 * 1024);
+    if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
+    if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
+    const body = parsedBody.data as {
+      action?: unknown;
+      days?: unknown;
+      existingPostFallback?: CutoverPostSaveInput;
+    };
+    const action =
+      body.action === 'activate' || body.action === 'extend' || body.action === 'remove'
+        ? body.action
+        : 'activate';
+    try {
+      const updated = await updateCutoverTrending({
+        env: supabaseEnv,
+        authHeader: request.headers.get('Authorization') || undefined,
+        idOrSlug: decodeURIComponent(adminPostTrendingMatch[1]),
+        action,
+        days: typeof body.days === 'number' ? body.days : undefined,
+        existingPostFallback: body.existingPostFallback,
+      });
+      invalidateSeoSnapshotCache();
+      await bumpEdgeCacheGeneration(getDefaultEdgeCache(), url.origin);
+      return json({ ok: true, ...updated });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to update trending status.' }, 502);
+    }
+  }
+
+  const adminPostIdMatch = pathname.match(/^\/api\/admin\/posts\/([^/]+)$/);
+  if (adminPostIdMatch && request.method === 'DELETE') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    try {
+      const result = await deleteCutoverPost({
+        env: supabaseEnv,
+        authHeader: request.headers.get('Authorization') || undefined,
+        idOrSlug: decodeURIComponent(adminPostIdMatch[1]),
+      });
+      const edgeCache = getDefaultEdgeCache();
+      if (result.slug) {
+        markSlugDeleted(result.slug);
+        if (edgeCache) {
+          await edgeCache
+            .put(
+              `${url.origin}/__tk_internal_cache/gone/${encodeURIComponent(result.slug)}`,
+              new Response('1', { status: 200, headers: { 'Cache-Control': 'public, max-age=2592000' } }),
+            )
+            .catch(() => {});
+        }
+      }
+      invalidateSeoSnapshotCache();
+      await bumpEdgeCacheGeneration(edgeCache, url.origin);
+      return json({ ok: true, ...result });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to delete article from Supabase.' }, 502);
+    }
+  }
+
+  if (pathname === '/api/admin/media' && request.method === 'GET') {
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const rawLimit = Number(url.searchParams.get('limit') || 250);
+    try {
+      const rows = await listCutoverMediaAssets({
+        env: supabaseEnv,
+        authHeader: request.headers.get('Authorization') || undefined,
+        limit: Number.isFinite(rawLimit) ? rawLimit : 250,
+      });
+      return json({ rows }, 200, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to load Supabase media assets.' }, 502);
+    }
+  }
+
+  if (pathname === '/api/admin/media' && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const parsedBody = await readBoundedJsonBody(request, 32 * 1024);
+    if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
+    if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
+    const body = parsedBody.data as {
+      id?: string;
+      filename?: string;
+      mimeType?: string;
+      url?: string;
+      altText?: string;
+      caption?: string;
+    };
+    try {
+      const created = await addCutoverMediaAsset({
+        env: supabaseEnv,
+        authHeader: request.headers.get('Authorization') || undefined,
+        input: {
+          id: typeof body.id === 'string' ? body.id : undefined,
+          filename: typeof body.filename === 'string' ? body.filename : 'image.jpg',
+          mimeType: typeof body.mimeType === 'string' ? body.mimeType : 'image/jpeg',
+          url: typeof body.url === 'string' ? body.url : '',
+          altText: typeof body.altText === 'string' ? body.altText : '',
+          caption: typeof body.caption === 'string' ? body.caption : '',
+        },
+      });
+      return json({ ok: true, ...created }, 201);
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to save media asset.' }, 502);
+    }
+  }
+
+  if (pathname === '/api/admin/media/upload' && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const parsedBody = await readBoundedJsonBody(request, 3 * 1024 * 1024);
+    if (parsedBody.error === 'too-large') return json({ error: 'Image upload request is too large.' }, 413);
+    if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
+    const body = parsedBody.data as {
+      filename?: unknown;
+      mimeType?: unknown;
+      dataBase64?: unknown;
+      altText?: unknown;
+      caption?: unknown;
+      recordInMediaLibrary?: unknown;
+    };
+    try {
+      const uploaded = await uploadCutoverMediaToStorage({
+        env: supabaseEnv,
+        authHeader: request.headers.get('Authorization') || undefined,
+        filename: typeof body.filename === 'string' ? body.filename : 'image.webp',
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
+        dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : '',
+        altText: typeof body.altText === 'string' ? body.altText : undefined,
+        caption: typeof body.caption === 'string' ? body.caption : undefined,
+        recordInMediaLibrary: body.recordInMediaLibrary !== false,
+      });
+      return json({ ok: true, ...uploaded }, 201);
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to upload image to Supabase Storage.' }, 502);
+    }
+  }
+
+  const adminMediaIdMatch = pathname.match(/^\/api\/admin\/media\/([^/]+)$/);
+  if (adminMediaIdMatch && request.method === 'DELETE') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const imageUrlParam = url.searchParams.get('imageUrl') || undefined;
+    try {
+      const deleted = await deleteCutoverMediaAsset({
+        env: supabaseEnv,
+        authHeader: request.headers.get('Authorization') || undefined,
+        mediaId: decodeURIComponent(adminMediaIdMatch[1]),
+        imageUrl: imageUrlParam,
+      });
+      return json({ ok: true, ...deleted });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to delete Supabase media asset.' }, 502);
+    }
+  }
+
   if (pathname === '/api/admin/supabase/status' && request.method === 'GET') {
     const admin = await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined);
     if (!admin) {
@@ -891,7 +1220,15 @@ async function handleApi(context: PagesContext): Promise<Response> {
     if (imageId.length > 128) return json({ error: 'Invalid media ID.' }, 400);
     const etag = `"${imageId}"`;
     if (request.headers.get('If-None-Match') === etag) {
-      return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'public, max-age=31536000, immutable' } });
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Cross-Origin-Resource-Policy': 'cross-origin',
+          ...securityHeaders,
+        },
+      });
     }
     const edgeCache =
       typeof caches !== 'undefined' && 'default' in caches
@@ -908,16 +1245,16 @@ async function handleApi(context: PagesContext): Promise<Response> {
       }
     }
     try {
-      const supabaseStatus = await resolveSupabaseStatusPayload(supabaseEnv);
       let docData: { mimeType: string; dataBase64: string } | null = null;
-      if (supabaseStatus.activeBackend === 'supabase-parallel') {
-        const adapter = createSupabaseParallelAdapter({ env: supabaseEnv });
-        docData = await adapter.getUploadedImageById(imageId);
-      } else {
+      docData = await getCutoverUploadedImageById(imageId, { env: supabaseEnv });
+      if (!docData) {
         docData = await fetchUploadedImageDoc(imageId);
       }
       if (!docData) {
-        return new Response('Image not found.', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+        return new Response('Image not found.', {
+          status: 404,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8', ...securityHeaders },
+        });
       }
       const binary = atob(docData.dataBase64);
       const bytes = new Uint8Array(binary.length);
@@ -948,10 +1285,14 @@ async function handleApi(context: PagesContext): Promise<Response> {
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'no-store',
             'Retry-After': String(getSeoQuotaRetryAfterSeconds()),
+            ...securityHeaders,
           },
         });
       }
-      return new Response('Unable to load image.', { status: 502, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      return new Response('Unable to load image.', {
+        status: 502,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', ...securityHeaders },
+      });
     }
   }
   return json({ error: 'API route not found.' }, 404);
@@ -1062,6 +1403,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
   const edgeCache = getDefaultEdgeCache();
   const edgeGen = await getEdgeCacheGeneration(edgeCache, url.origin);
+  const supabaseEnv = (context.env || {}) as SupabaseEnvMap;
   const sharedSnapshotAdapter = createSharedSnapshotCacheAdapter(
     edgeCache,
     url.origin,
@@ -1081,7 +1423,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     }
     let snapshot = null as Awaited<ReturnType<typeof getPublicSeoSnapshot>> | null;
     try {
-      snapshot = await getPublicSeoSnapshot(sharedSnapshotAdapter);
+      snapshot = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv });
     } catch (err) {
       console.warn('[TrendKhabar News Sitemap] No cached snapshot available during outage:', err instanceof Error ? err.message : err);
       return new Response('Google News sitemap temporarily unavailable.', {
@@ -1099,7 +1441,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/xml; charset=utf-8',
       'Cache-Control': 'public, max-age=300, s-maxage=300, must-revalidate',
-      'X-News-Sitemap-Status': stats.isEmpty ? 'empty' : 'ok',
+      'X-News-Sitemap-Status': stats.isEmpty ? 'fallback' : 'ok',
       'X-News-Sitemap-Count': String(stats.recentNewsCount),
       'X-News-Sitemap-Recent': String(stats.recentNewsCount),
       'X-News-Sitemap-Older': String(stats.olderPublishedCount),
@@ -1133,7 +1475,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     }
     let snapshot = null as Awaited<ReturnType<typeof getPublicSeoSnapshot>> | null;
     try {
-      snapshot = await getPublicSeoSnapshot(sharedSnapshotAdapter);
+      snapshot = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv });
     } catch (err) {
       console.warn('[TrendKhabar RSS] No cached snapshot available during outage:', err instanceof Error ? err.message : err);
       return new Response('RSS feed temporarily unavailable.', {
@@ -1173,7 +1515,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       }
     }
     try {
-      const snapshot = await getPublicSeoSnapshot(sharedSnapshotAdapter);
+      const snapshot = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv });
       const bodies: Record<string, string> = {
         '/sitemap.xml': buildSitemapXml(baseUrl, snapshot),
         '/llms.txt': buildLlmsTxt(baseUrl, snapshot),
@@ -1259,14 +1601,14 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
   const snapshot = shouldSkipSeoSnapshot(pathname)
     ? null
-    : await getPublicSeoSnapshot(sharedSnapshotAdapter).catch(() => null);
+    : await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv }).catch(() => null);
   if (pathname.toLowerCase() === '/author/admin') {
     const targetAuthorSlug = authorToSlug(snapshot?.settings.defaultAuthorName || '');
     return Response.redirect(`${baseUrl}/author/${targetAuthorSlug}${url.search}`, 301);
   }
   const rawHtml = await assetResponse.text();
   if (!snapshot) {
-    if (pathname.startsWith('/post/')) {
+    if (/^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\//i.test(pathname)) {
       return applySecurityHeaders(
         new Response(request.method === 'HEAD' ? null : buildTemporaryUnavailableHtml(pathname), {
           status: 503,
@@ -1282,14 +1624,18 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const fallbackHtml = injectFallbackCanonicalIntoHtml(rawHtml, `${pathname}${url.search}`);
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
-    headers.set('Cache-Control', 'no-store');
+    headers.set('Cache-Control', isAdminPath ? 'no-store, private' : 'no-store');
+    if (isAdminPath) {
+      headers.delete('Access-Control-Allow-Origin');
+      headers.set('X-Robots-Tag', 'noindex, nofollow');
+    }
     return applySecurityHeaders(new Response(fallbackHtml, { status: assetResponse.status, headers }), pathname);
   }
 
   try {
     let httpStatus = resolveRouteHttpStatus(pathname, snapshot);
     if (httpStatus === 404 && edgeCache) {
-      const slugMatch = pathname.match(/^\/(?:post|news|article|blog)\/([^/]+)$/);
+      const slugMatch = pathname.match(/^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([^/]+)$/i);
       if (slugMatch) {
         const deletedCheck = await edgeCache
           .match(`${url.origin}/__tk_internal_cache/gone/${encodeURIComponent(slugMatch[1].toLowerCase())}`)
@@ -1333,18 +1679,20 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           status: 304,
           headers: {
             ETag: etag,
-            'Cache-Control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=120, must-revalidate',
+            'Cache-Control': 'public, max-age=0, s-maxage=30, stale-while-revalidate=60, must-revalidate',
             ...securityHeaders,
           },
         });
       }
       headers.set('ETag', etag);
-      headers.set('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=120, must-revalidate');
-      headers.set('CDN-Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+      headers.set('Cache-Control', 'public, max-age=0, s-maxage=30, stale-while-revalidate=60, must-revalidate');
+      headers.set('CDN-Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
       headers.set('X-TrendKhabar-Cache', 'MISS');
     } else {
       headers.set('Cache-Control', isAdminPath ? 'no-store, private' : 'no-store');
-      if (httpStatus === 404 || httpStatus === 410) {
+      if (isAdminPath) {
+        headers.set('X-Robots-Tag', 'noindex, nofollow');
+      } else if (httpStatus === 404 || httpStatus === 410) {
         headers.set('X-Robots-Tag', 'noindex, follow');
       }
     }
@@ -1361,7 +1709,11 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const fallbackHtml = injectFallbackCanonicalIntoHtml(rawHtml, `${pathname}${url.search}`);
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
-    headers.set('Cache-Control', 'no-store');
+    headers.set('Cache-Control', isAdminPath ? 'no-store, private' : 'no-store');
+    if (isAdminPath) {
+      headers.delete('Access-Control-Allow-Origin');
+      headers.set('X-Robots-Tag', 'noindex, nofollow');
+    }
     return applySecurityHeaders(new Response(fallbackHtml, { status: assetResponse.status, headers }), pathname);
   }
 }

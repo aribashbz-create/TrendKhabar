@@ -8,6 +8,7 @@ import { selectContextualCategoryDesks } from '../lib/internalLinking.ts';
 import { usePublicRuntime } from '../lib/publicRuntime.tsx';
 import { Link, useRouter } from '../lib/router.tsx';
 import { buildCategorySeo, buildNotFoundSeo } from '../lib/seo.ts';
+import { toTitleCase } from '../lib/sharedUtils.ts';
 import { useSsrData } from '../lib/ssrContext.tsx';
 import type { Article, BootstrapData, Category } from '../types/news.ts';
 
@@ -125,15 +126,17 @@ export function CategoryPage({
 
   const featured = page === 1 && items.length > 0 ? items[0] : null;
   const rest = featured ? items.slice(1) : items;
+  const displayCategoryName = toTitleCase(category?.name || slug.replace(/-/g, ' '));
   const categorySeo = buildCategorySeo(
     {
-      name: category?.name || slug,
+      name: displayCategoryName,
       slug,
       description: category?.description || '',
     },
     {
       page,
-      total,
+      total: loading ? undefined : total,
+      noIndex: !loading && total === 0,
       leadArticle: featured || items[0] || null,
       settings: bootstrap?.settings,
       origin: ssrData?.origin,
@@ -151,7 +154,7 @@ export function CategoryPage({
               Coverage Desk
             </div>
             <h1 className="font-headline text-[36px] sm:text-[48px] font-black leading-[1.08] tracking-[-0.03em] text-white">
-              {category?.name || slug}
+              {displayCategoryName}
             </h1>
             {category?.description && (
               <p className="mt-2.5 text-base sm:text-lg text-white/75 leading-relaxed max-w-2xl font-normal">
@@ -258,9 +261,6 @@ export function CategoryPage({
                 <div className="flex items-center gap-4 text-xs font-bold uppercase tracking-wider">
                   <Link to="/latest" className="text-[#F62970] hover:underline">
                     Latest News Archive →
-                  </Link>
-                  <Link to="/trending" className="text-[#17152B] hover:text-[#F62970] hover:underline">
-                    10-Day Trending Index →
                   </Link>
                 </div>
               </div>

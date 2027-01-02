@@ -61,7 +61,7 @@ export function TrendingManager({ articles, onRefresh }: TrendingManagerProps) {
     setFeedback('');
     try {
       await onRefresh();
-      setFeedback('10-day trending expiry windows recalculated from Firestore.');
+      setFeedback('10-day trending expiry windows recalculated.');
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Unable to sync trending windows.');
     } finally {

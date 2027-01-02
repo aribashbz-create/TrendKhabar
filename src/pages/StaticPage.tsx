@@ -107,15 +107,15 @@ export function StaticPage({
     about: {
       title: `About ${siteName}`,
       subtitle:
-        'An independent digital newsroom committed to factual precision, disciplined verification, and global perspective.',
+        'An independent digital newsroom covering Pakistan affairs, economy, policy, technology, and major global trends.',
       sections: [
         {
           heading: 'Our Mission',
-          body: `${siteName} was established to deliver clear, authoritative journalism across international affairs, economics, technology, public policy, science, and culture. In an era of fragmented information, our editorial desk prioritizes primary documentation, on-the-record sourcing, and structured context.`,
+          body: `${siteName} was established to deliver clear, practical reporting and explainers across Pakistan affairs, economy, public policy, technology, and major global trends. Our editorial desk prioritizes primary documentation, official sources, and structured context readers can verify.`,
         },
         {
-          heading: 'How Our Trending Index Works',
-          body: 'Unlike opaque social algorithms, Trending status on our platform is an explicit editorial designation reserved for stories of immediate public significance. Each Trending dispatch remains active in the Trending showcase for a transparent 10-day window before automatically returning to its permanent desk archive.',
+          heading: 'How Our Trending Section Works',
+          body: 'Trending status on our platform is an explicit editorial designation highlighting timely stories of public interest. Stories remain featured during their active editorial window before moving into the chronological archive.',
         },
         {
           heading: 'Single-Publisher Accountability',
@@ -199,7 +199,7 @@ export function StaticPage({
         },
         {
           heading: 'Your Requests',
-          body: 'You may contact the newsroom to ask about personal information you have submitted, or to request correction or deletion where applicable. We may need enough information to identify the relevant submission and verify the request. Contact Admin@trendkhabar.com. Do not send passwords or other sensitive authentication information by email.',
+          body: 'You may contact the newsroom to ask about personal information you have submitted, or to request correction or deletion where applicable. We may need enough information to identify the relevant submission and verify the request. Contact admin@trendkhabar.com. Do not send passwords or other sensitive authentication information by email.',
         },
       ],
     },

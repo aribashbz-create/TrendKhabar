@@ -46,6 +46,7 @@ import {
   clearDeletedSlug,
   getPublicSeoSnapshot,
   invalidateSeoSnapshotCache,
+  mapSupabaseRowToFirestorePost,
   markSlugDeleted,
   PRODUCTION_CANONICAL_ORIGIN,
   resolveRouteHttpStatus,
@@ -53,8 +54,10 @@ import {
   type PublicCatalogSnapshot,
 } from './seoService.ts';
 import {
+  listCutoverScheduledDuePosts,
   syncPostToSupabase,
   syncSeoReportToSupabase,
+  upsertCutoverPost,
   type SupabaseEnvMap,
   type SupabasePostWritePayload,
   type SupabaseSyncOutcome,
@@ -227,6 +230,8 @@ export async function executePublishingSeoWorkflow(
   // Load persisted telemetry state cleanly first
   await loadWorkflowTelemetry(firestoreOpts);
 
+  const effectiveSupabaseEnv = input.supabaseEnv ?? (input.env as SupabaseEnvMap | undefined);
+
   // Step 1: Snapshot & Pre-Publish Validation (required on publish / update / scheduled_publish)
   invalidateSeoSnapshotCache();
   let snap = input.snapshotOverride
@@ -235,7 +240,7 @@ export async function executePublishingSeoWorkflow(
         posts: [...input.snapshotOverride.posts],
         categories: [...input.snapshotOverride.categories],
       }
-    : await getPublicSeoSnapshot();
+    : await getPublicSeoSnapshot(undefined, { env: effectiveSupabaseEnv });
 
   const isPublishingAction =
     input.action === 'publish' || input.action === 'update' || input.action === 'scheduled_publish';
@@ -349,12 +354,13 @@ export async function executePublishingSeoWorkflow(
 
   // Step 2: Sync article state in Supabase PostgreSQL
   let supabaseOutcome: SupabaseSyncOutcome;
+  const bypassCronOrVerified = Boolean(input.adminBearerIsVerified) && !input.verifyAdmin;
   if (input.action === 'delete') {
     supabaseOutcome = await syncPostToSupabase({
-      env: input.supabaseEnv ?? (input.env as SupabaseEnvMap | undefined),
+      env: effectiveSupabaseEnv,
       authHeader: input.adminBearerHeader,
       verifyAdmin: input.verifyAdmin,
-      bypassAdminCheckForCron: false,
+      bypassAdminCheckForCron: bypassCronOrVerified,
       action: 'delete',
       postId: cleanId || cleanSlug,
     });
@@ -368,17 +374,20 @@ export async function executePublishingSeoWorkflow(
       });
     }
   } else if (input.article) {
+    const existingPostViews = snap.posts.find((p) => p.slug === cleanSlug || p.id === cleanId)?.viewsCount || 0;
+    const preservedViewsCount = Math.max(0, Math.floor(Number(input.article.viewsCount || 0)), existingPostViews);
     supabaseOutcome = await syncPostToSupabase({
-      env: input.supabaseEnv ?? (input.env as SupabaseEnvMap | undefined),
+      env: effectiveSupabaseEnv,
       authHeader: input.adminBearerHeader,
       verifyAdmin: input.verifyAdmin,
-      bypassAdminCheckForCron: false,
+      bypassAdminCheckForCron: bypassCronOrVerified,
       action: 'upsert',
       postId: cleanId || cleanSlug,
       postData: {
         ...input.article,
         id: cleanId || cleanSlug,
         slug: cleanSlug,
+        viewsCount: preservedViewsCount,
         status: input.action === 'unpublish' ? 'draft' : input.article.status || 'published',
       },
     });
@@ -450,7 +459,7 @@ export async function executePublishingSeoWorkflow(
         headMeta.canonicalUrl === canonicalUrl &&
         !headMeta.noIndex &&
         jsonLdRaw.includes('NewsArticle') &&
-        jsonLdRaw.includes('NewsMediaOrganization'),
+        (jsonLdRaw.includes('"Organization"') || jsonLdRaw.includes('"NewsMediaOrganization"')),
     );
   } else {
     ssrVerified = routeHttpStatus === 404 || routeHttpStatus === 410;
@@ -645,6 +654,7 @@ export interface RunScheduledMaintenanceResult {
     message: string;
   };
   articlesInspected: number;
+  promotedScheduledCount: number;
   report: SeoDashboardReport | null;
   telemetry: SeoWorkflowTelemetry;
   message: string;
@@ -656,12 +666,103 @@ export async function runScheduledSeoMaintenance(
   const nowMs = input.nowMs ?? Date.now();
   const origin = (input.baseUrl || PRODUCTION_CANONICAL_ORIGIN).replace(/\/+$/, '');
   const source = input.source || 'scheduled-cron';
+  const effectiveSupabaseEnv = input.supabaseEnv ?? (input.env as SupabaseEnvMap | undefined);
 
   await loadWorkflowTelemetry({ env: input.env });
 
+  // 0. Auto-promote any due scheduled articles stored in Supabase
+  let promotedScheduledCount = 0;
+  const dueScheduledRows = await listCutoverScheduledDuePosts({
+    env: effectiveSupabaseEnv,
+    nowMs,
+  }).catch(() => []);
+  for (const row of dueScheduledRows) {
+    const mapped = mapSupabaseRowToFirestorePost(row);
+    if (!mapped) continue;
+    const targetPublishedMs = Number(row.scheduled_for_ms) > 0 ? Number(row.scheduled_for_ms) : nowMs;
+    try {
+      await upsertCutoverPost({
+        env: effectiveSupabaseEnv,
+        bypassAdminCheck: true,
+        payload: {
+          id: mapped.id,
+          originalId: mapped.id,
+          title: mapped.title,
+          slug: mapped.slug,
+          excerpt: mapped.excerpt,
+          content: mapped.content,
+          featuredImage: mapped.featuredImage,
+          featuredImageAlt: mapped.featuredImageAlt,
+          categorySlug: mapped.categorySlug,
+          categoryName: mapped.categoryName,
+          tagSlugs: mapped.tagSlugs,
+          tagNames: mapped.tagNames,
+          authorName: mapped.authorName,
+          authorBio: mapped.authorBio,
+          status: 'published',
+          isTrending: mapped.isTrending,
+          trendingStartedAtMs: mapped.trendingStartedAtMs,
+          trendingExpiresAtMs: mapped.trendingExpiresAtMs,
+          isBreaking: mapped.isBreaking,
+          isFeatured: mapped.isFeatured,
+          editorsChoice: mapped.editorsChoice,
+          seoTitle: mapped.seoTitle,
+          seoDescription: mapped.seoDescription,
+          scheduledForMs: 0,
+          publishedAtMs: targetPublishedMs,
+          viewsCount: mapped.viewsCount,
+          createdAt: mapped.createdAtIso,
+        },
+      });
+      await executePublishingSeoWorkflow({
+        action: 'scheduled_publish',
+        slug: mapped.slug,
+        postId: mapped.id,
+        baseUrl: origin,
+        adminBearerIsVerified: true,
+        skipGscSubmit: true,
+        env: input.env,
+        supabaseEnv: effectiveSupabaseEnv,
+        nowMs,
+        snapshotOverride: input.snapshotOverride,
+        article: {
+          id: mapped.id,
+          title: mapped.title,
+          slug: mapped.slug,
+          excerpt: mapped.excerpt,
+          content: mapped.content,
+          featuredImage: mapped.featuredImage,
+          featuredImageAlt: mapped.featuredImageAlt,
+          categorySlug: mapped.categorySlug,
+          categoryName: mapped.categoryName,
+          tagSlugs: mapped.tagSlugs,
+          tagNames: mapped.tagNames,
+          authorName: mapped.authorName,
+          authorBio: mapped.authorBio,
+          status: 'published',
+          isTrending: mapped.isTrending,
+          trendingStartedAtMs: mapped.trendingStartedAtMs,
+          trendingExpiresAtMs: mapped.trendingExpiresAtMs,
+          isBreaking: mapped.isBreaking,
+          isFeatured: mapped.isFeatured,
+          editorsChoice: mapped.editorsChoice,
+          seoTitle: mapped.seoTitle,
+          seoDescription: mapped.seoDescription,
+          readingTimeMinutes: mapped.readingTimeMinutes,
+          viewsCount: mapped.viewsCount,
+          publishedAtMs: targetPublishedMs,
+          updatedAt: new Date(nowMs).toISOString(),
+        },
+      });
+      promotedScheduledCount += 1;
+    } catch {
+      // Keep cron maintenance resilient across individual scheduled articles
+    }
+  }
+
   // 1. Fresh catalog & sitemap health check
   invalidateSeoSnapshotCache();
-  const snap = input.snapshotOverride ?? (await getPublicSeoSnapshot());
+  const snap = input.snapshotOverride ?? (await getPublicSeoSnapshot(undefined, { env: effectiveSupabaseEnv }));
   const sitemapHealth = auditXmlSitemapsAndRobots(origin, snap, nowMs);
   if (!sitemapHealth.healthy) {
     raiseSeoFailureAlert({
@@ -823,8 +924,9 @@ export async function runScheduledSeoMaintenance(
     cleanupSummary,
     sitemapSubmission,
     articlesInspected: report?.indexing.items.length ?? 0,
+    promotedScheduledCount,
     report,
     telemetry: getInMemoryWorkflowTelemetry(),
-    message: `Scheduled maintenance complete (${origin}): ${sitemapHealth.mainSitemapUrlCount} sitemap URLs, ${sitemapHealth.newsSitemapUrlCount} 48h news URLs, ${retrySummary.completed}/${retrySummary.processed} retries succeeded.`,
+    message: `Scheduled maintenance complete (${origin}): ${promotedScheduledCount > 0 ? `promoted ${promotedScheduledCount} scheduled post(s), ` : ''}${sitemapHealth.mainSitemapUrlCount} sitemap URLs, ${sitemapHealth.newsSitemapUrlCount} 48h news URLs, ${retrySummary.completed}/${retrySummary.processed} retries succeeded.`,
   };
 }

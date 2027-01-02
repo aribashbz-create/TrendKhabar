@@ -36,6 +36,8 @@ export function ArticlePage({
   const [trendingFallback, setTrendingFallback] = useState<Article[]>([]);
   const [loading, setLoading] = useState(ssrArticle === undefined);
   const [notFound, setNotFound] = useState(ssrArticle === null);
+  const [loadError, setLoadError] = useState('');
+  const [retryCount, setRetryCount] = useState(0);
   const [copied, setCopied] = useState(false);
   const [authUser, setAuthUser] = useState<PublicAuthUser | null>(null);
   const [bookmarked, setBookmarked] = useState(false);
@@ -80,7 +82,13 @@ export function ArticlePage({
   }, [authUser, data?.article?.slug, runtime]);
 
   useEffect(() => {
-    if (!runtime.getArticleBySlug) return;
+    if (!runtime.getArticleBySlug) {
+      if (ssrArticle === undefined) {
+        setLoading(false);
+        setLoadError('The story service is not ready. Please retry in a moment.');
+      }
+      return;
+    }
     let active = true;
     const hasMatchingSsr =
       ssrData?.route.kind === 'article' && ssrData.route.slug === slug && ssrData.route.data !== undefined;
@@ -111,6 +119,7 @@ export function ArticlePage({
 
     setLoading(true);
     setNotFound(false);
+    setLoadError('');
 
     Promise.all([
       runtime.getArticleBySlug(slug),
@@ -151,7 +160,13 @@ export function ArticlePage({
         }
       })
       .catch(() => {
-        if (active && !hasMatchingSsr) setNotFound(true);
+        if (active && !hasMatchingSsr) {
+          // A failed Firestore/network request is not proof that the article is missing.
+          // Keep transient service failures out of the public 404 state.
+          setData(null);
+          setNotFound(false);
+          setLoadError('We could not load this story right now. Check your connection and try again.');
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -159,7 +174,7 @@ export function ArticlePage({
     return () => {
       active = false;
     };
-  }, [slug, runtime, ssrData]);
+  }, [slug, runtime, ssrData, retryCount]);
 
   useEffect(() => {
     if (!data?.article) return;
@@ -238,6 +253,43 @@ export function ArticlePage({
     );
   }
 
+  if (loadError) {
+    const unavailableSeo = buildNotFoundSeo('article', slug, bootstrap?.settings, ssrData?.origin);
+    return (
+      <div className="max-w-2xl mx-auto px-4 py-24 text-center" aria-live="polite">
+        <SeoHead seo={unavailableSeo} />
+        <p className="text-xs font-bold uppercase tracking-widest text-[#F62970] mb-3">
+          Temporary Service Issue
+        </p>
+        <h1 className="font-headline text-[36px] font-black text-[#17152B] mb-3">
+          Story Temporarily Unavailable
+        </h1>
+        <p className="text-[17px] text-[#777489] mb-7">
+          The story could not be retrieved. This is not a missing-page result; please retry shortly.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setLoadError('');
+              setLoading(true);
+              setRetryCount((count) => count + 1);
+            }}
+            className="aurora-cta-btn inline-block px-7 py-3.5 rounded-full text-xs font-bold uppercase tracking-wider"
+          >
+            Try Again
+          </button>
+          <Link
+            to="/"
+            className="inline-block px-7 py-3.5 rounded-full text-xs font-bold uppercase tracking-wider border border-black/10 text-[#17152B]"
+          >
+            Return to Front Page
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   if (notFound || !data?.article) {
     const notFoundSeo = buildNotFoundSeo('article', slug, bootstrap?.settings, ssrData?.origin);
     return (
@@ -301,7 +353,7 @@ export function ArticlePage({
   const resolvedAuthor = resolvePublicAuthor({
     authorName: article.authorName,
     authorBio: article.authorBio,
-    authorPhoto: '',
+    authorPhoto: article.authorPhoto || '',
     categoryName: article.category?.name,
     settings: bootstrap?.settings,
   });
@@ -321,7 +373,7 @@ export function ArticlePage({
       categoryName: article.category?.name || article.categoryName,
       authorName: article.authorName,
       authorBio: article.authorBio,
-      authorPhoto: '',
+      authorPhoto: resolvedAuthor.photo,
       seoTitle: article.seoTitle,
       seoDescription: article.seoDescription,
       publishedAt: article.publishedAt,
@@ -360,21 +412,17 @@ export function ArticlePage({
               <Link to="/" className="hover:text-[#F62970] transition-colors">
                 Home
               </Link>
-              <span aria-hidden="true" className="text-black/20">/</span>
               {article.category && (
                 <>
+                  <span aria-hidden="true" className="text-black/20">/</span>
                   <Link
                     to={`/category/${article.category.slug}`}
                     className="text-[#F62970] hover:underline"
                   >
                     {article.category.name}
                   </Link>
-                  <span aria-hidden="true" className="text-black/20">/</span>
                 </>
               )}
-              <span className="truncate font-semibold normal-case tracking-normal text-[#17152B]">
-                {article.title}
-              </span>
             </nav>
 
             {/* Kicker badges */}
@@ -450,10 +498,14 @@ export function ArticlePage({
                       <Clock className="w-3.5 h-3.5 text-[#F62970]" />
                       {article.readingTimeMinutes} min read
                     </span>
-                    <span aria-hidden="true" className="text-black/20">·</span>
-                    <span className="font-tabular font-semibold">
-                      {article.viewsCount.toLocaleString('en-US')} reads
-                    </span>
+                    {article.viewsCount >= 500 && (
+                      <>
+                        <span aria-hidden="true" className="text-black/20">·</span>
+                        <span className="font-tabular font-semibold">
+                          {article.viewsCount.toLocaleString('en-US')} reads
+                        </span>
+                      </>
+                    )}
                   </div>
               </div>
 
@@ -544,17 +596,21 @@ export function ArticlePage({
               )}
 
               {article.tags && article.tags.length > 0 && (
-                <div className="mt-12 pt-6 border-t border-black/8 flex flex-wrap items-center gap-2 text-xs font-bold text-[#777489]">
-                  <span className="text-[#17152B] mr-1">Topics:</span>
-                  {article.tags.map((t) => (
-                    <Link
-                      key={t.id}
-                      to={`/search?tag=${encodeURIComponent(t.slug)}`}
-                      className="px-3 py-1 rounded-full bg-white border border-black/8 text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] transition-colors"
-                    >
-                      #{t.name}
-                    </Link>
-                  ))}
+                <div className="mt-12 pt-6 border-t border-black/8 flex flex-wrap items-center gap-2.5 text-xs font-semibold text-[#777489]">
+                  <span className="text-[#17152B] font-bold mr-0.5">Topics:</span>
+                  {article.tags.map((t) => {
+                    const cleanTag = t.name.replace(/^#+/, '').trim();
+                    if (!cleanTag) return null;
+                    return (
+                      <Link
+                        key={t.id}
+                        to={`/search?tag=${encodeURIComponent(t.slug)}`}
+                        className="inline-flex items-center px-3 py-1.5 rounded-full bg-white border border-black/10 text-[#17152B] hover:border-[#F62970] hover:text-[#F62970] transition-colors whitespace-nowrap"
+                      >
+                        #{cleanTag}
+                      </Link>
+                    );
+                  })}
                 </div>
               )}
 
@@ -562,7 +618,16 @@ export function ArticlePage({
                 aria-label="About the author"
                 className="tk-card-enter tk-card-sheen aurora-card p-5 sm:p-6 mt-10"
               >
-                <div className="min-w-0 space-y-1.5">
+                <div className="flex items-start gap-4">
+                  {resolvedAuthor.photo && (
+                    <img
+                      src={resolvedAuthor.photo}
+                      alt={`${cleanAuthorName} profile`}
+                      className="w-16 h-16 rounded-full object-cover shrink-0"
+                      loading="lazy"
+                    />
+                  )}
+                  <div className="min-w-0 space-y-1.5">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-[#F62970]">
                     About the Author
                   </div>
@@ -572,8 +637,9 @@ export function ArticlePage({
                     </Link>
                   </h2>
                   <p className="text-sm text-[#777489] leading-relaxed">
-                    {authorBio}
+                    {authorBio || 'Contributor biography has not been supplied by the newsroom yet.'}
                   </p>
+                </div>
                 </div>
               </section>
 

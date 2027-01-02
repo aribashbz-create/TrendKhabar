@@ -5,6 +5,7 @@ Allow: /assets/
 Allow: /api/media/
 Allow: /cdn-cgi/image/
 Disallow: /cdn-cgi/
+Disallow: /admin
 Disallow: /admin/
 Disallow: /api/
 
@@ -14,6 +15,7 @@ Allow: /assets/
 Allow: /api/media/
 Allow: /cdn-cgi/image/
 Disallow: /cdn-cgi/
+Disallow: /admin
 Disallow: /admin/
 Disallow: /api/
 
@@ -23,6 +25,7 @@ Allow: /assets/
 Allow: /api/media/
 Allow: /cdn-cgi/image/
 Disallow: /cdn-cgi/
+Disallow: /admin
 Disallow: /admin/
 Disallow: /api/
 
@@ -32,6 +35,7 @@ Allow: /assets/
 Allow: /api/media/
 Allow: /cdn-cgi/image/
 Disallow: /cdn-cgi/
+Disallow: /admin
 Disallow: /admin/
 Disallow: /api/
 
@@ -41,6 +45,7 @@ Allow: /assets/
 Allow: /api/media/
 Allow: /cdn-cgi/image/
 Disallow: /cdn-cgi/
+Disallow: /admin
 Disallow: /admin/
 Disallow: /api/
 
