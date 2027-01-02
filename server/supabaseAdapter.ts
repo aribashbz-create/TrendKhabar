@@ -16,7 +16,7 @@
  * - Compatible with both Node.js (Express) and Cloudflare Pages Functions.
  */
 
-import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
+import firebaseConfig from '../firebase-applet-config.json';
 import { verifyAuthorizedFirebaseAdminBearer } from './seoService.ts';
 
 export type SupabaseEnvBinding =
