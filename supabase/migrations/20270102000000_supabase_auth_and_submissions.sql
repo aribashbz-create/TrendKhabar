@@ -37,12 +37,19 @@ CREATE INDEX IF NOT EXISTS posts_user_submission_status_idx
 
 -- 2. Admin role allowlist (server-only, preserves existing authorized admin role)
 CREATE TABLE IF NOT EXISTS public.admin_role_allowlist (
-  email text PRIMARY KEY CHECK (email = lower(email) AND email ~ '^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$'),
+  email text PRIMARY KEY CHECK (email = lower(email) AND email ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$'),
   role text NOT NULL DEFAULT 'admin' CHECK (role IN ('admin', 'editor')),
   is_active boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.admin_role_allowlist
+  DROP CONSTRAINT IF EXISTS admin_role_allowlist_email_check;
+
+ALTER TABLE public.admin_role_allowlist
+  ADD CONSTRAINT admin_role_allowlist_email_check
+  CHECK (email = lower(email) AND email ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$');
 
 INSERT INTO public.admin_role_allowlist (email, role, is_active)
 VALUES ('aribashbz@gmail.com', 'admin', true)
