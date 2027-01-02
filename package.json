@@ -12,6 +12,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test:rules": "bun firestore.rules.test.ts",
+    "test:article-availability": "tsx scripts/article-availability.test.ts",
     "test:google-integrations": "tsx scripts/google-integrations.test.ts",
     "test:seo-workflow": "tsx scripts/seo-workflow.test.ts",
     "test:supabase-migration": "tsx scripts/firestore-supabase-migration.test.ts",

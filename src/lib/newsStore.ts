@@ -879,26 +879,24 @@ async function fetchPublishedPosts(
     ]);
 
     if (isBrowserHttpRuntime()) {
-      try {
-        const res = await fetch('/api/public/posts', {
-          method: 'GET',
-          credentials: 'same-origin',
-        });
-        if (res.ok) {
-          const payload = (await res.json().catch(() => null)) as { articles?: Article[] } | null;
-          if (payload && Array.isArray(payload.articles)) {
-            const currentNow = Date.now();
-            const items = payload.articles
-              .filter((a) => !a.status || a.status === 'published')
-              .map((a) => hydrateServerArticle(a, resolvedMap, currentNow))
-              .sort(sortByPublishedDesc);
-            cachedPublishedPosts = { value: items, fetchedAtMs: currentNow };
-            return items;
-          }
+      const response = await fetch('/api/public/posts', {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      if (response.ok) {
+        const payload = (await response.json().catch(() => null)) as { articles?: Article[] } | null;
+        if (!payload || !Array.isArray(payload.articles)) {
+          throw new Error('Public articles endpoint returned an invalid response.');
         }
-      } catch {
-        // Fall through to read-only Firestore fallback when API is unreachable
+        const currentNow = Date.now();
+        const items = payload.articles
+          .filter((article) => article.status === 'published')
+          .map((article) => hydrateServerArticle(article, resolvedMap, currentNow))
+          .sort(sortByPublishedDesc);
+        cachedPublishedPosts = { value: items, fetchedAtMs: currentNow };
+        return items;
       }
+      throw new Error(`Public articles temporarily unavailable (HTTP ${response.status}).`);
     }
 
     try {
@@ -1206,34 +1204,60 @@ export async function getArticleBySlug(slug: string): Promise<ArticleDetailData 
       fetchSiteSettingsSafe(false),
     ]);
 
-    const published = await fetchPublishedPosts(catMap, settings);
+    let published: Article[] = [];
+    let publishedLoadError: unknown = null;
+    try {
+      published = await fetchPublishedPosts(catMap, settings);
+    } catch (error) {
+      publishedLoadError = error;
+    }
     let targetDoc: Article | null = published.find((a) => a.slug === cleanSlug) || null;
+    let fallbackRelatedArticles: Article[] = [];
 
     let serverConfirmedMissing = false;
-    if ((!targetDoc || !targetDoc.content.trim()) && isBrowserHttpRuntime()) {
+    let serverLookupError: unknown = null;
+    if ((!targetDoc || !targetDoc.content.trim() || publishedLoadError) && isBrowserHttpRuntime()) {
       try {
         const res = await fetch(`/api/public/posts/${encodeURIComponent(cleanSlug)}`, {
           method: 'GET',
           credentials: 'same-origin',
         });
         if (res.ok) {
-          const data = (await res.json().catch(() => null)) as { article?: Article } | null;
-          if (data?.article && (!data.article.status || data.article.status === 'published')) {
+          const data = (await res.json().catch(() => null)) as {
+            article?: Article;
+            relatedArticles?: Article[];
+          } | null;
+          if (!data?.article || data.article.slug?.trim().toLowerCase() !== cleanSlug) {
+            serverLookupError = new Error('Article endpoint returned an invalid response.');
+          } else if (data.article.status === 'published') {
             targetDoc = hydrateServerArticle(data.article, catMap, Date.now());
+            fallbackRelatedArticles = Array.isArray(data.relatedArticles)
+              ? data.relatedArticles
+                  .filter(
+                    (article) =>
+                      article.status === 'published' &&
+                      article.slug?.trim().toLowerCase() !== cleanSlug,
+                  )
+                  .map((article) => hydrateServerArticle(article, catMap, Date.now()))
+              : [];
+          } else {
+            serverConfirmedMissing = true;
           }
-        } else if (res.status === 404) {
+        } else if (res.status === 404 || res.status === 410) {
           const contentType = (res.headers?.get('content-type') || '').toLowerCase();
           if (!contentType.includes('text/html')) {
             targetDoc = null;
             serverConfirmedMissing = true;
           }
+        } else {
+          serverLookupError = new Error(`Article temporarily unavailable (HTTP ${res.status}).`);
         }
-      } catch {
-        // Ignore network error and use cached/fallback lookup
+      } catch (error) {
+        serverLookupError = error;
       }
     }
 
-    if (!targetDoc && !serverConfirmedMissing) {
+    if (!targetDoc && !serverConfirmedMissing && !isBrowserHttpRuntime()) {
       try {
         const snap = await getDoc(doc(db, 'posts', cleanSlug));
         if (snap.exists()) {
@@ -1247,7 +1271,14 @@ export async function getArticleBySlug(slug: string): Promise<ArticleDetailData 
       }
     }
 
+    if (!targetDoc && !serverConfirmedMissing && (serverLookupError || publishedLoadError)) {
+      throw serverLookupError || publishedLoadError;
+    }
+
     if (!targetDoc) return null;
+    if (publishedLoadError && fallbackRelatedArticles.length > 0) {
+      published = [targetDoc, ...fallbackRelatedArticles].sort(sortByPublishedDesc);
+    }
 
     const effectiveCategories =
       catList.length > 0 ? catList : DEFAULT_CATEGORIES_SEED.map((c) => ({ ...c, id: c.slug }));
@@ -1689,66 +1720,47 @@ export async function getAdminArticles(): Promise<Article[]> {
     fetchSiteSettingsSafe(false),
   ]);
 
-  const [supabaseRes, firestoreRes] = await Promise.allSettled([
-    isBrowserHttpRuntime()
-      ? fetchWithAdminAuth('/api/admin/posts?limit=500', { method: 'GET' })
-      : Promise.resolve(null),
-    fetchAllDocs('posts'),
-  ]);
-
   const mergedBySlug = new Map<string, Article>();
-  let anySourceSucceeded = false;
-
-  if (firestoreRes.status === 'fulfilled') {
-    anySourceSucceeded = true;
-    for (const d of firestoreRes.value) {
-      const hydrated = hydrateArticle(d.id, d.data() as RawPostDoc, catMap, settings);
-      const key = (hydrated.slug || hydrated.id).trim().toLowerCase();
-      if (key) mergedBySlug.set(key, hydrated);
-    }
-  }
-
-  let supabaseError: Error | null = null;
-  if (supabaseRes.status === 'fulfilled' && supabaseRes.value) {
-    const resp = supabaseRes.value;
-    if (resp.ok) {
-      const data = (await resp.json().catch(() => ({}))) as {
+  let useFirestoreFallback = true;
+  if (isBrowserHttpRuntime()) {
+    const response = await fetchWithAdminAuth('/api/admin/posts?limit=500', { method: 'GET' });
+    if (response.ok) {
+      const data = (await response.json().catch(() => ({}))) as {
         configured?: boolean;
         rows?: Record<string, unknown>[];
       };
-      if (Array.isArray(data.rows)) {
-        anySourceSucceeded = true;
+      if (data.configured) {
+        if (!Array.isArray(data.rows)) {
+          throw new Error('Supabase articles endpoint returned an invalid response.');
+        }
         for (const row of data.rows) {
           const mapped = mapSupabasePostRowToArticle(row, catMap, settings);
           if (!mapped) continue;
           const key = (mapped.slug || mapped.id).trim().toLowerCase();
           if (key) mergedBySlug.set(key, mapped);
         }
+        useFirestoreFallback = false;
+      } else if (data.configured !== false) {
+        throw new Error('Supabase articles endpoint omitted its configuration status.');
       }
-    } else if (resp.status !== 404) {
-      const contentType = (resp.headers?.get('content-type') || '').toLowerCase();
-      if (!contentType.includes('text/html')) {
-        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
-        supabaseError = new Error(errData.error || `Failed to load Supabase articles (HTTP ${resp.status}).`);
-      }
+    } else {
+      const errData = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errData.error || `Failed to load Supabase articles (HTTP ${response.status}).`);
     }
-  } else if (supabaseRes.status === 'rejected') {
-    supabaseError =
-      supabaseRes.reason instanceof Error
-        ? supabaseRes.reason
-        : new Error('Unable to reach Supabase articles endpoint.');
   }
 
-  if (supabaseError && firestoreRes.status !== 'fulfilled') {
-    throw supabaseError;
-  }
-  if (!anySourceSucceeded) {
-    if (firestoreRes.status === 'rejected') {
-      handleFirestoreError(firestoreRes.reason, OperationType.LIST, 'posts');
+  if (useFirestoreFallback) {
+    const firestoreDocs = await fetchAllDocs('posts');
+    for (const docSnapshot of firestoreDocs) {
+      const hydrated = hydrateArticle(
+        docSnapshot.id,
+        docSnapshot.data() as RawPostDoc,
+        catMap,
+        settings,
+      );
+      const key = (hydrated.slug || hydrated.id).trim().toLowerCase();
+      if (key) mergedBySlug.set(key, hydrated);
     }
-  }
-  if (supabaseError) {
-    throw supabaseError;
   }
 
   return Array.from(mergedBySlug.values()).sort(

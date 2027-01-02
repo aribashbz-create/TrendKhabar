@@ -1274,6 +1274,55 @@ export async function listCutoverPosts(options: {
   };
 }
 
+export async function getCutoverPostBySlug(
+  slug: string,
+  options: { env?: SupabaseEnvMap; fetchImpl?: typeof fetch } = {},
+): Promise<{ configured: boolean; row: Record<string, unknown> | null }> {
+  const cleanSlug = assertValidCutoverSlug(slug);
+  const cfg = await resolveSupabaseRuntimeConfig(options.env);
+  if (!cfg.configured) {
+    return { configured: false, row: null };
+  }
+
+  const params = new URLSearchParams({
+    select: '*',
+    slug: `eq.${cleanSlug}`,
+    status: 'eq.published',
+    limit: '1',
+  });
+  const res = await (options.fetchImpl ?? fetch)(
+    `${cfg.supabaseUrl}/rest/v1/posts?${params.toString()}`,
+    {
+      method: 'GET',
+      headers: {
+        ...buildSupabaseApiKeyHeaders(cfg.serviceRoleKey),
+        Accept: 'application/json',
+      },
+    },
+  );
+  if (!res.ok) {
+    throw new SupabaseAdapterError(
+      'upstream_error',
+      `Supabase article lookup failed (HTTP ${res.status}).`,
+      502,
+    );
+  }
+
+  const data = (await res.json().catch(() => [])) as unknown;
+  if (!Array.isArray(data)) {
+    throw new SupabaseAdapterError('upstream_error', 'Supabase article lookup returned invalid data.', 502);
+  }
+  const row = data[0] as Record<string, unknown> | undefined;
+  if (
+    !row ||
+    String(row.slug || '').trim().toLowerCase() !== cleanSlug ||
+    String(row.status || '').trim().toLowerCase() !== 'published'
+  ) {
+    return { configured: true, row: null };
+  }
+  return { configured: true, row };
+}
+
 export async function listCutoverScheduledDuePosts(options: {
   env?: SupabaseEnvMap;
   nowMs?: number;

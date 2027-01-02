@@ -434,6 +434,94 @@ async function fetchSupabaseRowCount(
   }
 }
 
+function stableRowValue(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableRowValue).join(',')}]`;
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableRowValue(record[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'undefined';
+}
+
+function supabaseRowsMatch(
+  expected: Record<string, unknown>,
+  actual: Record<string, unknown>,
+): boolean {
+  return Object.entries(expected).every(([key, expectedValue]) => {
+    const actualValue = actual[key];
+    if (
+      typeof expectedValue === 'string' &&
+      typeof actualValue === 'string' &&
+      /(?:_at|_time)$/.test(key)
+    ) {
+      const expectedMs = Date.parse(expectedValue);
+      const actualMs = Date.parse(actualValue);
+      if (Number.isFinite(expectedMs) && Number.isFinite(actualMs)) {
+        return expectedMs === actualMs;
+      }
+    }
+    return stableRowValue(expectedValue) === stableRowValue(actualValue);
+  });
+}
+
+async function fetchSupabaseRowsById(
+  supabaseBaseUrl: string,
+  serviceRoleKey: string,
+  table: string,
+  rows: Record<string, unknown>[],
+  maxRetries: number,
+  retryBaseDelayMs: number,
+  fetchImpl: typeof fetch,
+): Promise<Map<string, Record<string, unknown>>> {
+  const expectedIds = Array.from(
+    new Set(rows.map((row) => String(row.id ?? '')).filter(Boolean)),
+  );
+  const found = new Map<string, Record<string, unknown>>();
+  for (const ids of chunkArray(expectedIds, 50)) {
+    const quotedIds = ids
+      .map((id) => `"${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+      .join(',');
+    const params = new URLSearchParams({
+      select: '*',
+      id: `in.(${quotedIds})`,
+      limit: String(ids.length),
+    });
+    const res = await fetchWithRetry(
+      fetchImpl,
+      `${supabaseBaseUrl}/rest/v1/${table}?${params.toString()}`,
+      {
+        method: 'GET',
+        headers: {
+          apikey: serviceRoleKey,
+          Authorization: `Bearer ${serviceRoleKey}`,
+          Accept: 'application/json',
+        },
+      },
+      maxRetries,
+      retryBaseDelayMs,
+    );
+    if (!res.ok) {
+      throw new Error(`Supabase ${table} reconciliation read failed (HTTP ${res.status}).`);
+    }
+    const result = (await res.json().catch(() => null)) as unknown;
+    if (!Array.isArray(result)) {
+      throw new Error(`Supabase ${table} reconciliation returned invalid data.`);
+    }
+    for (const value of result) {
+      if (value && typeof value === 'object' && typeof (value as Record<string, unknown>).id === 'string') {
+        const row = value as Record<string, unknown>;
+        found.set(String(row.id), row);
+      }
+    }
+  }
+  return found;
+}
+
 export async function runFirestoreToSupabaseMigration(
   options: MigrationOptions,
   localExportOverride?: LocalExportData,
@@ -496,10 +584,79 @@ export async function runFirestoreToSupabaseMigration(
 
   const exportedSnapshot: LocalExportData = {};
   const collectionReports: CollectionReport[] = [];
+  const sourceDocsByCollection = new Map<FirestoreCollectionKey, PlainFirestoreDoc[]>();
+  const preflightRowsByCollection = new Map<
+    FirestoreCollectionKey,
+    Array<Record<string, unknown>>
+  >();
+
+  if (!effectiveDryRun) {
+    let preflightIssueCount = 0;
+    for (const colKey of options.collections) {
+      const spec = COLLECTION_MAPPINGS[colKey];
+      const sourceDocs = options.source === 'firestore'
+        ? await fetchFirestoreCollectionReadonly(
+            spec,
+            projectId,
+            databaseId,
+            firestoreToken,
+            options.pageSize,
+            options.maxRetries,
+            options.retryBaseDelayMs,
+            fetchImpl,
+          )
+        : normalizeExportedDocs(spec, localExport[colKey]);
+      sourceDocsByCollection.set(colKey, sourceDocs);
+      const transformedRows: Array<Record<string, unknown>> = [];
+      for (const doc of sourceDocs) {
+        try {
+          const result = spec.transform(doc);
+          if (
+            result.warnings.length > 0 ||
+            result.unmappedFields.length > 0 ||
+            result.incompatibleReasons.length > 0
+          ) {
+            preflightIssueCount += 1;
+          } else {
+            transformedRows.push(result.row);
+          }
+        } catch {
+          preflightIssueCount += 1;
+        }
+      }
+      preflightRowsByCollection.set(colKey, transformedRows);
+    }
+    if (preflightIssueCount > 0) {
+      throw new Error(
+        `Migration preflight blocked before any Supabase writes: ${preflightIssueCount} source record(s) require review. Run a dry-run and resolve all warnings, unmapped fields, transform failures, and incompatible records first.`,
+      );
+    }
+    const postRows = preflightRowsByCollection.get('posts');
+    if (postRows?.length) {
+      const existingRows = await fetchSupabaseRowsById(
+        supabaseBaseUrl,
+        supabaseServiceKey,
+        COLLECTION_MAPPINGS.posts.supabaseTable,
+        postRows,
+        options.maxRetries,
+        options.retryBaseDelayMs,
+        fetchImpl,
+      );
+      const mismatches = postRows.filter((row) => {
+        const existing = existingRows.get(String(row.id));
+        return existing !== undefined && !supabaseRowsMatch(row, existing);
+      }).length;
+      if (mismatches > 0) {
+        throw new Error(
+          `Migration preflight blocked before any Supabase writes: ${mismatches} existing post record(s) differ from the validated Firestore source. Reconcile manually before retrying.`,
+        );
+      }
+    }
+  }
 
   for (const colKey of options.collections) {
     const spec = COLLECTION_MAPPINGS[colKey];
-    const sourceDocs = options.source === 'firestore'
+    const sourceDocs = sourceDocsByCollection.get(colKey) || (options.source === 'firestore'
       ? await fetchFirestoreCollectionReadonly(
           spec,
           projectId,
@@ -510,7 +667,7 @@ export async function runFirestoreToSupabaseMigration(
           options.retryBaseDelayMs,
           fetchImpl,
         )
-      : normalizeExportedDocs(spec, localExport[colKey]);
+      : normalizeExportedDocs(spec, localExport[colKey]));
 
     if (isExportOnly) {
       exportedSnapshot[colKey] = sourceDocs;
@@ -574,32 +731,16 @@ export async function runFirestoreToSupabaseMigration(
           };
           saveStateFile(options.statePath, state);
         } catch (batchErr) {
-          // Fall back to row-by-row upsert within failed batch so one bad row doesn't drop the rest
-          for (const item of batch) {
-            try {
-              await upsertSupabaseBatch(
-                supabaseBaseUrl,
-                supabaseServiceKey,
-                spec,
-                [item.row],
-                0,
-                options.retryBaseDelayMs,
-                fetchImpl,
-              );
-              importedCount += 1;
-              completedSet.add(item.recordKey);
-            } catch (rowErr) {
-              failedRecords.push({
-                recordKey: item.recordKey,
-                error: sanitizeMigrationError(rowErr ?? batchErr),
-              });
-            }
-          }
+          failedRecords.push({
+            recordKey: batch[0]?.recordKey || 'batch',
+            error: sanitizeMigrationError(batchErr),
+          });
           state.collections[colKey] = {
             completedKeys: Array.from(completedSet),
             lastUpdatedAtIso: new Date().toISOString(),
           };
           saveStateFile(options.statePath, state);
+          break;
         }
       }
     }
@@ -614,6 +755,28 @@ export async function runFirestoreToSupabaseMigration(
           fetchImpl,
         )
       : null;
+    if (!effectiveDryRun && colKey === 'posts') {
+      const expectedRows = preflightRowsByCollection.get(colKey) || [];
+      const actualRows = await fetchSupabaseRowsById(
+        supabaseBaseUrl,
+        supabaseServiceKey,
+        spec.supabaseTable,
+        expectedRows,
+        options.maxRetries,
+        options.retryBaseDelayMs,
+        fetchImpl,
+      );
+      for (const expected of expectedRows) {
+        const recordKey = String(expected.id || 'unknown');
+        const actual = actualRows.get(recordKey);
+        if (!actual || !supabaseRowsMatch(expected, actual)) {
+          failedRecords.push({
+            recordKey,
+            error: 'Supabase post data did not match the validated source after import.',
+          });
+        }
+      }
+    }
 
     const effectiveAccounted = effectiveDryRun
       ? transformedCount + skippedResumedCount - incompatibleRecords.length
@@ -621,6 +784,8 @@ export async function runFirestoreToSupabaseMigration(
     const reconciled =
       failedRecords.length === 0 &&
       incompatibleRecords.length === 0 &&
+      warningCount === 0 &&
+      unmappedSet.size === 0 &&
       effectiveAccounted === sourceDocs.length &&
       (supabaseCountAfter === null || supabaseCountAfter >= sourceDocs.length);
 
@@ -645,6 +810,7 @@ export async function runFirestoreToSupabaseMigration(
     log(
       `[migration] ${colKey} -> ${spec.supabaseTable} (${spec.conflictColumns.join(',')}): source=${sourceDocs.length}, transformed=${transformedCount}, skipped=${skippedResumedCount}, imported=${importedCount}, incompatible=${incompatibleRecords.length}, failed=${failedRecords.length}, warnings=${warningCount}, reconciled=${reconciled}`,
     );
+    if (!reconciled && !effectiveDryRun) break;
   }
 
   if (isExportOnly && options.exportOutPath) {
