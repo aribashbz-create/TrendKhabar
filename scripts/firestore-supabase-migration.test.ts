@@ -396,10 +396,16 @@ async function main() {
     let postAttempts = 0;
     const seenUrls: string[] = [];
     const seenPrefers: string[] = [];
+    const seenSupabaseAuthHeaders: Array<{ apikey: string | null; authorization: string | null }> = [];
     try {
       const mockFetch = (async (url: string, init?: RequestInit) => {
         seenUrls.push(`${init?.method || 'GET'} ${url}`);
         const headers = (init?.headers || {}) as Record<string, string>;
+        const authHeaders = new Headers(init?.headers);
+        seenSupabaseAuthHeaders.push({
+          apikey: authHeaders.get('apikey'),
+          authorization: authHeaders.get('Authorization'),
+        });
         if (headers.Prefer) seenPrefers.push(headers.Prefer);
         if (init?.method === 'POST') {
           postAttempts += 1;
@@ -430,7 +436,7 @@ async function main() {
           reportPath: '',
           collections: ['posts', 'bookmarks'],
           supabaseUrl: 'https://example.supabase.co',
-          supabaseServiceRoleKey: 'test-service-key',
+          supabaseServiceRoleKey: 'sb_secret_unit_test_key',
           fetchImpl: mockFetch,
           logger: () => {},
         },
@@ -441,6 +447,12 @@ async function main() {
       assert.ok(seenUrls.some((u) => u.includes('POST https://example.supabase.co/rest/v1/posts?on_conflict=id')));
       assert.ok(seenUrls.some((u) => u.includes('POST https://example.supabase.co/rest/v1/user_bookmarks?on_conflict=user_id,id')));
       assert.ok(seenPrefers.some((p) => p.includes('resolution=merge-duplicates')));
+      assert.ok(
+        seenSupabaseAuthHeaders.every(
+          (h) => h.apikey === 'sb_secret_unit_test_key' && h.authorization === null,
+        ),
+        'new Supabase secret keys must be sent on apikey only',
+      );
 
       const prevPosts = postAttempts;
       const report2 = await runFirestoreToSupabaseMigration(
@@ -458,7 +470,7 @@ async function main() {
           reportPath: '',
           collections: ['posts', 'bookmarks'],
           supabaseUrl: 'https://example.supabase.co',
-          supabaseServiceRoleKey: 'test-service-key',
+          supabaseServiceRoleKey: 'sb_secret_unit_test_key',
           fetchImpl: mockFetch,
           logger: () => {},
         },
@@ -532,6 +544,18 @@ async function main() {
     const offCfg = await resolveSupabaseRuntimeConfig({});
     assert.equal(offCfg.enabled, false);
     assert.equal(offCfg.configured, false);
+
+    const publishableAdapter = createSupabaseParallelAdapter({
+      env: {
+        ENABLE_SUPABASE_PARALLEL: 'true',
+        SUPABASE_URL: 'https://example.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'sb_publishable_not_a_secret',
+      },
+    });
+    await assert.rejects(
+      () => publishableAdapter.listPublishedPosts(),
+      (err: unknown) => err instanceof SupabaseAdapterError && err.code === 'unconfigured',
+    );
 
     const disabledAdapter = createSupabaseParallelAdapter({ env: {} });
     await assert.rejects(
@@ -710,7 +734,7 @@ async function main() {
             reportPath: '',
             firebaseBucket: bucket,
             supabaseUrl: 'https://example.supabase.co',
-            supabaseServiceRoleKey: 'srv-key',
+            supabaseServiceRoleKey: 'sb_secret_storage_test_key',
             supabaseBucket: 'media',
             logger: () => {},
           },
@@ -724,8 +748,16 @@ async function main() {
     const tmpObj = path.join(process.cwd(), `.tmp-storage-obj-${Date.now()}.webp`);
     fs.writeFileSync(tmpObj, Buffer.from([1, 2, 3, 4]));
     let uploadAttempts = 0;
+    const storageAuthHeaders: Array<{ apikey: string | null; authorization: string | null }> = [];
     try {
       const mockFetch = (async (_url: string, init?: RequestInit) => {
+        if (init?.method === 'POST' || init?.method === 'HEAD') {
+          const authHeaders = new Headers(init?.headers);
+          storageAuthHeaders.push({
+            apikey: authHeaders.get('apikey'),
+            authorization: authHeaders.get('Authorization'),
+          });
+        }
         if (init?.method === 'POST') {
           uploadAttempts += 1;
           if (uploadAttempts === 1) return new Response('retry', { status: 503 });
@@ -751,7 +783,7 @@ async function main() {
           reportPath: '',
           firebaseBucket: bucket,
           supabaseUrl: 'https://example.supabase.co',
-          supabaseServiceRoleKey: 'srv-key',
+          supabaseServiceRoleKey: 'sb_secret_storage_test_key',
           supabaseBucket: 'media',
           fetchImpl: mockFetch,
           logger: () => {},
@@ -763,6 +795,12 @@ async function main() {
       assert.equal(execReport.totals.uploadedObjects, 1);
       assert.equal(execReport.totals.verifiedObjects, 1);
       assert.equal(uploadAttempts, 2);
+      assert.ok(
+        storageAuthHeaders.every(
+          (h) => h.apikey === 'sb_secret_storage_test_key' && h.authorization === null,
+        ),
+        'new Supabase secret keys must be sent on apikey only for Storage uploads and verification',
+      );
 
       // Resume skips already-uploaded object
       const prevAttempts = uploadAttempts;
@@ -779,7 +817,7 @@ async function main() {
           reportPath: '',
           firebaseBucket: bucket,
           supabaseUrl: 'https://example.supabase.co',
-          supabaseServiceRoleKey: 'srv-key',
+          supabaseServiceRoleKey: 'sb_secret_storage_test_key',
           supabaseBucket: 'media',
           fetchImpl: mockFetch,
           logger: () => {},
@@ -797,16 +835,22 @@ async function main() {
 
   await runTest('Supabase adapter Storage helpers enforce admin auth, path safety, and MIME checks', async () => {
     const calls: string[] = [];
+    const adapterAuthHeaders: Array<{ apikey: string | null; authorization: string | null }> = [];
     const adapter = createSupabaseParallelAdapter({
       env: {
         ENABLE_SUPABASE_PARALLEL: 'true',
         SUPABASE_URL: 'https://example.supabase.co',
-        SUPABASE_SERVICE_ROLE_KEY: 'srv-key',
+        SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_adapter_test_key',
         SUPABASE_STORAGE_BUCKET: 'media',
       },
       verifyAdmin: async (hdr) => (hdr === 'Bearer admin-ok' ? { uid: 'admin-1', email: 'a@b.com' } : null),
       fetchImpl: (async (url: string, init?: RequestInit) => {
         calls.push(`${init?.method || 'GET'} ${url}`);
+        const authHeaders = new Headers(init?.headers);
+        adapterAuthHeaders.push({
+          apikey: authHeaders.get('apikey'),
+          authorization: authHeaders.get('Authorization'),
+        });
         return new Response('{}', { status: 200 });
       }) as typeof fetch,
     });
@@ -832,12 +876,47 @@ async function main() {
     );
     assert.equal(uploaded.publicUrl, 'https://example.supabase.co/storage/v1/object/public/media/article-images/pic.webp');
     assert.ok(calls.some((c) => c === 'POST https://example.supabase.co/storage/v1/object/media/article-images/pic.webp'));
+    assert.ok(
+      adapterAuthHeaders.every(
+        (h) => h.apikey === 'sb_secret_adapter_test_key' && h.authorization === null,
+      ),
+      'new Supabase secret keys must be sent on apikey only by the runtime adapter',
+    );
 
     await adapter.deleteStorageObject('Bearer admin-ok', 'article-images/pic.webp');
     assert.ok(calls.some((c) => c === 'DELETE https://example.supabase.co/storage/v1/object/media/article-images/pic.webp'));
 
     const pubUrl = await adapter.getStoragePublicUrl('article-images/pic.webp');
     assert.equal(pubUrl, 'https://example.supabase.co/storage/v1/object/public/media/article-images/pic.webp');
+  });
+
+
+  await runTest('Firebase Storage inventory accepts an authenticated gcloud OAuth access token', async () => {
+    let authorization = '';
+    const report = await runFirebaseStorageToSupabaseMigration({
+      source: 'firebase-storage',
+      dryRun: true,
+      execute: false,
+      bucketVerified: false,
+      resume: false,
+      maxRetries: 0,
+      retryBaseDelayMs: 1,
+      statePath: '',
+      reportPath: '',
+      firebaseBucket: 'focused-theorem-b6t0w.firebasestorage.app',
+      accessToken: 'cloud-shell-user-access-token',
+      fetchImpl: (async (_url: string, init?: RequestInit) => {
+        authorization = new Headers(init?.headers).get('Authorization') || '';
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch,
+      logger: () => {},
+    });
+    assert.equal(authorization, 'Bearer cloud-shell-user-access-token');
+    assert.equal(report.totals.listedObjects, 0);
+    assert.equal(report.allReconciled, true);
   });
 
   console.log('Summary: All Firestore->Supabase DB, Storage, token, auth & route tests passed.');

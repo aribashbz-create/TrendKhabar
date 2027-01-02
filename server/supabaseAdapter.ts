@@ -120,6 +120,25 @@ export interface SupabaseSyncOutcome {
   recordId: string;
 }
 
+
+/**
+ * Opaque sb_secret keys are API keys, not JWTs, and must be sent on apikey only.
+ * Legacy service_role JWTs continue to use both apikey and Authorization.
+ */
+function buildSupabaseApiKeyHeaders(serviceRoleKey: string): Record<string, string> {
+  const key = serviceRoleKey.trim();
+  if (!key || key.startsWith('sb_publishable_')) {
+    throw new SupabaseAdapterError(
+      'unconfigured',
+      'SUPABASE_SERVICE_ROLE_KEY must be a server-side Supabase secret key or legacy service_role key.',
+      503,
+    );
+  }
+  return key.startsWith('sb_secret_')
+    ? { apikey: key }
+    : { apikey: key, Authorization: `Bearer ${key}` };
+}
+
 export class SupabaseAdapterError extends Error {
   readonly code:
     | 'browser_forbidden'
