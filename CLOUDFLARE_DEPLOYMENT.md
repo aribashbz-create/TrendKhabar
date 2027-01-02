@@ -62,6 +62,22 @@ This writes `.google-oauth-credentials.local.json` (Git-ignored, mode `0600`). U
 
 These variables must be configured in the Cloudflare **Production** environment and a new production deployment created after saving them.
 
+## Supabase Google sign-in
+
+Configure Google sign-in in **Supabase → Authentication → Sign In / Providers → Google** using the Web OAuth Client ID and Client Secret. Keep the Client Secret in Supabase only; it is not a Vite variable or a Cloudflare Pages secret. In the matching Google Cloud OAuth client, add these authorized JavaScript origins:
+
+- `https://trendkhabar.com`
+- `https://www.trendkhabar.com`
+
+Set its authorized redirect URI to the Supabase project's provider callback, `https://nkmoxmdvkfrfqiyaeukq.supabase.co/auth/v1/callback`. This is distinct from the app's callback route.
+
+In **Supabase → Authentication → URL Configuration**, use `https://www.trendkhabar.com` as the Site URL and allow both app callback URLs:
+
+- `https://trendkhabar.com/auth/supabase-callback`
+- `https://www.trendkhabar.com/auth/supabase-callback`
+
+The app canonicalizes the apex host to `www`; the two callback entries also cover direct provider redirects to either configured host. Do not use `/auth/callback` for user sign-in; that route is reserved for Google Analytics and Search Console integrations. Production Pages must have `SUPABASE_URL` and `SUPABASE_ANON_KEY` configured (or their `VITE_` equivalents); the service-role key and admin allowlist remain server-only. The application accepts verified Google users for normal contributor sign-in and checks admin authorization separately.
+
 ## Automated Daily SEO Cron Trigger Worker
 
 Because Cloudflare Pages does not run `[triggers] crons` directly, a companion Cloudflare Worker is provided in `workers/seo-cron-worker.ts` with config `wrangler.cron.toml`. It executes daily at `03:00 UTC` and calls `POST https://www.trendkhabar.com/api/cron/seo-sync` with `Authorization: Bearer $CRON_SECRET`.

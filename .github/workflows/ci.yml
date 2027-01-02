@@ -39,6 +39,9 @@ jobs:
       - name: Google Analytics and Search Console integration tests
         run: bun run test:google-integrations
 
+      - name: Supabase Google authentication tests
+        run: bun run test:supabase-auth
+
       - name: Sitemap and SEO workflow regression tests
         run: bun run test:seo-workflow
 

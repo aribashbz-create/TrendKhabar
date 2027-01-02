@@ -1148,6 +1148,20 @@ async function main() {
 
       globalThis.fetch = async (input) => {
         const url = String(input);
+        if (url.includes('/auth/v1/user')) {
+          return makeJsonResponse({
+            id: 'd65a2171-81e5-4661-92bc-35ccf049f377',
+            email: 'aribashbz@gmail.com',
+            email_confirmed_at: '2027-01-01T00:00:00.000Z',
+            app_metadata: { provider: 'google', providers: ['google'] },
+            user_metadata: { full_name: 'TrendKhabar Admin' },
+          });
+        }
+        if (url.includes('/rest/v1/admin_role_allowlist')) {
+          return makeJsonResponse([
+            { email: 'aribashbz@gmail.com', role: 'admin', is_active: true },
+          ]);
+        }
         if (url.includes('securetoken@system.gserviceaccount.com')) {
           return makeJsonResponse({ keys: [publicJwk] });
         }
@@ -1178,6 +1192,8 @@ async function main() {
             headers: { Authorization: `Bearer ${adminJwt}` },
           }),
           env: {
+            SUPABASE_URL: 'https://nkmoxmdvkfrfqiyaeukq.supabase.co',
+            SUPABASE_ANON_KEY: 'test-public-anon-key',
             GOOGLE_OAUTH_CLIENT_ID: { get: async () => 'cf-secrets-store-client-id' },
             GOOGLE_OAUTH_CLIENT_SECRET: { get: async () => 'cf-secrets-store-client-secret' },
             GOOGLE_OAUTH_REFRESH_TOKEN: '1//cf-pages-refresh-token',
