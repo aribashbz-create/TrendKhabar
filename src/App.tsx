@@ -27,6 +27,8 @@ import { PublicRuntimeProvider, type PublicRuntimeActions } from './lib/publicRu
 import { RouterProvider, useRouter } from './lib/router.tsx';
 import { SsrDataProvider, type SsrPayload } from './lib/ssrContext.tsx';
 import { SupabaseAuthProvider, useSupabaseAuth } from './lib/supabaseAuthClient.tsx';
+import { isSupabaseOAuthCallbackUrl } from './lib/supabaseOAuthCallback.ts';
+import { SupabaseOAuthCallbackPage } from './pages/SupabaseOAuthCallbackPage.tsx';
 import type { BootstrapData } from './types/news.ts';
 
 function lazyWithRetry<T extends ComponentType<any>>(
@@ -66,7 +68,7 @@ function RouteLoadingFallback({ dark = false }: { dark?: boolean }) {
 }
 
 function AppRoutes({ initialBootstrap }: { initialBootstrap: BootstrapData | null }) {
-  const { pathname } = useRouter();
+  const { pathname, search } = useRouter();
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(initialBootstrap);
 
   const loadBootstrap = useCallback(async (fromServer = false) => {
@@ -94,9 +96,28 @@ function AppRoutes({ initialBootstrap }: { initialBootstrap: BootstrapData | nul
   useEffect(() => {
     if (pathname === '/admin' || pathname.startsWith('/admin/')) return;
     if (pathname === '/login' || pathname === '/auth/supabase-callback') return;
+    if (
+      isSupabaseOAuthCallbackUrl(
+        pathname,
+        search,
+        typeof window !== 'undefined' ? window.location.hash : '',
+      )
+    ) return;
     if (isArticleRoute(pathname)) return;
     return trackPublicPageView({ path: pathname });
-  }, [pathname]);
+  }, [pathname, search]);
+
+  if (
+    pathname !== '/admin' &&
+    !pathname.startsWith('/admin/') &&
+    isSupabaseOAuthCallbackUrl(
+      pathname,
+      search,
+      typeof window !== 'undefined' ? window.location.hash : '',
+    )
+  ) {
+    return <SupabaseOAuthCallbackPage />;
+  }
 
   if (pathname === '/admin' || pathname.startsWith('/admin/')) {
     return (

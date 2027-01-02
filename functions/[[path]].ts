@@ -1635,61 +1635,6 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   if (pathname === '/api' || pathname.startsWith('/api/')) return handleApi(context);
   if (request.method !== 'GET' && request.method !== 'HEAD') return context.next();
 
-  // Dedicated popup/redirect callback page for Supabase Google OAuth.
-  // Preserves /auth/callback exclusively for Google Search Console / GA4 admin OAuth.
-  if (pathname === '/auth/supabase-callback') {
-    const callbackHtml = `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="robots" content="noindex, nofollow" />
-    <title>Completing Sign In — Trend Khabar</title>
-  </head>
-  <body style="font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#F5F4FA;color:#17152B;">
-    <div style="text-align:center;padding:24px;">
-      <p style="font-size:15px;font-weight:600;margin:0 0 8px;">Completing Google sign-in...</p>
-      <p style="font-size:13px;color:#777489;margin:0;">This window will close automatically.</p>
-    </div>
-    <script>
-      (function () {
-        var search = window.location.search || '';
-        var hash = window.location.hash || '';
-        if (window.opener && !window.opener.closed) {
-          try {
-            window.opener.postMessage(
-              { type: 'SUPABASE_OAUTH_CALLBACK', search: search, hash: hash },
-              window.location.origin
-            );
-          } catch (e) {}
-          setTimeout(function () { window.close(); }, 150);
-          return;
-        }
-        var target = '/submit-article';
-        try {
-          var saved = sessionStorage.getItem('tk_oauth_return_to');
-          if (saved && saved.charAt(0) === '/' && saved.slice(0, 2) !== '//' && saved.indexOf('\\\\') === -1) {
-            target = saved;
-          }
-        } catch (e) {}
-        window.location.replace('/login?oauth_complete=1&next=' + encodeURIComponent(target) + (search ? '&' + search.slice(1) : '') + hash);
-      })();
-    </script>
-  </body>
-</html>`;
-    return applySecurityHeaders(
-      new Response(request.method === 'HEAD' ? null : callbackHtml, {
-        status: 200,
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'X-Robots-Tag': 'noindex, nofollow',
-        },
-      }),
-      pathname,
-    );
-  }
-
   const baseUrl = getBaseUrl(request, context.env);
   if (pathname === '/robots.txt') {
     const body = buildRobotsTxt(baseUrl);
@@ -1908,7 +1853,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
   const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
   const isNoIndexPrivatePath =
-    isAdminPath || pathname === '/login' || pathname === '/submit-article';
+    isAdminPath || pathname === '/login' || pathname === '/submit-article' || pathname === '/auth/supabase-callback';
   const snapshot = shouldSkipSeoSnapshot(pathname)
     ? null
     : await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv }).catch(() => null);
