@@ -33,7 +33,6 @@ let singletonClient: SupabaseClient | null = null;
 let singletonConfig: PublicSupabaseConfig | null = null;
 let configPromise: Promise<PublicSupabaseConfig> | null = null;
 let latestAccessToken: string | null = null;
-let latestVerifiedSupabaseAdmin = false;
 
 const inFlightCodeExchanges = new Map<string, Promise<boolean>>();
 const completedCodeExchanges = new Set<string>();
@@ -158,26 +157,6 @@ export function getCachedSupabaseAccessToken(): string | null {
   return latestAccessToken;
 }
 
-/**
- * Returns true only when the server (/api/auth/me) verified the active
- * Supabase Google session as an authorized admin. Server endpoints still
- * independently verify every request.
- */
-export function isCachedSupabaseAdminActive(): boolean {
-  return Boolean(latestAccessToken && latestVerifiedSupabaseAdmin);
-}
-
-/**
- * Refreshes the active Supabase session token for authenticated API requests.
- */
-export async function requireSupabaseAccessToken(): Promise<string> {
-  const token = await getSupabaseAccessToken(false);
-  if (!token) {
-    throw new Error('Please sign in with an authorized Google admin account to continue.');
-  }
-  return token;
-}
-
 export async function fetchWithSupabaseAuth(
   input: RequestInfo | URL,
   init: RequestInit = {},
@@ -296,7 +275,6 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
     setSession(nextSession);
 
     if (!nextSession?.access_token) {
-      latestVerifiedSupabaseAdmin = false;
       setUser(null);
       return null;
     }
@@ -304,7 +282,6 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
     const { user: serverUser, rejected, error } = await fetchServerVerifiedProfile(nextSession.access_token);
     if (!mountedRef.current) return serverUser;
     if (serverUser) {
-      latestVerifiedSupabaseAdmin = Boolean(serverUser.isAdmin);
       setUser(serverUser);
       setAuthError('');
       return serverUser;
@@ -312,7 +289,6 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
 
     if (rejected) {
       latestAccessToken = null;
-      latestVerifiedSupabaseAdmin = false;
       setSession(null);
       setUser(null);
       if (clientRef.current) {
@@ -323,7 +299,6 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
     }
 
     // Keep basic display profile only if server was unreachable; never grant admin client-side.
-    latestVerifiedSupabaseAdmin = false;
     const fallback = buildUserFromSessionFallback(nextSession);
     setUser(fallback);
     if (error && !fallback) {
@@ -597,7 +572,6 @@ export function SupabaseAuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     setAuthError('');
     latestAccessToken = null;
-    latestVerifiedSupabaseAdmin = false;
     try {
       sessionStorage.removeItem(RETURN_TO_STORAGE_KEY);
     } catch {
