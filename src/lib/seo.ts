@@ -22,7 +22,8 @@ export type StaticPageSlug =
   | 'privacy-policy'
   | 'terms'
   | 'editorial-policy'
-  | 'disclaimer';
+  | 'disclaimer'
+  | 'submit-article';
 
 export interface SeoMetadata {
   title: string;
@@ -1314,6 +1315,11 @@ export function buildStaticPageSeo(
       rawTitle: `Editorial Disclaimer & Informational Scope — ${siteName}`,
       rawDescription: `Understand the informational scope, external reference policies, and editorial disclaimers governing news, market, and policy reporting on ${siteName}.`,
       qualifiers: ['Informational Notice', 'Editorial Scope'],
+    },
+    'submit-article': {
+      rawTitle: `Submit a Guest Article — ${siteName}`,
+      rawDescription: `Contribute original news reports or well-sourced explainers to ${siteName}. No login required; minimum 500 words and editorial quality guidelines apply.`,
+      qualifiers: ['Guest Contributor', 'Submit Article'],
     },
   };
 

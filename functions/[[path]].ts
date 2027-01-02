@@ -27,7 +27,6 @@ import {
   routeExistsInSnapshot,
   setCachedSsrHtml,
   snapshotToArticles,
-  verifyAuthorizedFirebaseAdminBearer,
 } from '../server/seoService.ts';
 import {
   type RuntimeEnvBindingMap,
@@ -68,6 +67,21 @@ import {
   runScheduledSeoMaintenance,
   type PublishingWorkflowAction,
 } from '../server/seoWorkflow.ts';
+import {
+  resolvePublicSupabaseConfigPayload,
+  verifyAuthorizedSupabaseAdminBearer,
+  verifySupabaseUserFromHeader,
+  type ServerEnvMap,
+} from '../server/supabaseAuth.ts';
+import {
+  approveUserSubmission,
+  createUserSubmission,
+  listPublicSupabaseCategories,
+  listUserSubmissions,
+  rejectUserSubmission,
+  updateUserSubmission,
+  type SubmissionInputPayload,
+} from '../server/submissionsService.ts';
 import type { SitemapHealthReport } from '../src/types/news.ts';
 
 type PagesContext = {
@@ -82,7 +96,7 @@ const securityHeaders = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'accelerometer=(), autoplay=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()',
-  'Content-Security-Policy-Report-Only': "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://firebasestorage.googleapis.com https://*.supabase.co; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://firebasestorage.googleapis.com https://www.googleapis.com https://oauth2.googleapis.com https://analyticsdata.googleapis.com https://www.google-analytics.com https://region1.google-analytics.com https://searchconsole.googleapis.com; frame-src 'self' https://www.googletagmanager.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://accounts.google.com; frame-ancestors 'self'; form-action 'self' https://accounts.google.com; media-src 'self' blob: data:; worker-src 'self' blob:; upgrade-insecure-requests",
+  'Content-Security-Policy-Report-Only': "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://firebasestorage.googleapis.com https://*.supabase.co; connect-src 'self' https://*.supabase.co https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://firebasestorage.googleapis.com https://www.googleapis.com https://oauth2.googleapis.com https://analyticsdata.googleapis.com https://www.google-analytics.com https://region1.google-analytics.com https://searchconsole.googleapis.com; frame-src 'self' https://www.googletagmanager.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://accounts.google.com; frame-ancestors 'self'; form-action 'self' https://accounts.google.com; media-src 'self' blob: data:; worker-src 'self' blob:; upgrade-insecure-requests",
 };
 
 function getDefaultEdgeCache(): Cache | null {
@@ -187,6 +201,8 @@ function isPublicHtmlCacheablePath(pathname: string): boolean {
   if (
     lower === '/admin' ||
     lower.startsWith('/admin/') ||
+    lower === '/login' ||
+    lower === '/submit-article' ||
     lower === '/search' ||
     lower === '/auth' ||
     lower.startsWith('/auth/') ||
@@ -206,6 +222,8 @@ function shouldSkipSeoSnapshot(pathname: string): boolean {
   if (
     lower === '/admin' ||
     lower.startsWith('/admin/') ||
+    lower === '/login' ||
+    lower === '/submit-article' ||
     lower === '/auth' ||
     lower.startsWith('/auth/') ||
     lower.startsWith('/.well-known/')
@@ -291,8 +309,9 @@ const publicSubmissionRateBuckets = new Map<string, number[]>();
  */
 function consumePublicSubmissionRateLimit(
   request: Request,
-  endpoint: 'newsletter' | 'comment',
+  endpoint: 'newsletter' | 'comment' | 'article-submit' | 'article-edit',
   maxRequests: number,
+  windowMs = PUBLIC_SUBMISSION_RATE_WINDOW_MS,
 ): number {
   // CF-Connecting-IP is injected by Cloudflare. Do not trust client-supplied
   // forwarding headers as rate-limit identities when that edge value is absent.
@@ -300,14 +319,14 @@ function consumePublicSubmissionRateLimit(
   const key = `${endpoint}:${clientIp}`;
   const now = Date.now();
   const recent = (publicSubmissionRateBuckets.get(key) || []).filter(
-    (timestamp) => now - timestamp < PUBLIC_SUBMISSION_RATE_WINDOW_MS,
+    (timestamp) => now - timestamp < windowMs,
   );
 
   if (recent.length >= maxRequests) {
     publicSubmissionRateBuckets.set(key, recent);
     return Math.max(
       1,
-      Math.ceil((PUBLIC_SUBMISSION_RATE_WINDOW_MS - (now - recent[0])) / 1000),
+      Math.ceil((windowMs - (now - recent[0])) / 1000),
     );
   }
 
@@ -380,8 +399,21 @@ async function readBoundedJsonBody(
   }
 }
 
-async function requireAdmin(request: Request): Promise<boolean> {
-  return Boolean(await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined));
+async function requireAdmin(request: Request, env?: ServerEnvMap): Promise<boolean> {
+  return Boolean(
+    await verifyAuthorizedSupabaseAdminBearer(request.headers.get('Authorization') || undefined, {
+      env,
+    }),
+  );
+}
+
+async function verifyAdminForCutover(
+  authHeader: string | undefined,
+  env?: ServerEnvMap,
+): Promise<{ uid: string; email: string } | null> {
+  const admin = await verifyAuthorizedSupabaseAdminBearer(authHeader, { env });
+  if (!admin) return null;
+  return { uid: admin.id, email: admin.email };
 }
 
 async function timingSafeSecretMatch(actual: string, expected: string): Promise<boolean> {
@@ -402,6 +434,7 @@ type CronCaller = 'cron' | 'admin' | null;
 async function isAuthorizedCronCaller(
   request: Request,
   env: RuntimeEnvMap,
+  supabaseEnv?: ServerEnvMap,
 ): Promise<CronCaller> {
   const cronSecret = (env.CRON_SECRET || '').trim();
   const authHeader = request.headers.get('Authorization') || '';
@@ -411,9 +444,9 @@ async function isAuthorizedCronCaller(
     return 'cron';
   }
 
-  // A missing CRON_SECRET disables shared-secret auth; a verified Firebase admin
-  // ID token remains the only permitted caller in that configuration.
-  const verifiedAdmin = await verifyAuthorizedFirebaseAdminBearer(authHeader);
+  // A missing CRON_SECRET disables shared-secret auth; a verified Supabase Google
+  // admin session remains the only permitted caller in that configuration.
+  const verifiedAdmin = await verifyAuthorizedSupabaseAdminBearer(authHeader, { env: supabaseEnv });
   return verifiedAdmin ? 'admin' : null;
 }
 
@@ -429,11 +462,220 @@ async function handleApi(context: PagesContext): Promise<Response> {
     pathname.startsWith('/api/admin/gsc/');
   const env = needsGoogleEnv ? (await resolveRuntimeEnvMap(context.env)) ?? {} : {};
   const supabaseEnv = (context.env || {}) as SupabaseEnvMap;
+  const authEnv = (context.env || {}) as ServerEnvMap;
   const baseUrl = getBaseUrl(request, context.env);
+
+  if (pathname === '/api/guest-posts/invalidate') {
+    return json(
+      { error: 'Anonymous guest submissions are disabled. Please sign in with Google at /submit-article.' },
+      410,
+    );
+  }
+
+  // Public, browser-safe Supabase client configuration read directly from Cloudflare env.
+  // Never exposes SUPABASE_SERVICE_ROLE_KEY or AUTHORIZED_ADMIN_EMAILS.
+  if (pathname === '/api/auth/supabase-config' && request.method === 'GET') {
+    const payload = await resolvePublicSupabaseConfigPayload(authEnv);
+    return json(payload, 200, { 'Cache-Control': 'no-store' });
+  }
+
+  if (pathname === '/api/auth/me' && request.method === 'GET') {
+    const user = await verifySupabaseUserFromHeader(
+      request.headers.get('Authorization') || undefined,
+      { env: authEnv },
+    );
+    if (!user) {
+      return json({ error: 'Valid Supabase Google session required.' }, 401);
+    }
+    return json(
+      {
+        user: {
+          id: user.id,
+          email: user.email,
+          displayName: user.displayName,
+          avatarUrl: user.avatarUrl,
+          provider: user.provider,
+          isAdmin: user.isAdmin,
+        },
+      },
+      200,
+      { 'Cache-Control': 'no-store' },
+    );
+  }
+
+  if (pathname === '/api/public/categories' && request.method === 'GET') {
+    try {
+      const categories = await listPublicSupabaseCategories({ env: authEnv });
+      return json(
+        { categories },
+        200,
+        { 'Cache-Control': 'public, max-age=60, stale-while-revalidate=120' },
+      );
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to load categories from Supabase.' }, 502);
+    }
+  }
+
+  if (pathname === '/api/submissions/mine' && request.method === 'GET') {
+    const user = await verifySupabaseUserFromHeader(
+      request.headers.get('Authorization') || undefined,
+      { env: authEnv },
+    );
+    if (!user) {
+      return json({ error: 'Please sign in with Google to view your submitted articles.' }, 401);
+    }
+    try {
+      const submissions = await listUserSubmissions({ user, env: authEnv });
+      return json({ submissions }, 200, { 'Cache-Control': 'no-store' });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to load your submitted articles.' }, 502);
+    }
+  }
+
+  if (pathname === '/api/submissions' && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const user = await verifySupabaseUserFromHeader(
+      request.headers.get('Authorization') || undefined,
+      { env: authEnv },
+    );
+    if (!user) {
+      return json({ error: 'Please sign in with Google to submit an article.' }, 401);
+    }
+    const retryAfter = consumePublicSubmissionRateLimit(request, 'article-submit', 5, 15 * 60_000);
+    if (retryAfter > 0) {
+      return json(
+        { error: 'You have reached the submission rate limit. Please wait before trying again.' },
+        429,
+        { 'Retry-After': String(retryAfter) },
+      );
+    }
+    const parsedBody = await readBoundedJsonBody(request, 2 * 1024 * 1024);
+    if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
+    if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
+    try {
+      const submission = await createUserSubmission({
+        user,
+        payload: (parsedBody.data || {}) as unknown as SubmissionInputPayload,
+        env: authEnv,
+      });
+      return json({ ok: true, submission }, 201);
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json(
+        { error: err instanceof Error ? err.message : 'Unable to submit article right now.' },
+        502,
+      );
+    }
+  }
+
+  const submissionIdMatch = pathname.match(/^\/api\/submissions\/([^/]+)$/);
+  if (submissionIdMatch && request.method === 'PUT') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const user = await verifySupabaseUserFromHeader(
+      request.headers.get('Authorization') || undefined,
+      { env: authEnv },
+    );
+    if (!user) {
+      return json({ error: 'Please sign in with Google to edit your submission.' }, 401);
+    }
+    const retryAfter = consumePublicSubmissionRateLimit(request, 'article-edit', 10, 15 * 60_000);
+    if (retryAfter > 0) {
+      return json(
+        { error: 'Too many edits in a short period. Please wait before trying again.' },
+        429,
+        { 'Retry-After': String(retryAfter) },
+      );
+    }
+    const parsedBody = await readBoundedJsonBody(request, 2 * 1024 * 1024);
+    if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
+    if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
+    try {
+      const submission = await updateUserSubmission({
+        user,
+        submissionId: decodeURIComponent(submissionIdMatch[1]),
+        payload: (parsedBody.data || {}) as unknown as SubmissionInputPayload,
+        env: authEnv,
+      });
+      return json({ ok: true, submission });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json(
+        { error: err instanceof Error ? err.message : 'Unable to update submission right now.' },
+        502,
+      );
+    }
+  }
+
+  const adminSubmissionApproveMatch = pathname.match(/^\/api\/admin\/submissions\/([^/]+)\/approve$/);
+  if (adminSubmissionApproveMatch && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const admin = await verifyAuthorizedSupabaseAdminBearer(
+      request.headers.get('Authorization') || undefined,
+      { env: authEnv },
+    );
+    if (!admin) return json({ error: 'Authorized administrator session required.' }, 401);
+    try {
+      const row = await approveUserSubmission({
+        admin,
+        submissionId: decodeURIComponent(adminSubmissionApproveMatch[1]),
+        env: authEnv,
+      });
+      const slug = typeof row.slug === 'string' ? row.slug : '';
+      if (slug) clearDeletedSlug(slug);
+      invalidateSeoSnapshotCache();
+      await bumpEdgeCacheGeneration(getDefaultEdgeCache(), url.origin);
+      return json({ ok: true, row });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to approve submission.' }, 502);
+    }
+  }
+
+  const adminSubmissionRejectMatch = pathname.match(/^\/api\/admin\/submissions\/([^/]+)\/reject$/);
+  if (adminSubmissionRejectMatch && request.method === 'POST') {
+    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const admin = await verifyAuthorizedSupabaseAdminBearer(
+      request.headers.get('Authorization') || undefined,
+      { env: authEnv },
+    );
+    if (!admin) return json({ error: 'Authorized administrator session required.' }, 401);
+    const parsedBody = await readBoundedJsonBody(request, 8 * 1024);
+    if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
+    if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
+    try {
+      const reason = typeof parsedBody.data?.reason === 'string' ? parsedBody.data.reason : '';
+      const row = await rejectUserSubmission({
+        admin,
+        submissionId: decodeURIComponent(adminSubmissionRejectMatch[1]),
+        reason,
+        env: authEnv,
+      });
+      invalidateSeoSnapshotCache();
+      await bumpEdgeCacheGeneration(getDefaultEdgeCache(), url.origin);
+      return json({ ok: true, row });
+    } catch (err) {
+      if (err instanceof SupabaseAdapterError) {
+        return json({ error: err.message, code: err.code }, err.status);
+      }
+      return json({ error: 'Unable to reject submission.' }, 502);
+    }
+  }
 
   if (pathname === '/api/seo/invalidate-cache' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     const parsedBody = await readBoundedJsonBody(request);
     if (parsedBody.error === 'too-large') {
       return json({ error: 'Request body is too large.' }, 413);
@@ -475,7 +717,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/seo/health' && request.method === 'GET') {
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
       const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
       const health = await checkGoogleConnectionsHealth(env, settingsFallback || undefined);
@@ -486,7 +728,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/seo-reports' && request.method === 'GET') {
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
       const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
       const report = await loadCachedSeoReport({
@@ -503,7 +745,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   if (pathname === '/api/admin/seo-reports/sync' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
       const edgeCache = getDefaultEdgeCache();
       const edgeGen = await getEdgeCacheGeneration(edgeCache, url.origin);
@@ -529,7 +771,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/ga4/realtime' && request.method === 'GET') {
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
       const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
       const snapshot = await fetchGa4RealtimeSnapshot(env, settingsFallback || undefined);
@@ -540,7 +782,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/ga4/traffic' && request.method === 'GET') {
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
       const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
       const snapshot = await fetchGa4TrafficSnapshot(env, settingsFallback || undefined);
@@ -552,7 +794,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   if (pathname === '/api/admin/gsc/submit-sitemaps' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     const parsedBody = await readBoundedJsonBody(request);
     if (parsedBody.error === 'too-large') {
       return json({ error: 'Request body is too large.' }, 413);
@@ -587,7 +829,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   if (pathname === '/api/admin/seo/publish-workflow' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     const parsedBody = await readBoundedJsonBody(request, 256 * 1024);
     if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
     if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
@@ -660,7 +902,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   if (pathname === '/api/admin/seo/health-check' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
       invalidateSeoSnapshotCache();
       const edgeCache = getDefaultEdgeCache();
@@ -688,7 +930,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   if (pathname === '/api/admin/seo/retry-tasks' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
       const result = await runScheduledSeoMaintenance({
         baseUrl,
@@ -707,7 +949,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
     if (request.method !== 'POST' && request.method !== 'GET') {
       return json({ error: 'Method not allowed.' }, 405);
     }
-    const cronCaller = await isAuthorizedCronCaller(request, env);
+    const cronCaller = await isAuthorizedCronCaller(request, env, authEnv);
     if (!cronCaller) {
       return json({ error: 'Unauthorized: invalid or missing CRON_SECRET / admin token.' }, 401);
     }
@@ -921,7 +1163,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/posts' && request.method === 'GET') {
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     const rawLimit = Number(url.searchParams.get('limit') || 500);
     try {
       const result = await listCutoverPosts({
@@ -940,7 +1182,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   if (pathname === '/api/admin/posts' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     const parsedBody = await readBoundedJsonBody(request, 3 * 1024 * 1024);
     if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
     if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
@@ -948,6 +1190,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
       const saved = await upsertCutoverPost({
         env: supabaseEnv,
         authHeader: request.headers.get('Authorization') || undefined,
+        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
         payload: parsedBody.data as unknown as CutoverPostSaveInput,
       });
       clearDeletedSlug(saved.slug);
@@ -971,7 +1214,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
   const adminPostTrendingMatch = pathname.match(/^\/api\/admin\/posts\/([^/]+)\/trending$/);
   if (adminPostTrendingMatch && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     const parsedBody = await readBoundedJsonBody(request, 512 * 1024);
     if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
     if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
@@ -988,6 +1231,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
       const updated = await updateCutoverTrending({
         env: supabaseEnv,
         authHeader: request.headers.get('Authorization') || undefined,
+        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
         idOrSlug: decodeURIComponent(adminPostTrendingMatch[1]),
         action,
         days: typeof body.days === 'number' ? body.days : undefined,
@@ -1007,11 +1251,12 @@ async function handleApi(context: PagesContext): Promise<Response> {
   const adminPostIdMatch = pathname.match(/^\/api\/admin\/posts\/([^/]+)$/);
   if (adminPostIdMatch && request.method === 'DELETE') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     try {
       const result = await deleteCutoverPost({
         env: supabaseEnv,
         authHeader: request.headers.get('Authorization') || undefined,
+        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
         idOrSlug: decodeURIComponent(adminPostIdMatch[1]),
       });
       const edgeCache = getDefaultEdgeCache();
@@ -1038,12 +1283,13 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/media' && request.method === 'GET') {
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     const rawLimit = Number(url.searchParams.get('limit') || 250);
     try {
       const rows = await listCutoverMediaAssets({
         env: supabaseEnv,
         authHeader: request.headers.get('Authorization') || undefined,
+        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
         limit: Number.isFinite(rawLimit) ? rawLimit : 250,
       });
       return json({ rows }, 200, { 'Cache-Control': 'no-store' });
@@ -1057,7 +1303,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   if (pathname === '/api/admin/media' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     const parsedBody = await readBoundedJsonBody(request, 32 * 1024);
     if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
     if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
@@ -1073,6 +1319,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
       const created = await addCutoverMediaAsset({
         env: supabaseEnv,
         authHeader: request.headers.get('Authorization') || undefined,
+        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
         input: {
           id: typeof body.id === 'string' ? body.id : undefined,
           filename: typeof body.filename === 'string' ? body.filename : 'image.jpg',
@@ -1093,7 +1340,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   if (pathname === '/api/admin/media/upload' && request.method === 'POST') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     const parsedBody = await readBoundedJsonBody(request, 3 * 1024 * 1024);
     if (parsedBody.error === 'too-large') return json({ error: 'Image upload request is too large.' }, 413);
     if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
@@ -1109,6 +1356,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
       const uploaded = await uploadCutoverMediaToStorage({
         env: supabaseEnv,
         authHeader: request.headers.get('Authorization') || undefined,
+        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
         filename: typeof body.filename === 'string' ? body.filename : 'image.webp',
         mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
         dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : '',
@@ -1128,12 +1376,13 @@ async function handleApi(context: PagesContext): Promise<Response> {
   const adminMediaIdMatch = pathname.match(/^\/api\/admin\/media\/([^/]+)$/);
   if (adminMediaIdMatch && request.method === 'DELETE') {
     if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
     const imageUrlParam = url.searchParams.get('imageUrl') || undefined;
     try {
       const deleted = await deleteCutoverMediaAsset({
         env: supabaseEnv,
         authHeader: request.headers.get('Authorization') || undefined,
+        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
         mediaId: decodeURIComponent(adminMediaIdMatch[1]),
         imageUrl: imageUrlParam,
       });
@@ -1147,9 +1396,12 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/supabase/status' && request.method === 'GET') {
-    const admin = await verifyAuthorizedFirebaseAdminBearer(request.headers.get('Authorization') || undefined);
+    const admin = await verifyAuthorizedSupabaseAdminBearer(
+      request.headers.get('Authorization') || undefined,
+      { env: authEnv },
+    );
     if (!admin) {
-      return json({ error: 'Unauthorized: authorized Firebase admin token required.' }, 401);
+      return json({ error: 'Unauthorized: authorized Supabase admin session required.' }, 401);
     }
     const status = await resolveSupabaseStatusPayload(supabaseEnv);
     return json(status);
@@ -1337,6 +1589,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     !pathname.startsWith('/api/') &&
     !pathname.startsWith('/assets/') &&
     url.pathname !== '/auth/callback/' &&
+    url.pathname !== '/auth/supabase-callback/' &&
     !/\.(?:xml|txt)$/i.test(pathname);
 
   // Legacy PHP/WordPress homepage URLs should consolidate to the canonical root.
@@ -1381,6 +1634,61 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
   if (pathname === '/api' || pathname.startsWith('/api/')) return handleApi(context);
   if (request.method !== 'GET' && request.method !== 'HEAD') return context.next();
+
+  // Dedicated popup/redirect callback page for Supabase Google OAuth.
+  // Preserves /auth/callback exclusively for Google Search Console / GA4 admin OAuth.
+  if (pathname === '/auth/supabase-callback') {
+    const callbackHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Completing Sign In — Trend Khabar</title>
+  </head>
+  <body style="font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#F5F4FA;color:#17152B;">
+    <div style="text-align:center;padding:24px;">
+      <p style="font-size:15px;font-weight:600;margin:0 0 8px;">Completing Google sign-in...</p>
+      <p style="font-size:13px;color:#777489;margin:0;">This window will close automatically.</p>
+    </div>
+    <script>
+      (function () {
+        var search = window.location.search || '';
+        var hash = window.location.hash || '';
+        if (window.opener && !window.opener.closed) {
+          try {
+            window.opener.postMessage(
+              { type: 'SUPABASE_OAUTH_CALLBACK', search: search, hash: hash },
+              window.location.origin
+            );
+          } catch (e) {}
+          setTimeout(function () { window.close(); }, 150);
+          return;
+        }
+        var target = '/submit-article';
+        try {
+          var saved = sessionStorage.getItem('tk_oauth_return_to');
+          if (saved && saved.charAt(0) === '/' && saved.slice(0, 2) !== '//' && saved.indexOf('\\\\') === -1) {
+            target = saved;
+          }
+        } catch (e) {}
+        window.location.replace('/login?oauth_complete=1&next=' + encodeURIComponent(target) + (search ? '&' + search.slice(1) : '') + hash);
+      })();
+    </script>
+  </body>
+</html>`;
+    return applySecurityHeaders(
+      new Response(request.method === 'HEAD' ? null : callbackHtml, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex, nofollow',
+        },
+      }),
+      pathname,
+    );
+  }
 
   const baseUrl = getBaseUrl(request, context.env);
   if (pathname === '/robots.txt') {
@@ -1599,6 +1907,8 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     );
   }
   const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
+  const isNoIndexPrivatePath =
+    isAdminPath || pathname === '/login' || pathname === '/submit-article';
   const snapshot = shouldSkipSeoSnapshot(pathname)
     ? null
     : await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv }).catch(() => null);
@@ -1624,8 +1934,8 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const fallbackHtml = injectFallbackCanonicalIntoHtml(rawHtml, `${pathname}${url.search}`);
     const headers = new Headers(assetResponse.headers);
     headers.set('Content-Type', 'text/html; charset=utf-8');
-    headers.set('Cache-Control', isAdminPath ? 'no-store, private' : 'no-store');
-    if (isAdminPath) {
+    headers.set('Cache-Control', isNoIndexPrivatePath ? 'no-store, private' : 'no-store');
+    if (isNoIndexPrivatePath) {
       headers.delete('Access-Control-Allow-Origin');
       headers.set('X-Robots-Tag', 'noindex, nofollow');
     }

@@ -28,7 +28,8 @@
         "authorBio": { "type": "string", "maxLength": 400 },
         "authorPhoto": { "type": "string", "maxLength": 1000 },
         "authorEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
-        "status": { "type": "string", "enum": ["draft", "published", "scheduled"] },
+        "status": { "type": "string", "enum": ["draft", "published", "scheduled", "pending"] },
+        "isGuestPost": { "type": "boolean" },
         "isTrending": { "type": "boolean" },
         "trendingStartedAtMs": { "type": "integer", "minimum": 0 },
         "trendingExpiresAtMs": { "type": "integer", "minimum": 0 },
@@ -400,12 +401,24 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reportType", "status", "syncedAtMs", "dateRange", "message", "data", "updatedAt"]
+    },
+    "GuestPostMeta": {
+      "title": "GuestPostMeta",
+      "description": "Private contributor email metadata for guest submissions, isolated from public posts and readable strictly by admin",
+      "type": "object",
+      "properties": {
+        "postSlug": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z0-9-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorEmail": { "type": "string", "format": "email", "minLength": 5, "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postSlug", "authorName", "authorEmail", "createdAt"]
     }
   },
   "firestore": {
     "/posts/{postId}": {
       "schema": { "$ref": "#/entities/Post" },
-      "description": "Blog posts and news articles; published posts are publicly readable while drafts/scheduled posts and all writes require admin authorization"
+      "description": "Blog posts and news articles; published posts are publicly readable while drafts/scheduled/pending posts require admin authorization. Public guest posts may be created with strict validation."
     },
     "/categories/{categoryId}": {
       "schema": { "$ref": "#/entities/Category" },
@@ -474,6 +487,10 @@
     "/seo_reports/{reportId}": {
       "schema": { "$ref": "#/entities/SeoReport" },
       "description": "Admin-only cached Search Console, indexing, sitemap, and GA4 performance reports"
+    },
+    "/guestPostMeta/{postId}": {
+      "schema": { "$ref": "#/entities/GuestPostMeta" },
+      "description": "Private guest contributor email records (create-only on public submission, admin read/delete only)"
     }
   }
 }

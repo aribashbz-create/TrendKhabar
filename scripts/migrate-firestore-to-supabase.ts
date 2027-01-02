@@ -554,7 +554,12 @@ export async function runFirestoreToSupabaseMigration(
     }
 
     let importedCount = 0;
-    if (!effectiveDryRun && pendingRows.length > 0) {
+    const hasTransformMismatch = incompatibleRecords.length > 0 || failedRecords.length > 0;
+    if (!effectiveDryRun && hasTransformMismatch) {
+      log(
+        `[migration] HALTED ${colKey}: detected ${incompatibleRecords.length} incompatible and ${failedRecords.length} failed record(s) before write. No records were modified or deleted in ${spec.supabaseTable}.`,
+      );
+    } else if (!effectiveDryRun && pendingRows.length > 0) {
       for (const batch of chunkArray(pendingRows, options.batchSize)) {
         try {
           await upsertSupabaseBatch(

@@ -1,4 +1,3 @@
-import type { User } from 'firebase/auth';
 import {
   deleteDoc,
   doc,
@@ -8,13 +7,11 @@ import {
   ref,
 } from 'firebase/storage';
 import {
-  auth,
-  checkIsAuthorizedFirebaseAdmin,
   db,
   storage,
-  waitForFirebaseAuthReady,
 } from './firebase.ts';
 import { fetchWithAdminAuth } from './indexingClient.ts';
+import { requireSupabaseAccessToken } from './supabaseAuthClient.tsx';
 
 export const MAX_ADMIN_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_STORED_IMAGE_BYTES = 650 * 1024;
@@ -188,7 +185,7 @@ export interface UploadedAdminImageResult {
 }
 
 export async function uploadAdminImageFile(
-  user: User | null,
+  _user: { id?: string; uid?: string; isAdmin?: boolean } | null,
   file: File,
   onProgress?: (percent: number) => void,
   options?: {
@@ -197,10 +194,7 @@ export async function uploadAdminImageFile(
     recordInMediaLibrary?: boolean;
   },
 ): Promise<UploadedAdminImageResult> {
-  const readyUser = (await waitForFirebaseAuthReady()) || user || auth.currentUser;
-  if (!readyUser || !(await checkIsAuthorizedFirebaseAdmin(readyUser))) {
-    throw new Error('An authorized admin session is required to upload images.');
-  }
+  await requireSupabaseAccessToken();
   const detectedMimeType = resolveImageMimeType(file);
   if (!detectedMimeType || !ALLOWED_IMAGE_TYPES.has(detectedMimeType)) {
     throw new Error('Choose a JPG, PNG, WebP, or GIF image.');
@@ -254,10 +248,7 @@ export async function uploadAdminImageFile(
 }
 
 export async function deleteUploadedAdminImage(url: string): Promise<void> {
-  const readyUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
-  if (!readyUser || !(await checkIsAuthorizedFirebaseAdmin(readyUser))) {
-    throw new Error('An authorized, email-verified admin session is required to delete images.');
-  }
+  await requireSupabaseAccessToken();
 
   const trimmed = url.trim();
   if (trimmed.includes('/storage/v1/object/public/')) {

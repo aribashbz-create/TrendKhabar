@@ -1,4 +1,4 @@
-import { waitForFirebaseAuthReady } from './firebase.ts';
+import { getSupabaseAccessToken } from './supabaseAuthClient.tsx';
 import type {
   GoogleIntegrationHealth,
   Ga4RealtimeSnapshot,
@@ -11,19 +11,14 @@ import type {
 } from '../types/news.ts';
 
 /**
- * Build a verified Firebase ID-token header for privileged admin APIs.
- * Do not silently fall back to an unauthenticated request when Firebase is
+ * Build a verified Supabase Google access-token header for privileged admin APIs.
+ * Do not silently fall back to an unauthenticated request when Supabase is
  * still restoring the session or token refresh fails.
  */
 async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
-  const user = await waitForFirebaseAuthReady();
-  if (!user) {
-    throw new Error('Your publisher session is not available. Refresh the Admin page and sign in again.');
-  }
-
-  const token = await user.getIdToken(forceRefresh);
+  const token = await getSupabaseAccessToken(forceRefresh);
   if (!token) {
-    throw new Error('Firebase did not provide an admin ID token. Please sign in again.');
+    throw new Error('Your publisher session is not available. Please sign in with Google.');
   }
 
   return {

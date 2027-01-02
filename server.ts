@@ -32,7 +32,6 @@ import {
   routeExistsInSnapshot,
   setCachedSsrHtml,
   snapshotToArticles,
-  verifyAuthorizedFirebaseAdminBearer,
 } from './server/seoService.ts';
 import {
   GOOGLE_OAUTH_SCOPES,
@@ -83,9 +82,23 @@ import {
   type AdminReadableSupabaseTable,
   type CutoverPostSaveInput,
 } from './server/supabaseAdapter.ts';
+import {
+  resolvePublicSupabaseConfigPayload,
+  verifyAuthorizedSupabaseAdminBearer,
+  verifySupabaseUserFromHeader,
+} from './server/supabaseAuth.ts';
+import {
+  approveUserSubmission,
+  createUserSubmission,
+  listPublicSupabaseCategories,
+  listUserSubmissions,
+  rejectUserSubmission,
+  updateUserSubmission,
+  type SubmissionInputPayload,
+} from './server/submissionsService.ts';
 
 const app = express();
-const PORT = Number(process.env['PORT'] || 3000);
+const PORT = 3000;
 const isProduction = process.env['NODE_ENV'] === 'production';
 const CANONICAL_ORIGIN = 'https://www.trendkhabar.com';
 
@@ -111,6 +124,7 @@ app.use((req, res, next) => {
     !rawPath.startsWith('/api/') &&
     !rawPath.startsWith('/assets/') &&
     rawPath !== '/auth/callback/' &&
+    rawPath !== '/auth/supabase-callback/' &&
     !/\.(?:xml|txt)\/$/i.test(rawPath);
   const normalizedPath = hasTrailingSlash ? rawPath.replace(/\/+$/, '') || '/' : rawPath;
   if ((req.method === 'GET' || req.method === 'HEAD') && /^\/(?:index\.php|home)\/?$/i.test(rawPath)) {
@@ -151,9 +165,18 @@ function isTrustedRequest(req: express.Request): boolean {
   }
 }
 
-async function requireAdminAuth(req: express.Request): Promise<boolean> {
-  const firebaseAdmin = await verifyAuthorizedFirebaseAdminBearer(req.headers.authorization);
-  return Boolean(firebaseAdmin);
+async function verifyAdminForExpress(
+  authHeader: string | undefined,
+): Promise<{ uid: string; email: string } | null> {
+  const supabaseAdmin = await verifyAuthorizedSupabaseAdminBearer(authHeader, {
+    env: process.env,
+  });
+  if (!supabaseAdmin) return null;
+  return { uid: supabaseAdmin.id, email: supabaseAdmin.email };
+}
+
+async function requireAdminAuth(req: express.Request): Promise<{ uid: string; email: string } | null> {
+  return verifyAdminForExpress(req.headers.authorization);
 }
 
 function timingSafeTextEqual(actual: string, expected: string): boolean {
@@ -173,8 +196,8 @@ async function isAuthorizedCronCaller(req: express.Request): Promise<CronCaller>
     return 'cron';
   }
 
-  // With no configured CRON_SECRET, only a verified Firebase admin ID token is allowed.
-  const verifiedAdmin = await verifyAuthorizedFirebaseAdminBearer(authHeader);
+  // With no configured CRON_SECRET, only a verified Supabase Google admin token is allowed.
+  const verifiedAdmin = await verifyAdminForExpress(authHeader);
   return verifiedAdmin ? 'admin' : null;
 }
 
@@ -740,10 +763,295 @@ app.post('/api/comments/submit', async (req, res) => {
   }
 });
 
-app.get('/api/admin/supabase/status', async (req, res) => {
-  const admin = await verifyAuthorizedFirebaseAdminBearer(req.headers.authorization);
+app.all('/api/guest-posts/invalidate', (_req, res) => {
+  res.status(410).json({
+    error: 'Anonymous guest submissions are disabled. Please sign in with Google at /submit-article.',
+  });
+});
+
+// Public, browser-safe Supabase client configuration (never exposes service-role key).
+app.get('/api/auth/supabase-config', async (_req, res) => {
+  const payload = await resolvePublicSupabaseConfigPayload(process.env);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(payload);
+});
+
+app.get('/api/auth/me', async (req, res) => {
+  const user = await verifySupabaseUserFromHeader(req.headers.authorization, {
+    env: process.env,
+  });
+  if (!user) {
+    res.status(401).json({ error: 'Valid Supabase Google session required.' });
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    user: {
+      id: user.id,
+      email: user.email,
+      displayName: user.displayName,
+      avatarUrl: user.avatarUrl,
+      provider: user.provider,
+      isAdmin: user.isAdmin,
+    },
+  });
+});
+
+// Dedicated popup/redirect callback page for Supabase Google OAuth.
+// Preserves /auth/callback exclusively for Google Search Console / GA4 admin OAuth.
+app.get(['/auth/supabase-callback', '/auth/supabase-callback/'], (_req, res) => {
+  const html = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Completing Sign In — Trend Khabar</title>
+  </head>
+  <body style="font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#F5F4FA;color:#17152B;">
+    <div style="text-align:center;padding:24px;">
+      <p style="font-size:15px;font-weight:600;margin:0 0 8px;">Completing Google sign-in...</p>
+      <p style="font-size:13px;color:#777489;margin:0;">This window will close automatically.</p>
+    </div>
+    <script>
+      (function () {
+        var search = window.location.search || '';
+        var hash = window.location.hash || '';
+        if (window.opener && !window.opener.closed) {
+          try {
+            window.opener.postMessage(
+              { type: 'SUPABASE_OAUTH_CALLBACK', search: search, hash: hash },
+              window.location.origin
+            );
+          } catch (e) {}
+          setTimeout(function () { window.close(); }, 150);
+          return;
+        }
+        var target = '/submit-article';
+        try {
+          var saved = sessionStorage.getItem('tk_oauth_return_to');
+          if (saved && saved.charAt(0) === '/' && saved.slice(0, 2) !== '//' && saved.indexOf('\\\\') === -1) {
+            target = saved;
+          }
+        } catch (e) {}
+        var sep = target.indexOf('?') >= 0 ? '&' : '?';
+        window.location.replace('/login' + '?oauth_complete=1&next=' + encodeURIComponent(target) + (search ? '&' + search.slice(1) : '') + hash);
+      })();
+    </script>
+  </body>
+</html>`;
+  res.status(200).set({
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Robots-Tag': 'noindex, nofollow',
+  }).send(html);
+});
+
+app.get('/api/public/categories', async (_req, res) => {
+  try {
+    const categories = await listPublicSupabaseCategories({ env: process.env });
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+    res.json({ categories });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to load categories from Supabase.' });
+  }
+});
+
+const submissionRateLimitMap = new Map<string, number[]>();
+const SUBMISSION_RATE_WINDOW_MS = 15 * 60_000;
+const SUBMISSION_RATE_MAX = 5;
+
+function isSubmissionRateLimited(key: string): boolean {
+  const now = Date.now();
+  const recent = (submissionRateLimitMap.get(key) || []).filter(
+    (ts) => now - ts < SUBMISSION_RATE_WINDOW_MS,
+  );
+  if (recent.length >= SUBMISSION_RATE_MAX) {
+    submissionRateLimitMap.set(key, recent);
+    return true;
+  }
+  recent.push(now);
+  submissionRateLimitMap.set(key, recent);
+  if (submissionRateLimitMap.size > 2000) {
+    for (const [k, list] of submissionRateLimitMap.entries()) {
+      if (list.every((ts) => now - ts >= SUBMISSION_RATE_WINDOW_MS)) {
+        submissionRateLimitMap.delete(k);
+      }
+    }
+  }
+  return false;
+}
+
+app.get('/api/submissions/mine', async (req, res) => {
+  const user = await verifySupabaseUserFromHeader(req.headers.authorization, {
+    env: process.env,
+  });
+  if (!user) {
+    res.status(401).json({ error: 'Please sign in with Google to view your submitted articles.' });
+    return;
+  }
+  try {
+    const submissions = await listUserSubmissions({ user, env: process.env });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ submissions });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to load your submitted articles.' });
+  }
+});
+
+app.post('/api/submissions', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  const user = await verifySupabaseUserFromHeader(req.headers.authorization, {
+    env: process.env,
+  });
+  if (!user) {
+    res.status(401).json({ error: 'Please sign in with Google to submit an article.' });
+    return;
+  }
+  const clientIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown')
+    .split(',')[0]
+    .trim();
+  if (isSubmissionRateLimited(`user:${user.id}`) || isSubmissionRateLimited(`ip:${clientIp}`)) {
+    res.status(429).json({
+      error: 'You have reached the submission rate limit. Please wait 15 minutes and try again.',
+    });
+    return;
+  }
+  try {
+    const submission = await createUserSubmission({
+      user,
+      payload: (req.body || {}) as SubmissionInputPayload,
+      env: process.env,
+    });
+    res.status(201).json({ ok: true, submission });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Unable to submit article right now.',
+    });
+  }
+});
+
+app.put('/api/submissions/:id', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  const user = await verifySupabaseUserFromHeader(req.headers.authorization, {
+    env: process.env,
+  });
+  if (!user) {
+    res.status(401).json({ error: 'Please sign in with Google to edit your submission.' });
+    return;
+  }
+  const clientIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown')
+    .split(',')[0]
+    .trim();
+  if (isSubmissionRateLimited(`edit:${user.id}`) || isSubmissionRateLimited(`edit-ip:${clientIp}`)) {
+    res.status(429).json({
+      error: 'Too many edits in a short period. Please wait a few minutes and try again.',
+    });
+    return;
+  }
+  try {
+    const submission = await updateUserSubmission({
+      user,
+      submissionId: String(req.params['id'] || ''),
+      payload: (req.body || {}) as SubmissionInputPayload,
+      env: process.env,
+    });
+    res.json({ ok: true, submission });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Unable to update submission right now.',
+    });
+  }
+});
+
+app.post('/api/admin/submissions/:id/approve', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  const admin = await verifyAuthorizedSupabaseAdminBearer(req.headers.authorization, {
+    env: process.env,
+  });
   if (!admin) {
-    res.status(401).json({ error: 'Unauthorized: authorized Firebase admin token required.' });
+    res.status(401).json({ error: 'Authorized administrator session required.' });
+    return;
+  }
+  try {
+    const row = await approveUserSubmission({
+      admin,
+      submissionId: String(req.params['id'] || ''),
+      env: process.env,
+    });
+    const slug = typeof row.slug === 'string' ? row.slug : '';
+    if (slug) clearDeletedSlug(slug);
+    invalidateSeoSnapshotCache();
+    res.json({ ok: true, row });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to approve submission.' });
+  }
+});
+
+app.post('/api/admin/submissions/:id/reject', async (req, res) => {
+  if (!isTrustedRequest(req)) {
+    res.status(403).json({ error: 'Forbidden request origin.' });
+    return;
+  }
+  const admin = await verifyAuthorizedSupabaseAdminBearer(req.headers.authorization, {
+    env: process.env,
+  });
+  if (!admin) {
+    res.status(401).json({ error: 'Authorized administrator session required.' });
+    return;
+  }
+  try {
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+    const row = await rejectUserSubmission({
+      admin,
+      submissionId: String(req.params['id'] || ''),
+      reason,
+      env: process.env,
+    });
+    invalidateSeoSnapshotCache();
+    res.json({ ok: true, row });
+  } catch (err) {
+    if (err instanceof SupabaseAdapterError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(502).json({ error: 'Unable to reject submission.' });
+  }
+});
+
+app.get('/api/admin/supabase/status', async (req, res) => {
+  const admin = await requireAdminAuth(req);
+  if (!admin) {
+    res.status(401).json({ error: 'Unauthorized: authorized Supabase Google admin token required.' });
     return;
   }
   const status = await resolveSupabaseStatusPayload(process.env);
@@ -752,7 +1060,10 @@ app.get('/api/admin/supabase/status', async (req, res) => {
 });
 
 app.get('/api/admin/supabase/posts', async (req, res) => {
-  const adapter = createSupabaseParallelAdapter({ env: process.env });
+  const adapter = createSupabaseParallelAdapter({
+    env: process.env,
+    verifyAdmin: verifyAdminForExpress,
+  });
   const rawLimit = Number(req.query.limit || 200);
   try {
     const rows = await adapter.listAdminPosts(
@@ -933,6 +1244,7 @@ app.post('/api/admin/posts', async (req, res) => {
       env: process.env,
       authHeader: req.headers.authorization,
       payload: (req.body || {}) as CutoverPostSaveInput,
+      verifyAdmin: verifyAdminForExpress,
     });
     clearDeletedSlug(saved.slug);
     invalidateSeoSnapshotCache();
@@ -972,6 +1284,7 @@ app.post('/api/admin/posts/:id/trending', async (req, res) => {
       action,
       days: typeof body.days === 'number' ? body.days : undefined,
       existingPostFallback: body.existingPostFallback,
+      verifyAdmin: verifyAdminForExpress,
     });
     invalidateSeoSnapshotCache();
     res.json({ ok: true, ...updated });
@@ -998,6 +1311,7 @@ app.delete('/api/admin/posts/:id', async (req, res) => {
       env: process.env,
       authHeader: req.headers.authorization,
       idOrSlug: String(req.params['id'] || ''),
+      verifyAdmin: verifyAdminForExpress,
     });
     if (result.slug) {
       markSlugDeleted(result.slug);
@@ -1024,6 +1338,7 @@ app.get('/api/admin/media', async (req, res) => {
       env: process.env,
       authHeader: req.headers.authorization,
       limit: Number.isFinite(rawLimit) ? rawLimit : 250,
+      verifyAdmin: verifyAdminForExpress,
     });
     res.setHeader('Cache-Control', 'no-store');
     res.json({ rows });
@@ -1057,6 +1372,7 @@ app.post('/api/admin/media', async (req, res) => {
     const created = await addCutoverMediaAsset({
       env: process.env,
       authHeader: req.headers.authorization,
+      verifyAdmin: verifyAdminForExpress,
       input: {
         id: typeof body.id === 'string' ? body.id : undefined,
         filename: typeof body.filename === 'string' ? body.filename : 'image.jpg',
@@ -1097,6 +1413,7 @@ app.post('/api/admin/media/upload', async (req, res) => {
     const uploaded = await uploadCutoverMediaToStorage({
       env: process.env,
       authHeader: req.headers.authorization,
+      verifyAdmin: verifyAdminForExpress,
       filename: typeof body.filename === 'string' ? body.filename : 'image.webp',
       mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
       dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : '',
@@ -1129,6 +1446,7 @@ app.delete('/api/admin/media/:id', async (req, res) => {
     const deleted = await deleteCutoverMediaAsset({
       env: process.env,
       authHeader: req.headers.authorization,
+      verifyAdmin: verifyAdminForExpress,
       mediaId: String(req.params['id'] || ''),
       imageUrl: bodyImageUrl || imageUrlParam,
     });
@@ -1377,7 +1695,15 @@ const ARTICLE_ROUTE_RE =
 
 function shouldSkipSeoSnapshot(cleanPath: string): boolean {
   const lower = cleanPath.toLowerCase();
-  if (lower === '/admin' || lower.startsWith('/admin/')) return true;
+  if (
+    lower === '/admin' ||
+    lower.startsWith('/admin/') ||
+    lower === '/login' ||
+    lower === '/submit-article' ||
+    lower === '/auth/supabase-callback'
+  ) {
+    return true;
+  }
   if (lower.startsWith('/.well-known/')) return true;
   return STATIC_ASSET_EXT_RE.test(lower);
 }
@@ -1387,6 +1713,8 @@ function isPublicSsrCacheablePath(cleanPath: string): boolean {
   if (
     lower === '/admin' ||
     lower.startsWith('/admin/') ||
+    lower === '/login' ||
+    lower === '/submit-article' ||
     lower === '/search' ||
     lower === '/auth' ||
     lower.startsWith('/auth/') ||
@@ -1471,12 +1799,17 @@ async function startServer() {
         const finalHtml = snap
           ? await injectSeoIntoHtml(transformed, req.originalUrl, getBaseUrl(req), snap, !exists, process.env)
           : injectFallbackCanonicalIntoHtml(transformed, req.originalUrl);
-        const isAdmin = cleanPath.toLowerCase() === '/admin' || cleanPath.toLowerCase().startsWith('/admin/');
+        const lowerClean = cleanPath.toLowerCase();
+        const isPrivateNoIndex =
+          lowerClean === '/admin' ||
+          lowerClean.startsWith('/admin/') ||
+          lowerClean === '/login' ||
+          lowerClean === '/auth/supabase-callback';
         const devHeaders: Record<string, string> = {
           'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': isAdmin ? 'no-store, private' : 'no-store',
+          'Cache-Control': isPrivateNoIndex || lowerClean === '/submit-article' ? 'no-store, private' : 'no-store',
         };
-        if (isAdmin) {
+        if (isPrivateNoIndex) {
           devHeaders['X-Robots-Tag'] = 'noindex, nofollow';
         } else if (httpStatus === 404 || httpStatus === 410) {
           devHeaders['X-Robots-Tag'] = 'noindex, follow';
@@ -1534,7 +1867,12 @@ async function startServer() {
             .end(buildTemporaryUnavailableHtml(cleanPath));
           return;
         }
-        const isAdmin = cleanPath.toLowerCase() === '/admin' || cleanPath.toLowerCase().startsWith('/admin/');
+        const lowerCleanProd = cleanPath.toLowerCase();
+        const isAdmin =
+          lowerCleanProd === '/admin' ||
+          lowerCleanProd.startsWith('/admin/') ||
+          lowerCleanProd === '/login' ||
+          lowerCleanProd === '/auth/supabase-callback';
         const baseUrl = getBaseUrl(req);
         const httpStatus = snap ? resolveRouteHttpStatus(cleanPath, snap) : 200;
         const exists = httpStatus === 200;

@@ -17,7 +17,6 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { validateArticleForPublishing } from '../../lib/articleSeoValidation.ts';
-import { checkIsAuthorizedFirebaseAdmin } from '../../lib/firebase.ts';
 import {
   invalidateSeoCache,
   triggerPublishingSeoWorkflow,
@@ -121,8 +120,12 @@ export function ArticleEditor({
     initialArticle?.authorPhoto || defaultAuthorPhoto || '',
   );
   void defaultAuthorBio;
+  const initialEditorStatus: 'draft' | 'published' | 'scheduled' =
+    initialArticle?.status === 'published' || initialArticle?.status === 'scheduled'
+      ? initialArticle.status
+      : 'draft';
   const [status, setStatus] = useState<'draft' | 'published' | 'scheduled'>(
-    initialArticle?.status || 'draft',
+    initialEditorStatus,
   );
   const [scheduledFor, setScheduledFor] = useState(
     toDateTimeLocal(initialArticle?.scheduledFor),
@@ -147,7 +150,7 @@ export function ArticleEditor({
   const [newTagNames, setNewTagNames] = useState<string[]>([]);
 
   const {
-    firebaseUser,
+    user: adminUser,
     ensureAuthReady,
   } = useAdminAuth();
 
@@ -297,7 +300,7 @@ export function ArticleEditor({
     setAuthorName(initialResolvedAuthor);
     setAuthorBio(initialArticle?.authorBio || '');
     setAuthorPhoto(initialArticle?.authorPhoto || defaultAuthorPhoto || '');
-    setStatus(initialArticle?.status || 'draft');
+    setStatus(initialEditorStatus);
     setScheduledFor(toDateTimeLocal(initialArticle?.scheduledFor));
     setSeoTitle(initialArticle?.seoTitle || '');
     setSeoDescription(initialArticle?.seoDescription || '');
@@ -415,8 +418,8 @@ export function ArticleEditor({
     const file = input.files?.[0];
     if (!file || coverUploading) return;
 
-    const user = (await ensureAuthReady()) || firebaseUser;
-    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+    const user = (await ensureAuthReady()) || adminUser;
+    if (!user || !user.isAdmin) {
       setError(
         'An active verified admin session is required to upload a cover image. Your draft content is preserved.',
       );
@@ -463,8 +466,8 @@ export function ArticleEditor({
 
   const handleSave = async (overrideStatus?: 'draft' | 'published' | 'scheduled') => {
     if (saving) return;
-    const user = (await ensureAuthReady()) || firebaseUser;
-    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+    const user = (await ensureAuthReady()) || adminUser;
+    if (!user || !user.isAdmin) {
       setError(
         'An active verified admin session is required to save articles. Your draft is safely preserved below.',
       );
@@ -563,7 +566,7 @@ export function ArticleEditor({
             categoryName: matchedCategory?.name || '',
             tagSlugs: selectedTagSlugs,
             tagNames: selectedTagNames,
-            authorUid: user.uid,
+            authorUid: user.id,
             authorName: resolvedAuthorName,
             authorBio: authorBio.trim(),
             authorPhoto: authorPhoto.trim(),

@@ -1165,9 +1165,14 @@ export function mapSupabaseRowToFirestorePost(
   const slug = rawSlug.trim().toLowerCase();
   if (!slug || !VALID_POST_SLUG_RE.test(slug)) return null;
 
-  const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : 'published';
-  const status: 'draft' | 'published' | 'scheduled' =
-    rawStatus === 'draft' || rawStatus === 'scheduled' ? rawStatus : 'published';
+  const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : 'draft';
+  const status: 'draft' | 'published' | 'scheduled' | 'pending' | 'rejected' =
+    rawStatus === 'published' ||
+    rawStatus === 'scheduled' ||
+    rawStatus === 'pending' ||
+    rawStatus === 'rejected'
+      ? rawStatus
+      : 'draft';
 
   const nowIso = new Date().toISOString();
   const createdAtIso =
@@ -2358,6 +2363,9 @@ export function routeExistsInSnapshot(
       '/terms',
       '/editorial-policy',
       '/disclaimer',
+      '/submit-article',
+      '/login',
+      '/auth/supabase-callback',
     ].includes(pathname) ||
     pathname.startsWith('/admin/')
   ) {
@@ -3069,7 +3077,8 @@ export function buildRouteHeadMetadata(
     cleanPath === '/contact' ||
     cleanPath === '/privacy-policy' ||
     cleanPath === '/terms' ||
-    cleanPath === '/disclaimer'
+    cleanPath === '/disclaimer' ||
+    cleanPath === '/submit-article'
   ) {
     return buildStaticPageSeo(cleanPath.slice(1) as StaticPageSlug, snap.settings, baseUrl);
   }

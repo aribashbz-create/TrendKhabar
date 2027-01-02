@@ -73,7 +73,7 @@ service cloud.firestore {
           'title', 'slug', 'excerpt', 'content', 'featuredImage', 'featuredImageAlt',
           'categorySlug', 'categoryName', 'tagSlugs', 'tagNames',
           'authorUid', 'authorName', 'authorBio', 'authorPhoto', 'authorEmail', 'status',
-          'isTrending', 'trendingStartedAtMs', 'trendingExpiresAtMs',
+          'isGuestPost', 'isTrending', 'trendingStartedAtMs', 'trendingExpiresAtMs',
           'isBreaking', 'isFeatured', 'editorsChoice',
           'seoTitle', 'seoDescription', 'readingTimeMinutes', 'viewsCount',
           'scheduledForMs', 'publishedAtMs', 'createdAt', 'updatedAt'
@@ -93,7 +93,8 @@ service cloud.firestore {
         && (!('authorBio' in data) || (data.authorBio is string && data.authorBio.size() <= 400))
         && (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 1000))
         && data.authorEmail is string && data.authorEmail.size() >= 3 && data.authorEmail.size() <= 254
-        && data.status is string && data.status in ['draft', 'published', 'scheduled']
+        && data.status is string && data.status in ['draft', 'published', 'scheduled', 'pending']
+        && (!('isGuestPost' in data) || data.isGuestPost is bool)
         && data.isTrending is bool
         && data.trendingStartedAtMs is int && data.trendingStartedAtMs >= 0
         && data.trendingExpiresAtMs is int && data.trendingExpiresAtMs >= 0
@@ -108,6 +109,75 @@ service cloud.firestore {
         && data.publishedAtMs is int && data.publishedAtMs >= 0
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Guest Featured Image (strict 400KB max, JPG/PNG/WebP only)
+    function isValidGuestUploadedImage(data, imageId) {
+      return isValidSlug(imageId, 128)
+        && imageId.matches('^guest-[a-z0-9-]+$')
+        && data.keys().hasAll([
+          'filename', 'mimeType', 'sizeBytes', 'dataBase64',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'filename', 'mimeType', 'sizeBytes', 'dataBase64',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 240
+        && data.mimeType is string && data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 409600
+        && data.dataBase64 is string && data.dataBase64.size() >= 16 && data.dataBase64.size() <= 548000
+        && data.ownerUid == 'guest'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Public Guest Post Submission
+    function isValidGuestPost(data, postId) {
+      return isValidPost(data, postId)
+        && data.keys().hasAll([
+          'title', 'slug', 'excerpt', 'content', 'featuredImage', 'featuredImageAlt',
+          'categorySlug', 'categoryName', 'tagSlugs', 'tagNames',
+          'authorUid', 'authorName', 'authorEmail', 'status', 'isGuestPost',
+          'isTrending', 'trendingStartedAtMs', 'trendingExpiresAtMs',
+          'isBreaking', 'isFeatured', 'editorsChoice',
+          'seoTitle', 'seoDescription', 'readingTimeMinutes', 'viewsCount',
+          'scheduledForMs', 'publishedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.isGuestPost == true
+        // To require manual review later, change 'published' below to 'pending'.
+        && data.status == 'published'
+        && data.authorUid == 'guest'
+        && data.authorEmail == 'admin@trendkhabar.com'
+        && data.content.size() >= 1000
+        && data.featuredImage.size() >= 16 && data.featuredImage.size() <= 200
+        && data.featuredImage.matches('^/api/media/guest-[a-z0-9-]+$')
+        && data.categorySlug.size() >= 1
+        && data.categoryName.size() >= 1
+        && data.tagSlugs.size() == 0
+        && data.tagNames.size() == 0
+        && data.isTrending == false
+        && data.trendingStartedAtMs == 0
+        && data.trendingExpiresAtMs == 0
+        && data.isBreaking == false
+        && data.isFeatured == false
+        && data.editorsChoice == false
+        && data.viewsCount == 0
+        && data.scheduledForMs == 0
+        && data.publishedAtMs > 0
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    // Validation Blueprint: GuestPostMeta (private contributor email, admin-only reads)
+    function isValidGuestPostMeta(data, postId) {
+      return data.keys().hasAll(['postSlug', 'authorName', 'authorEmail', 'createdAt'])
+        && data.keys().hasOnly(['postSlug', 'authorName', 'authorEmail', 'createdAt'])
+        && isValidSlug(data.postSlug, 128) && data.postSlug == postId
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && data.authorEmail is string && data.authorEmail.size() >= 5 && data.authorEmail.size() <= 254
+        && data.authorEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.createdAt is timestamp;
     }
 
     // Validation Blueprint: Category
@@ -428,6 +498,10 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
+      allow create: if isValidSlug(postId, 128)
+        && isValidGuestPost(incoming(), postId)
+        && existsAfter(/databases/$(database)/documents/guestPostMeta/$(postId));
+
       allow update: if (
           isAdmin()
           && isValidSlug(postId, 128)
@@ -555,6 +629,11 @@ service cloud.firestore {
         && isValidSlug(imageId, 128)
         && isValidUploadedImage(incoming(), imageId)
         && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow create: if isValidSlug(imageId, 128)
+        && isValidGuestUploadedImage(incoming(), imageId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -781,6 +860,20 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
 
       allow delete: if isAdmin() && isValidSlug(reportId, 80);
+    }
+
+    // Private Guest Post Contributor Email Records (Create-only with matching post, Admin read/delete only)
+    match /guestPostMeta/{postId} {
+      allow get: if isAdmin() && isValidSlug(postId, 128);
+      allow list: if isAdmin();
+
+      allow create: if isValidSlug(postId, 128)
+        && isValidGuestPostMeta(incoming(), postId)
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/posts/$(postId));
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidSlug(postId, 128);
     }
   }
 }

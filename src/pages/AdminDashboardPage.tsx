@@ -6,8 +6,6 @@ import {
   CheckCircle2,
   Edit3,
   ExternalLink,
-  Eye,
-  EyeOff,
   FilePlus,
   FileText,
   FolderOpen,
@@ -39,13 +37,12 @@ import {
   CategoriesManager,
   SettingsPanel,
 } from '../components/admin/TaxonomyAndNavViews.tsx';
+import { fetchWithSupabaseAuth } from '../lib/supabaseAuthClient.tsx';
 import {
-  AUTHORIZED_ADMIN_UID,
-  checkIsAuthorizedFirebaseAdmin,
-  isAllowedAdminLoginEmail,
+  DEFAULT_PUBLIC_AUTHOR,
+  isGenericAdminAuthor,
   PUBLIC_EDITORIAL_EMAIL,
-  UNAUTHORIZED_ADMIN_EMAIL_MESSAGE,
-} from '../lib/firebase.ts';
+} from '../lib/sharedUtils.ts';
 import {
   deleteAdminContactInquiry,
   deleteAdminPost,
@@ -59,10 +56,6 @@ import {
   saveAdminPost,
   subscribeLiveSessions,
 } from '../lib/newsStore.ts';
-import {
-  DEFAULT_PUBLIC_AUTHOR,
-  isGenericAdminAuthor,
-} from '../lib/sharedUtils.ts';
 import {
   fetchAdminSeoReports,
   runAdminSeoHealthCheck,
@@ -138,32 +131,24 @@ function AdminDashboardContent({
   onRefreshBootstrap: () => Promise<void>;
 }) {
   const {
-    user: rawFirebaseUser,
-    firebaseUser,
+    user: adminUser,
     authReady,
+    configured: supabaseConfigured,
     isAuthenticated: isAdminAuthenticated,
     hasGoogleAdmin,
     isAccessDenied,
     activeSession,
     authError,
     signingIn,
-    resettingPassword,
-    signInWithEmail,
-    requestPasswordReset,
-    resendVerificationEmail,
+    signInWithGoogle,
     logout: authLogout,
     ensureAuthReady,
     clearAuthError,
-    setAuthError,
   } = useAdminAuth();
 
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [forgotPasswordMode, setForgotPasswordMode] = useState(false);
-  const [resetSent, setResetSent] = useState(false);
-  const [verificationNotice, setVerificationNotice] = useState('');
-  const [verificationSending, setVerificationSending] = useState(false);
+  const [rejectTargetArticle, setRejectTargetArticle] = useState<Article | null>(null);
+  const [rejectionReasonDraft, setRejectionReasonDraft] = useState('');
+  const [busyReviewId, setBusyReviewId] = useState<string | null>(null);
 
   const [profile, setProfile] = useState<Profile | null>(null);
 
@@ -320,58 +305,9 @@ function AdminDashboardContent({
     loadAllAdminData,
   ]);
 
-  const handleEmailSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !password) {
-      setAuthError('Please enter both email and password.');
-      return;
-    }
-    if (!isAllowedAdminLoginEmail(cleanEmail)) {
-      setAuthError(UNAUTHORIZED_ADMIN_EMAIL_MESSAGE);
-      return;
-    }
-    try {
-      await signInWithEmail(cleanEmail, password);
-      setPassword('');
-    } catch {
-      // authError is populated by AdminAuthContext
-    }
-  };
-
-  const handlePasswordResetSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanEmail = email.trim();
-    if (!cleanEmail) {
-      setAuthError('Please enter your email address.');
-      return;
-    }
-    setResetSent(false);
-    try {
-      await requestPasswordReset(cleanEmail);
-      setResetSent(true);
-    } catch {
-      // authError is populated by AdminAuthContext
-    }
-  };
-
-  const handleResendVerificationEmail = async () => {
-    setVerificationSending(true);
-    setVerificationNotice('');
-    try {
-      const sent = await resendVerificationEmail();
-      setVerificationNotice(
-        sent
-          ? 'A verification link has been sent. Open it, then sign out and sign in again to refresh your account verification status.'
-          : 'This email is already verified. Sign out and sign in again to refresh your Admin access.',
-      );
-    } catch (err) {
-      setVerificationNotice(
-        err instanceof Error ? err.message : 'Unable to send the verification email. Please try again.',
-      );
-    } finally {
-      setVerificationSending(false);
-    }
+  const handleGoogleAdminSignIn = async () => {
+    clearAuthError();
+    await signInWithGoogle();
   };
 
   const handleLogout = async () => {
@@ -450,9 +386,70 @@ function AdminDashboardContent({
     }
   };
 
+  const handleApproveSubmission = async (article: Article) => {
+    if (busyReviewId) return;
+    setBusyReviewId(article.id);
+    setAdminError('');
+    setAdminNotice('');
+    try {
+      const res = await fetchWithSupabaseAuth(
+        `/api/admin/submissions/${encodeURIComponent(article.id)}/approve`,
+        { method: 'POST' },
+      );
+      const payload = (await res.json().catch(() => ({}))) as {
+        slug?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(payload.error || `Unable to approve submission (HTTP ${res.status}).`);
+      }
+      await loadAllAdminData();
+      await onRefreshBootstrap();
+      setAdminNotice(`Submission "${article.title}" approved and published live.`);
+    } catch (err) {
+      setAdminError(
+        err instanceof Error ? err.message : 'Unable to approve submission.',
+      );
+    } finally {
+      setBusyReviewId(null);
+    }
+  };
+
+  const handleConfirmRejectSubmission = async () => {
+    if (!rejectTargetArticle || busyReviewId) return;
+    const target = rejectTargetArticle;
+    setBusyReviewId(target.id);
+    setAdminError('');
+    setAdminNotice('');
+    try {
+      const res = await fetchWithSupabaseAuth(
+        `/api/admin/submissions/${encodeURIComponent(target.id)}/reject`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason: rejectionReasonDraft.trim() }),
+        },
+      );
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(payload.error || `Unable to reject submission (HTTP ${res.status}).`);
+      }
+      setRejectTargetArticle(null);
+      setRejectionReasonDraft('');
+      await loadAllAdminData();
+      await onRefreshBootstrap();
+      setAdminNotice(`Submission "${target.title}" marked as rejected.`);
+    } catch (err) {
+      setAdminError(
+        err instanceof Error ? err.message : 'Unable to reject submission.',
+      );
+    } finally {
+      setBusyReviewId(null);
+    }
+  };
+
   const handlePublishScheduled = async (article: Article) => {
-    const user = (await ensureAuthReady()) || firebaseUser;
-    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+    const user = (await ensureAuthReady()) || adminUser;
+    if (!user || !user.isAdmin) {
       setAdminError('An active authorized admin session is required to publish articles.');
       return;
     }
@@ -504,7 +501,7 @@ function AdminDashboardContent({
           categoryName: article.categoryName,
           tagSlugs: article.tags.map((t) => t.slug),
           tagNames: article.tags.map((t) => t.name),
-          authorUid: user.uid,
+          authorUid: user.id,
           authorName: article.authorName,
           authorBio: article.authorBio,
           status: 'published',
@@ -626,8 +623,10 @@ function AdminDashboardContent({
     () => ({
       all: articles.length,
       published: articles.filter((a) => a.status === 'published').length,
+      pending: articles.filter((a) => a.status === 'pending').length,
       draft: articles.filter((a) => a.status === 'draft').length,
       scheduled: articles.filter((a) => a.status === 'scheduled').length,
+      rejected: articles.filter((a) => a.status === 'rejected').length,
     }),
     [articles],
   );
@@ -673,7 +672,7 @@ function AdminDashboardContent({
         <SeoHead
           seo={buildAdminSeo(
             'Admin Login — Publisher Workspace',
-            'Sign in to access the Trend Khabar editorial publishing and analytics administration dashboard.',
+            'Sign in with Google to access the Trend Khabar editorial publishing and analytics administration dashboard.',
           )}
         />
         <div className="w-full max-w-[420px] bg-white border border-[#E5E5EA] rounded-2xl p-8 sm:p-10 shadow-[0_2px_12px_rgba(0,0,0,0.04)] space-y-6">
@@ -682,14 +681,22 @@ function AdminDashboardContent({
               <BrandLogo variant="admin-auth" />
             </Link>
             <h1 className="text-2xl font-semibold text-[#1D1D1F]">
-              {forgotPasswordMode ? 'Reset Password' : 'Admin Login'}
+              Admin Login
             </h1>
             <p className="text-sm text-[#6E6E73]">
-              {forgotPasswordMode
-                ? 'Enter your email address to receive a password reset link.'
-                : 'Sign in to access the administration dashboard.'}
+              Continue with your authorized Google account to access the newsroom dashboard.
             </p>
           </div>
+
+          {!supabaseConfigured && !authError && (
+            <div
+              role="status"
+              className="bg-[#F5F5F7] border border-[#E5E5EA] rounded-xl px-4 py-3 text-sm text-[#6E6E73] flex items-start gap-2.5"
+            >
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-[#86868B]" />
+              <span>Google sign-in is temporarily unavailable. Please try again shortly.</span>
+            </div>
+          )}
 
           {authError && (
             <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 text-sm text-[#DC2626] flex items-start gap-2.5">
@@ -698,157 +705,36 @@ function AdminDashboardContent({
             </div>
           )}
 
-          {resetSent && forgotPasswordMode && (
-            <div className="bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-4 py-3 text-sm text-[#15803D] flex items-start gap-2.5">
-              <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
-              <span>
-                If an authorized account matches that email, a password reset link has been sent.
-              </span>
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={() => void handleGoogleAdminSignIn()}
+            disabled={signingIn || !supabaseConfigured}
+            className="w-full min-h-[46px] inline-flex items-center justify-center gap-3 rounded-xl text-[15px] font-medium bg-white border border-[#D2D2D7] hover:bg-[#F5F5F7] text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+              />
+              <path
+                fill="#34A853"
+                d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+              />
+            </svg>
+            <span>{signingIn ? 'Connecting to Google...' : 'Continue with Google'}</span>
+          </button>
 
-          {forgotPasswordMode ? (
-            <form onSubmit={handlePasswordResetSubmit} className="space-y-4">
-              <div>
-                <label
-                  htmlFor="admin-reset-email"
-                  className="block text-sm font-medium text-[#1D1D1F] mb-1.5"
-                >
-                  Email
-                </label>
-                <input
-                  id="admin-reset-email"
-                  name="email"
-                  type="email"
-                  autoComplete="email"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  required
-                  value={email}
-                  onChange={(e) => {
-                    setEmail(e.target.value);
-                    if (authError) clearAuthError();
-                    if (resetSent) setResetSent(false);
-                  }}
-                  placeholder="Enter your email"
-                  className="w-full min-h-[44px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={resettingPassword}
-                className="w-full min-h-[44px] rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
-              >
-                {resettingPassword ? 'Sending...' : 'Send Reset Link'}
-              </button>
-
-              <div className="text-center pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setForgotPasswordMode(false);
-                    setResetSent(false);
-                    clearAuthError();
-                  }}
-                  className="text-sm font-medium text-[#0071E3] hover:underline cursor-pointer"
-                >
-                  Back to Sign In
-                </button>
-              </div>
-            </form>
-          ) : (
-            <form onSubmit={handleEmailSignIn} className="space-y-4">
-              <div>
-                <label
-                  htmlFor="admin-email"
-                  className="block text-sm font-medium text-[#1D1D1F] mb-1.5"
-                >
-                  Email
-                </label>
-                <input
-                  id="admin-email"
-                  name="email"
-                  type="email"
-                  autoComplete="email"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  required
-                  value={email}
-                  onChange={(e) => {
-                    setEmail(e.target.value);
-                    if (authError) clearAuthError();
-                  }}
-                  placeholder="Enter your email"
-                  className="w-full min-h-[44px] rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
-                />
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label
-                    htmlFor="admin-password"
-                    className="block text-sm font-medium text-[#1D1D1F]"
-                  >
-                    Password
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setForgotPasswordMode(true);
-                      setResetSent(false);
-                      clearAuthError();
-                    }}
-                    className="text-xs font-medium text-[#0071E3] hover:underline cursor-pointer"
-                  >
-                    Forgot Password?
-                  </button>
-                </div>
-                <div className="relative">
-                  <input
-                    id="admin-password"
-                    name="password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    required
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (authError) clearAuthError();
-                    }}
-                    placeholder="Enter your password"
-                    className="w-full min-h-[44px] rounded-xl border border-[#D2D2D7] bg-white pl-3.5 pr-11 py-2.5 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    aria-pressed={showPassword}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-8 h-8 rounded-lg text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-[#F5F5F7] transition-colors cursor-pointer"
-                  >
-                    {showPassword ? (
-                      <EyeOff className="w-4 h-4" />
-                    ) : (
-                      <Eye className="w-4 h-4" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={signingIn}
-                className="w-full min-h-[44px] rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white transition-colors cursor-pointer disabled:opacity-50"
-              >
-                {signingIn ? 'Signing in...' : 'Sign In'}
-              </button>
-            </form>
-          )}
+          <p className="text-xs text-center text-[#86868B] leading-relaxed">
+            Google sign-in via Supabase Auth is the sole login method. Only authorized editors can access admin tools.
+          </p>
 
           <div className="pt-4 text-center border-t border-[#E5E5EA]">
             <Link to="/" className="text-sm font-medium text-[#0071E3] hover:underline">
@@ -860,7 +746,7 @@ function AdminDashboardContent({
     );
   }
 
-  if (isAccessDenied && rawFirebaseUser) {
+  if (isAccessDenied && adminUser) {
     return (
       <div className="apple-admin-theme min-h-screen flex items-center justify-center px-4 py-10">
         <SeoHead
@@ -880,35 +766,15 @@ function AdminDashboardContent({
             Access Denied
           </h1>
           <p className="text-[15px] text-[#6E6E73] leading-relaxed">
-            {rawFirebaseUser.uid === AUTHORIZED_ADMIN_UID && !rawFirebaseUser.emailVerified
-              ? 'Please verify your email address before accessing the administration dashboard.'
-              : 'This account is not authorized to access the administration dashboard.'}
+            Your Google account is signed in, but it is not authorized to access the administration dashboard.
           </p>
-          {rawFirebaseUser.uid === AUTHORIZED_ADMIN_UID && !rawFirebaseUser.emailVerified && (
-            <div className="space-y-3 pt-1">
-              {verificationNotice && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="rounded-xl border border-[#D2D2D7] bg-[#F5F5F7] px-4 py-3 text-sm text-[#424245]"
-                >
-                  {verificationNotice}
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleResendVerificationEmail()}
-                disabled={verificationSending}
-                className="w-full min-h-[44px] rounded-xl bg-[#0071E3] px-5 text-[15px] font-medium text-white hover:bg-[#0077ED] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {verificationSending ? 'Sending verification email…' : 'Resend Verification Email'}
-              </button>
-              <p className="text-xs leading-relaxed text-[#6E6E73]">
-                Check your inbox and spam folder. After opening the verification link, sign out and sign in again to activate Admin access.
-              </p>
-            </div>
-          )}
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <Link
+              to="/submit-article"
+              className="inline-flex items-center min-h-[44px] px-5 rounded-xl text-[15px] font-medium bg-[#0071E3] hover:bg-[#0077ED] text-white"
+            >
+              Contributor Dashboard
+            </Link>
             <button
               type="button"
               onClick={() => void handleLogout()}
@@ -916,10 +782,9 @@ function AdminDashboardContent({
             >
               Sign Out
             </button>
-            <Link
-              to="/"
-              className="inline-flex items-center min-h-[44px] px-5 rounded-xl text-[15px] font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] hover:bg-[#F5F5F7]"
-            >
+          </div>
+          <div className="pt-2">
+            <Link to="/" className="text-sm font-medium text-[#0071E3] hover:underline">
               Back to Website
             </Link>
           </div>
@@ -945,6 +810,8 @@ function AdminDashboardContent({
 
   const pendingCommentCount = comments.filter((c) => c.status === 'pending').length;
 
+  const pendingSubmissionCount = articles.filter((a) => a.status === 'pending').length;
+
   const sidebarItems: {
     id: AdminTab;
     label: string;
@@ -952,7 +819,12 @@ function AdminDashboardContent({
     badge?: number;
   }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'posts', label: 'Posts / News', icon: FileText },
+    {
+      id: 'posts',
+      label: 'Posts / News',
+      icon: FileText,
+      badge: pendingSubmissionCount > 0 ? pendingSubmissionCount : undefined,
+    },
     { id: 'categories', label: 'Categories & Pages', icon: FolderOpen },
     {
       id: 'comments',
@@ -1562,6 +1434,10 @@ function AdminDashboardContent({
                           label: `All (${statusCounts.all.toLocaleString()})`,
                         },
                         {
+                          id: 'pending',
+                          label: `Pending Review (${hasGoogleAdmin ? statusCounts.pending.toLocaleString() : '—'})`,
+                        },
+                        {
                           id: 'published',
                           label: `Published (${statusCounts.published.toLocaleString()})`,
                         },
@@ -1572,6 +1448,10 @@ function AdminDashboardContent({
                         {
                           id: 'scheduled',
                           label: `Scheduled (${hasGoogleAdmin ? statusCounts.scheduled.toLocaleString() : '—'})`,
+                        },
+                        {
+                          id: 'rejected',
+                          label: `Rejected (${hasGoogleAdmin ? statusCounts.rejected.toLocaleString() : '—'})`,
                         },
                       ] as const
                     ).map((st) => (
@@ -1677,14 +1557,26 @@ function AdminDashboardContent({
                             className="hover:bg-[#F5F5F7]/60 transition-colors"
                           >
                             <td className="py-4 px-5 max-w-md">
-                              <div className="font-medium text-[#1D1D1F] truncate">
-                                {art.title}
+                              <div className="flex items-center gap-2 min-w-0">
+                                <div className="font-medium text-[#1D1D1F] truncate">
+                                  {art.title}
+                                </div>
+                                {art.isUserSubmission && (
+                                  <span className="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE]">
+                                    User Submission
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[13px] text-[#6E6E73] mt-0.5">
-                                {formatEditorialDate(art.publishedAt || art.createdAt)} ·{' '}
+                                {formatEditorialDate(art.submittedAt || art.publishedAt || art.createdAt)} ·{' '}
                                 {art.authorName}
                                 {art.isTrendingActive ? ' · Trending' : ''}
                               </div>
+                              {art.status === 'rejected' && art.rejectionReason && (
+                                <div className="text-[12px] text-[#B91C1C] mt-1 truncate" title={art.rejectionReason}>
+                                  Reason: {art.rejectionReason}
+                                </div>
+                              )}
                             </td>
                             <td className="py-4 px-4 text-[#1D1D1F] whitespace-nowrap">
                               {art.category?.name || 'Uncategorized'}
@@ -1694,21 +1586,25 @@ function AdminDashboardContent({
                                 className={`inline-flex items-center gap-1.5 text-sm font-medium capitalize ${
                                   art.status === 'published'
                                     ? 'text-[#15803D]'
-                                    : art.status === 'scheduled'
+                                    : art.status === 'pending' || art.status === 'scheduled'
                                       ? 'text-[#B45309]'
-                                      : 'text-[#6E6E73]'
+                                      : art.status === 'rejected'
+                                        ? 'text-[#B91C1C]'
+                                        : 'text-[#6E6E73]'
                                 }`}
                               >
                                 <span
                                   className={`w-2 h-2 rounded-full ${
                                     art.status === 'published'
                                       ? 'bg-[#16A34A]'
-                                      : art.status === 'scheduled'
+                                      : art.status === 'pending' || art.status === 'scheduled'
                                         ? 'bg-[#D97706]'
-                                        : 'bg-[#86868B]'
+                                        : art.status === 'rejected'
+                                          ? 'bg-[#DC2626]'
+                                          : 'bg-[#86868B]'
                                   }`}
                                 />
-                                {art.status}
+                                {art.status === 'pending' ? 'Pending Review' : art.status}
                               </span>
                             </td>
                             <td className="py-4 px-4 whitespace-nowrap">
@@ -1785,6 +1681,29 @@ function AdminDashboardContent({
                                 </span>
                               ) : (
                                 <div className="inline-flex items-center gap-2">
+                                  {(art.status === 'pending' || (art.status === 'rejected' && art.isUserSubmission)) && (
+                                    <button
+                                      type="button"
+                                      disabled={busyReviewId === art.id}
+                                      onClick={() => void handleApproveSubmission(art)}
+                                      className="min-h-[36px] px-3 rounded-lg text-sm font-medium bg-[#15803D] hover:bg-[#166534] text-white cursor-pointer disabled:opacity-50"
+                                    >
+                                      {busyReviewId === art.id ? 'Publishing...' : 'Approve & Publish'}
+                                    </button>
+                                  )}
+                                  {art.status === 'pending' && (
+                                    <button
+                                      type="button"
+                                      disabled={busyReviewId === art.id}
+                                      onClick={() => {
+                                        setRejectTargetArticle(art);
+                                        setRejectionReasonDraft('');
+                                      }}
+                                      className="min-h-[36px] px-3 rounded-lg text-sm font-medium border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] cursor-pointer disabled:opacity-50"
+                                    >
+                                      Reject
+                                    </button>
+                                  )}
                                   {art.status === 'scheduled' && (
                                     <button
                                       type="button"
@@ -2058,7 +1977,7 @@ function AdminDashboardContent({
                       </p>
                       <p className="text-xs font-medium text-[#15803D] mt-1 inline-flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Firebase Authentication active</span>
+                        <span>Supabase Google Authentication active</span>
                       </p>
                     </div>
                   </div>
@@ -2079,6 +1998,62 @@ function AdminDashboardContent({
           )}
         </main>
       </div>
+
+      {rejectTargetArticle && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reject-submission-title"
+        >
+          <div className="w-full max-w-md bg-white border border-[#E5E5EA] rounded-2xl p-6 shadow-xl space-y-4">
+            <div className="space-y-1">
+              <h2 id="reject-submission-title" className="text-lg font-semibold text-[#1D1D1F]">
+                Reject Submission
+              </h2>
+              <p className="text-sm text-[#6E6E73]">
+                Optionally share brief feedback for the author on{' '}
+                <span className="font-medium text-[#1D1D1F]">&ldquo;{rejectTargetArticle.title}&rdquo;</span>.
+              </p>
+            </div>
+            <div>
+              <label htmlFor="rejection-reason-input" className="block text-sm font-medium text-[#1D1D1F] mb-1.5">
+                Feedback reason (optional)
+              </label>
+              <textarea
+                id="rejection-reason-input"
+                rows={3}
+                maxLength={500}
+                value={rejectionReasonDraft}
+                onChange={(e) => setRejectionReasonDraft(e.target.value)}
+                placeholder="e.g., Needs more original sourcing or factual verification."
+                className="w-full rounded-xl border border-[#D2D2D7] bg-white px-3.5 py-2.5 text-sm text-[#1D1D1F] placeholder:text-[#86868B] focus:outline-none focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/20"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setRejectTargetArticle(null);
+                  setRejectionReasonDraft('');
+                }}
+                disabled={busyReviewId === rejectTargetArticle.id}
+                className="min-h-[40px] px-4 rounded-xl text-sm font-medium border border-[#D2D2D7] bg-white text-[#1D1D1F] hover:bg-[#F5F5F7] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmRejectSubmission()}
+                disabled={busyReviewId === rejectTargetArticle.id}
+                className="min-h-[40px] px-4 rounded-xl text-sm font-medium bg-[#DC2626] hover:bg-[#B91C1C] text-white cursor-pointer disabled:opacity-50"
+              >
+                {busyReviewId === rejectTargetArticle.id ? 'Rejecting...' : 'Reject Submission'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

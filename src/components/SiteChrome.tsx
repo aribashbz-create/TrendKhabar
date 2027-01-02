@@ -1,5 +1,5 @@
 import { useState, useEffect, type ReactNode } from 'react';
-import { Bell, ChevronLeft, ChevronRight, Menu, Search, X } from 'lucide-react';
+import { Bell, ChevronLeft, ChevronRight, Menu, PenLine, Search, X } from 'lucide-react';
 import { AdSlot } from './AdSlot.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
 import { Link, useRouter } from '../lib/router.tsx';
@@ -78,7 +78,12 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
   const navItems: Array<{ label: string; href: string }> =
     headerNav.length > 0
       ? headerNav
-          .filter((item) => item.href && item.href !== '/')
+          .filter(
+            (item) =>
+              item.href &&
+              item.href !== '/' &&
+              !/^\/submit-article(?:\/|$)/i.test(item.href.trim()),
+          )
           .map((item) => ({ label: item.label, href: item.href }))
       : fallbackCategoryNav;
 
@@ -284,8 +289,20 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
             })}
           </nav>
 
-          {/* Right Action Icons: Search, Notifications, Hamburger */}
+          {/* Right Action Icons: Submit Article CTA, Search, Notifications, Hamburger */}
           <div className="flex items-center gap-2.5 shrink-0">
+            <Link
+              to="/submit-article"
+              className={`hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold tracking-wide whitespace-nowrap transition-all ${
+                pathname === '/submit-article'
+                  ? 'aurora-cta-btn ring-2 ring-white/40'
+                  : 'aurora-cta-btn'
+              }`}
+            >
+              <PenLine className="w-3.5 h-3.5 shrink-0" />
+              <span>Submit Article</span>
+            </Link>
+
             <button
               type="button"
               onClick={() => setSearchOpen((prev) => !prev)}
@@ -399,6 +416,15 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
                 Go
               </button>
             </form>
+
+            <Link
+              to="/submit-article"
+              onClick={() => setMobileMenuOpen(false)}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 text-xs font-bold uppercase tracking-wider rounded-full aurora-cta-btn"
+            >
+              <PenLine className="w-4 h-4" />
+              <span>Submit Article</span>
+            </Link>
 
             <div className="space-y-1">
               <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#F62970] pb-2 border-b border-white/10">
@@ -533,6 +559,11 @@ export function SiteChrome({ bootstrap, children }: SiteChromeProps) {
                 <li>
                   <Link to="/search" className="text-white/70 hover:text-white transition-colors">
                     Archive Search
+                  </Link>
+                </li>
+                <li>
+                  <Link to="/submit-article" className="text-white/70 hover:text-white transition-colors">
+                    Submit Article
                   </Link>
                 </li>
               </ul>

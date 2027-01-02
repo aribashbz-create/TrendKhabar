@@ -9,15 +9,6 @@ import {
   tryReloadForChunkError,
 } from './lib/chunkRecovery.ts';
 import {
-  auth,
-  fetchSavedBookmarks,
-  googleFirebaseSignIn,
-  initWorkspaceAuth,
-  resolveGoogleRedirectSignIn,
-  saveArticleBookmark,
-  deleteSavedBookmark,
-} from './lib/firebase.ts';
-import {
   getActiveSponsorBanners,
   getApprovedArticleComments,
   getArticleBySlug,
@@ -29,13 +20,13 @@ import {
   getPublicTags,
   getTrendingArticles,
   incrementArticleView,
-  saveContactInquiryRecord,
   searchPublicArticles,
   seedPublicStoreFromSsr,
 } from './lib/newsStore.ts';
 import { PublicRuntimeProvider, type PublicRuntimeActions } from './lib/publicRuntime.tsx';
 import { RouterProvider, useRouter } from './lib/router.tsx';
 import { SsrDataProvider, type SsrPayload } from './lib/ssrContext.tsx';
+import { SupabaseAuthProvider, useSupabaseAuth } from './lib/supabaseAuthClient.tsx';
 import type { BootstrapData } from './types/news.ts';
 
 function lazyWithRetry<T extends ComponentType<any>>(
@@ -92,7 +83,6 @@ function AppRoutes({ initialBootstrap }: { initialBootstrap: BootstrapData | nul
   }, [loadBootstrap]);
 
   useEffect(() => {
-    void resolveGoogleRedirectSignIn();
     const hasSsrBootstrap = Boolean(
       initialBootstrap?.settings && initialBootstrap.categories.length > 0,
     );
@@ -103,6 +93,7 @@ function AppRoutes({ initialBootstrap }: { initialBootstrap: BootstrapData | nul
 
   useEffect(() => {
     if (pathname === '/admin' || pathname.startsWith('/admin/')) return;
+    if (pathname === '/login' || pathname === '/auth/supabase-callback') return;
     if (isArticleRoute(pathname)) return;
     return trackPublicPageView({ path: pathname });
   }, [pathname]);
@@ -127,7 +118,9 @@ function AppRoutes({ initialBootstrap }: { initialBootstrap: BootstrapData | nul
   );
 }
 
-export default function App({ initialSsrData = null }: { initialSsrData?: SsrPayload | null }) {
+function AppWithRuntime({ initialSsrData }: { initialSsrData: SsrPayload | null }) {
+  const { user, signInWithGoogle } = useSupabaseAuth();
+
   const runtimeActions = useMemo<PublicRuntimeActions>(
     () => ({
       getPublicBootstrap,
@@ -143,49 +136,37 @@ export default function App({ initialSsrData = null }: { initialSsrData?: SsrPay
       getActiveSponsorBanners,
       getApprovedArticleComments,
       trackPublicPageView,
-      saveContactInquiry: async (input) => {
-        const current = auth.currentUser;
-        if (!current) return false;
-        await saveContactInquiryRecord(current, {
-          ...input,
-          sentViaGmail: false,
-        });
-        return true;
+      saveContactInquiry: async () => false,
+      onAuthChange: (cb) => {
+        cb(user ? { uid: user.id, emailVerified: true } : null);
+        return () => {};
       },
-      onAuthChange: (cb) =>
-        initWorkspaceAuth(
-          (user) => cb({ uid: user.uid, emailVerified: Boolean(user.emailVerified) }),
-          () => cb(null),
-        ),
-      isArticleBookmarked: async (uid, slug) => {
-        const items = await fetchSavedBookmarks(uid);
-        return items.some((b) => b.articleSlug === slug);
-      },
-      toggleArticleBookmark: async (input) => {
-        let currentUser = auth.currentUser;
-        if (!currentUser) {
-          const signInRes = await googleFirebaseSignIn();
-          if (!signInRes) return null;
-          currentUser = signInRes.user;
+      isArticleBookmarked: async () => false,
+      toggleArticleBookmark: async () => {
+        if (!user) {
+          await signInWithGoogle();
+          return null;
         }
-        if (input.currentlyBookmarked) {
-          await deleteSavedBookmark(currentUser.uid, input.slug);
-          return false;
-        }
-        await saveArticleBookmark(currentUser.uid, {
-          articleSlug: input.slug,
-          articleTitle: input.title,
-          categoryName: input.categoryName,
-        });
-        return true;
+        return false;
       },
-      resolveRedirectSignIn: async () => {
-        await resolveGoogleRedirectSignIn();
-      },
+      resolveRedirectSignIn: async () => undefined,
     }),
-    [],
+    [user, signInWithGoogle],
   );
 
+  return (
+    <PublicRuntimeProvider value={runtimeActions}>
+      <RouterProvider
+        initialPathname={initialSsrData?.pathname ?? '/'}
+        initialSearch={initialSsrData?.search ?? ''}
+      >
+        <AppRoutes initialBootstrap={initialSsrData?.bootstrap ?? null} />
+      </RouterProvider>
+    </PublicRuntimeProvider>
+  );
+}
+
+export default function App({ initialSsrData = null }: { initialSsrData?: SsrPayload | null }) {
   const lastSeededSsrRef = useRef<SsrPayload | null | undefined>(undefined);
   if (lastSeededSsrRef.current !== initialSsrData) {
     lastSeededSsrRef.current = initialSsrData;
@@ -195,14 +176,9 @@ export default function App({ initialSsrData = null }: { initialSsrData?: SsrPay
   return (
     <ErrorBoundary>
       <SsrDataProvider value={initialSsrData}>
-        <PublicRuntimeProvider value={runtimeActions}>
-          <RouterProvider
-            initialPathname={initialSsrData?.pathname ?? '/'}
-            initialSearch={initialSsrData?.search ?? ''}
-          >
-            <AppRoutes initialBootstrap={initialSsrData?.bootstrap ?? null} />
-          </RouterProvider>
-        </PublicRuntimeProvider>
+        <SupabaseAuthProvider>
+          <AppWithRuntime initialSsrData={initialSsrData} />
+        </SupabaseAuthProvider>
       </SsrDataProvider>
     </ErrorBoundary>
   );

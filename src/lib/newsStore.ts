@@ -62,6 +62,10 @@ import {
   buildGuaranteedRelatedArticles,
 } from './internalLinking.ts';
 import { fetchWithAdminAuth } from './indexingClient.ts';
+import {
+  isCachedSupabaseAdminActive,
+  requireSupabaseAccessToken,
+} from './supabaseAuthClient.tsx';
 import type { ArticleDetailData, SsrPayload } from './ssrContext.tsx';
 import type {
   ActiveSessionRecord,
@@ -517,7 +521,7 @@ function invalidateTagsCache(): void {
   inFlightTags = null;
 }
 
-function invalidatePublishedPostsCache(): void {
+export function invalidatePublishedPostsCache(): void {
   cachedPublishedPosts = null;
   inFlightPublishedPosts = null;
   cachedArticleDetails.clear();
@@ -743,8 +747,13 @@ export function mapSupabasePostRowToArticle(
   if (!cleanSlug) return null;
 
   const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : 'draft';
-  const status: 'draft' | 'published' | 'scheduled' =
-    rawStatus === 'published' || rawStatus === 'scheduled' ? rawStatus : 'draft';
+  const status: Article['status'] =
+    rawStatus === 'published' ||
+    rawStatus === 'scheduled' ||
+    rawStatus === 'pending' ||
+    rawStatus === 'rejected'
+      ? rawStatus
+      : 'draft';
 
   const now = Date.now();
   const startedMs = Math.max(0, Math.floor(Number(row.trending_started_at_ms || 0)));
@@ -814,6 +823,12 @@ export function mapSupabasePostRowToArticle(
     authorBio: resolvedAuthor.bio,
     authorPhoto: resolvedAuthor.photo,
     status,
+    isUserSubmission: Boolean(row.is_user_submission),
+    isGuestPost: Boolean(row.is_user_submission),
+    submittedByUserId: typeof row.submitted_by_user_id === 'string' ? row.submitted_by_user_id : null,
+    submittedAt: typeof row.submitted_at === 'string' ? row.submitted_at : null,
+    reviewedAt: typeof row.reviewed_at === 'string' ? row.reviewed_at : null,
+    rejectionReason: typeof row.rejection_reason === 'string' ? row.rejection_reason : '',
     isTrending,
     isTrendingActive,
     trendingStartedAt: startedMs > 0 ? new Date(startedMs).toISOString() : null,
@@ -1516,6 +1531,9 @@ export function isFirebaseAdminActive(): boolean {
 }
 
 export function hasActiveAdminSession(expectedUid?: string): boolean {
+  if (isCachedSupabaseAdminActive()) {
+    return true;
+  }
   const current = auth.currentUser;
   if (!current || !isAuthorizedAdminUser(current)) return false;
   if (expectedUid && current.uid !== expectedUid) return false;
@@ -1566,6 +1584,24 @@ export async function getOrCreateAdminProfile(user: {
   email?: string | null;
   photoURL?: string | null;
 }): Promise<Profile> {
+  // Supabase Google Auth is the sole login system; when Firebase Auth is not
+  // active, return a clean editorial profile derived from the verified admin session.
+  if (!isFirebaseAdminActive()) {
+    await requireSupabaseAccessToken();
+    const rawName = (user.displayName || '').trim().slice(0, BLUEPRINT_LIMITS.displayNameMaxLength);
+    const fullName = !rawName || isGenericAdminAuthor(rawName) ? DEFAULT_PUBLIC_AUTHOR.name : rawName;
+    return {
+      id: user.uid,
+      uid: user.uid,
+      email: PUBLIC_EDITORIAL_EMAIL,
+      fullName,
+      photoURL: user.photoURL || null,
+      role: 'admin',
+      title: 'Managing Editor',
+      bio: DEFAULT_PUBLIC_AUTHOR.bio,
+    };
+  }
+
   // Refresh the Firebase ID token before touching admins/{uid}; this ensures
   // Firestore receives the current email_verified claim, not a stale token.
   const adminUser = await assertFirebaseAdminWrite();
@@ -1681,9 +1717,7 @@ export async function getAdminArticles(): Promise<Article[]> {
   if (!hasActiveAdminSession()) {
     return [];
   }
-  if (!isFirebaseAdminActive()) {
-    return fetchPublishedPosts();
-  }
+  const hasFirestoreAdmin = isFirebaseAdminActive();
   const [{ map: catMap }, settings] = await Promise.all([
     fetchCategoriesMap().catch(() => ({ map: new Map<string, Category>() })),
     fetchSiteSettingsSafe(false),
@@ -1693,7 +1727,7 @@ export async function getAdminArticles(): Promise<Article[]> {
     isBrowserHttpRuntime()
       ? fetchWithAdminAuth('/api/admin/posts?limit=500', { method: 'GET' })
       : Promise.resolve(null),
-    fetchAllDocs('posts'),
+    hasFirestoreAdmin ? fetchAllDocs('posts') : Promise.resolve([]),
   ]);
 
   const mergedBySlug = new Map<string, Article>();
@@ -1839,11 +1873,12 @@ export async function getAdminOverview(preloadedArticles?: Article[]): Promise<A
     };
   }
   const articles = preloadedArticles ?? (await getAdminArticles());
-  const privatePostsAvailable = isFirebaseAdminActive();
+  const privatePostsAvailable = hasActiveAdminSession();
+  const hasFirestoreAdmin = isFirebaseAdminActive();
 
   let subscriberCount: number | null = null;
   let inquiryCount: number | null = null;
-  if (privatePostsAvailable) {
+  if (hasFirestoreAdmin) {
     try {
       const [verifiedSnap, emailOnlySnap] = await Promise.allSettled([
         getCountFromServer(collection(db, 'subscribers')),
@@ -1904,11 +1939,11 @@ export interface PostSavePayload {
 }
 
 export async function saveAdminPost(
-  _user: User,
+  _user: User | { id?: string; uid?: string; isAdmin?: boolean },
   payload: PostSavePayload,
   existingArticle?: Article | null,
 ): Promise<string> {
-  await assertFirebaseAdminWrite();
+  await requireSupabaseAccessToken();
   const cleanTitle = payload.title.trim().slice(0, BLUEPRINT_LIMITS.titleMaxLength);
   if (!cleanTitle) throw new Error('Article title is required.');
 
@@ -1982,7 +2017,7 @@ export async function saveAdminPost(
 }
 
 export async function deleteAdminPost(postId: string): Promise<void> {
-  await assertFirebaseAdminWrite();
+  await requireSupabaseAccessToken();
   const cleanId = postId.trim();
   if (!cleanId) throw new Error('Article ID is required.');
   const response = await fetchWithAdminAuth(`/api/admin/posts/${encodeURIComponent(cleanId)}`, {
@@ -2000,7 +2035,7 @@ export async function updateTrendingControl(
   action: 'activate' | 'extend' | 'remove',
   days = 10,
 ): Promise<void> {
-  await assertFirebaseAdminWrite();
+  await requireSupabaseAccessToken();
   const response = await fetchWithAdminAuth(
     `/api/admin/posts/${encodeURIComponent(post.id)}/trending`,
     {
@@ -2288,14 +2323,15 @@ export async function saveAdminSettings(settings: SiteSettings): Promise<void> {
 }
 
 export async function getAdminMedia(): Promise<MediaItem[]> {
-  if (!isFirebaseAdminActive()) {
+  if (!hasActiveAdminSession()) {
     return [];
   }
+  const hasFirestoreAdmin = isFirebaseAdminActive();
   const [supaRes, firestoreRes] = await Promise.allSettled([
     isBrowserHttpRuntime()
       ? fetchWithAdminAuth('/api/admin/media?limit=250', { method: 'GET' })
       : Promise.resolve(null),
-    fetchAllDocs('media'),
+    hasFirestoreAdmin ? fetchAllDocs('media') : Promise.resolve([]),
   ]);
 
   const byKey = new Map<string, MediaItem>();
@@ -2357,7 +2393,7 @@ export async function getAdminMedia(): Promise<MediaItem[]> {
 }
 
 export async function addAdminMediaAsset(
-  _user: User,
+  _user: User | { id?: string; uid?: string; isAdmin?: boolean },
   input: {
     filename: string;
     mimeType?: string;
@@ -2367,7 +2403,7 @@ export async function addAdminMediaAsset(
     caption?: string;
   },
 ): Promise<string> {
-  await assertFirebaseAdminWrite();
+  await requireSupabaseAccessToken();
   const cleanUrl = input.url.trim().slice(0, 1000);
   if (!cleanUrl || !/^(https?:\/\/|\/)/i.test(cleanUrl)) {
     throw new Error('Image URL must start with https://, http://, or /.');
@@ -2394,7 +2430,7 @@ export async function addAdminMediaAsset(
 }
 
 export async function deleteAdminMediaAsset(mediaId: string): Promise<void> {
-  await assertFirebaseAdminWrite();
+  await requireSupabaseAccessToken();
   const response = await fetchWithAdminAuth(`/api/admin/media/${encodeURIComponent(mediaId)}`, {
     method: 'DELETE',
   });

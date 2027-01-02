@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Link as LinkIcon, Search, Trash2, Upload } from 'lucide-react';
-import { checkIsAuthorizedFirebaseAdmin } from '../../lib/firebase.ts';
 import {
   addAdminMediaAsset,
   deleteAdminMediaAsset,
@@ -39,7 +38,7 @@ export function MediaLibraryView({
 
   const {
     authReady,
-    firebaseUser,
+    user: adminUser,
     hasGoogleAdmin,
     ensureAuthReady,
   } = useAdminAuth();
@@ -51,7 +50,7 @@ export function MediaLibraryView({
       setLoading(true);
       return;
     }
-    if (!hasGoogleAdmin || !firebaseUser) {
+    if (!hasGoogleAdmin || !adminUser?.isAdmin) {
       setAuthBlocked(true);
       setItems([]);
       setLoading(false);
@@ -68,7 +67,7 @@ export function MediaLibraryView({
     } finally {
       setLoading(false);
     }
-  }, [authReady, hasGoogleAdmin, firebaseUser]);
+  }, [authReady, hasGoogleAdmin, adminUser]);
 
   useEffect(() => {
     void loadMedia();
@@ -78,8 +77,8 @@ export function MediaLibraryView({
     e.preventDefault();
     const cleanUrl = externalUrl.trim();
     if (!cleanUrl || busy) return;
-    const user = (await ensureAuthReady()) || firebaseUser;
-    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+    const user = (await ensureAuthReady()) || adminUser;
+    if (!user || !user.isAdmin) {
       setAuthBlocked(true);
       setError(
         'An active verified admin session is required to save image URLs.',
@@ -111,8 +110,8 @@ export function MediaLibraryView({
     const input = event.currentTarget;
     const file = input.files?.[0];
     if (!file || busy) return;
-    const user = (await ensureAuthReady()) || firebaseUser;
-    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+    const user = (await ensureAuthReady()) || adminUser;
+    if (!user || !user.isAdmin) {
       setAuthBlocked(true);
       setError(
         'An active verified admin session is required to upload images from your device.',

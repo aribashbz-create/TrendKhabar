@@ -30,7 +30,13 @@ export interface Article {
   authorBio?: string;
   authorPhoto?: string;
   authorEmail?: string;
-  status: 'draft' | 'published' | 'scheduled';
+  status: 'draft' | 'published' | 'scheduled' | 'pending' | 'rejected';
+  isGuestPost?: boolean;
+  isUserSubmission?: boolean;
+  submittedByUserId?: string | null;
+  submittedAt?: string | null;
+  reviewedAt?: string | null;
+  rejectionReason?: string;
   isTrending: boolean;
   isTrendingActive: boolean;
   trendingStartedAt: string | null;

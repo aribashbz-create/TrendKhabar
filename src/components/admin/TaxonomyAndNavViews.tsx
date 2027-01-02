@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, Edit3, Plus, Trash2 } from 'lucide-react';
 import {
-  checkIsAuthorizedFirebaseAdmin,
   formatFirestoreAdminError,
   sanitizePublicEmail,
 } from '../../lib/firebase.ts';
@@ -1010,7 +1009,7 @@ export function AdminProfileView({
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
 
-  const { ensureAuthReady, firebaseUser } = useAdminAuth();
+  const { ensureAuthReady, user: adminUser } = useAdminAuth();
 
   useEffect(() => {
     setFullName(profile.fullName);
@@ -1020,8 +1019,8 @@ export function AdminProfileView({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const user = (await ensureAuthReady()) || firebaseUser;
-    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+    const user = (await ensureAuthReady()) || adminUser;
+    if (!user || !user.isAdmin) {
       setError('An active authorized admin session is required to update your profile.');
       return;
     }
@@ -1029,7 +1028,10 @@ export function AdminProfileView({
     setSaved(false);
     setError('');
     try {
-      const updated = await updateAdminProfileRecord(user, { fullName, title, bio, photoURL: '' });
+      const updated = await updateAdminProfileRecord(
+        { uid: user.id, photoURL: user.avatarUrl },
+        { fullName, title, bio, photoURL: '' },
+      );
       onProfileUpdated(updated);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);

@@ -21,7 +21,6 @@ import {
   X,
 } from 'lucide-react';
 import { invalidateSeoCache } from '../../lib/indexingClient.ts';
-import { checkIsAuthorizedFirebaseAdmin } from '../../lib/firebase.ts';
 import {
   getAdminImageUploadErrorMessage,
   MAX_ADMIN_IMAGE_BYTES,
@@ -415,15 +414,15 @@ export function SponsorsManager({
     formTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const { firebaseUser, ensureAuthReady } = useAdminAuth();
+  const { user: adminUser, ensureAuthReady } = useAdminAuth();
 
   const handleBannerUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
     const file = input.files?.[0];
     if (!file || uploading) return;
 
-    const user = (await ensureAuthReady()) || firebaseUser;
-    if (!user || !(await checkIsAuthorizedFirebaseAdmin(user))) {
+    const user = (await ensureAuthReady()) || adminUser;
+    if (!user || !user.isAdmin) {
       setError('An active authorized admin session is required to upload a banner image.');
       input.value = '';
       return;

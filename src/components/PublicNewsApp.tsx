@@ -4,9 +4,11 @@ import { AuthorPage } from '../pages/AuthorPage.tsx';
 import { CategoryPage } from '../pages/CategoryPage.tsx';
 import { HomePage } from '../pages/HomePage.tsx';
 import { LatestPage } from '../pages/LatestPage.tsx';
+import { LoginPage } from '../pages/LoginPage.tsx';
 import { NotFoundPage } from '../pages/NotFoundPage.tsx';
 import { SearchPage } from '../pages/SearchPage.tsx';
 import { StaticPage } from '../pages/StaticPage.tsx';
+import { SubmitArticlePage } from '../pages/SubmitArticlePage.tsx';
 import { TrendingPage } from '../pages/TrendingPage.tsx';
 import type { BootstrapData } from '../types/news.ts';
 
@@ -55,6 +57,10 @@ export function PublicNewsApp({
     content = <ArticlePage key={slug} slug={slug} bootstrap={bootstrap} />;
   } else if (cleanPath === '/search') {
     content = <SearchPage bootstrap={bootstrap} />;
+  } else if (cleanPath === '/login') {
+    content = <LoginPage bootstrap={bootstrap} />;
+  } else if (cleanPath === '/submit-article') {
+    content = <SubmitArticlePage bootstrap={bootstrap} />;
   } else if (
     cleanPath === '/about' ||
     cleanPath === '/contact' ||
