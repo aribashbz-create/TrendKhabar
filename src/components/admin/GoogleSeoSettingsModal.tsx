@@ -36,9 +36,9 @@ export function GoogleSeoSettingsModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
-  const { user: supabaseUser, hasGoogleAdmin } = useAdminAuth();
+  const { activeSession, isAuthorizedAdmin } = useAdminAuth();
   const googleAdminEmail =
-    hasGoogleAdmin && supabaseUser ? supabaseUser.email || 'Connected' : null;
+    isAuthorizedAdmin && activeSession ? activeSession.displayName || 'Connected' : null;
 
   useEffect(() => {
     if (!open) return;

@@ -84,9 +84,21 @@ import {
 } from './server/supabaseAdapter.ts';
 import {
   resolvePublicSupabaseConfigPayload,
-  verifyAuthorizedSupabaseAdminBearer,
   verifySupabaseUserFromHeader,
 } from './server/supabaseAuth.ts';
+import {
+  buildAdminSessionClearCookieHeader,
+  buildAdminSessionSetCookieHeader,
+  clearAdminLoginRateLimitForRequest,
+  consumeAdminLoginRateLimit,
+  isSameOriginAdminRequest,
+  resolveAdminAuthConfig,
+  revokeAdminSessionId,
+  signAdminSessionToken,
+  verifyAdminCredentials,
+  verifyAdminSessionFromRequest,
+  type AdminEnvBindingMap,
+} from './server/adminAuth.ts';
 import {
   approveUserSubmission,
   createUserSubmission,
@@ -165,18 +177,58 @@ function isTrustedRequest(req: express.Request): boolean {
   }
 }
 
-async function verifyAdminForExpress(
-  authHeader: string | undefined,
-): Promise<{ uid: string; email: string } | null> {
-  const supabaseAdmin = await verifyAuthorizedSupabaseAdminBearer(authHeader, {
-    env: process.env,
+function toWebRequest(req: express.Request): Request {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (typeof value === 'string') {
+      headers.set(key, value);
+    } else if (Array.isArray(value)) {
+      headers.set(key, value.join(', '));
+    }
+  }
+  return new Request(`${proto}://${host}${req.originalUrl}`, {
+    method: req.method,
+    headers,
   });
-  if (!supabaseAdmin) return null;
-  return { uid: supabaseAdmin.id, email: supabaseAdmin.email };
 }
 
-async function requireAdminAuth(req: express.Request): Promise<{ uid: string; email: string } | null> {
-  return verifyAdminForExpress(req.headers.authorization);
+function getExpressAdminEnv(): AdminEnvBindingMap {
+  return process.env as AdminEnvBindingMap;
+}
+
+function isSameOriginExpressAdminRequest(req: express.Request): boolean {
+  return isSameOriginAdminRequest(toWebRequest(req));
+}
+
+async function requireAdminAuth(
+  req: express.Request,
+): Promise<{ uid: string; email: string } | null> {
+  const { session } = await verifyAdminSessionFromRequest(toWebRequest(req), getExpressAdminEnv());
+  if (!session) return null;
+  return { uid: session.uid, email: session.email };
+}
+
+async function ensureAdminAuthOrRespond(
+  req: express.Request,
+  res: express.Response,
+): Promise<{ uid: string; email: string } | null> {
+  const { session, configured } = await verifyAdminSessionFromRequest(
+    toWebRequest(req),
+    getExpressAdminEnv(),
+  );
+  if (!configured) {
+    res.status(503).json({
+      error: 'Admin authentication is not configured. Please set admin secrets.',
+    });
+    return null;
+  }
+  if (!session) {
+    res.status(401).json({ error: 'Authorized administrator session required.' });
+    return null;
+  }
+  return { uid: session.uid, email: session.email };
 }
 
 function timingSafeTextEqual(actual: string, expected: string): boolean {
@@ -196,10 +248,111 @@ async function isAuthorizedCronCaller(req: express.Request): Promise<CronCaller>
     return 'cron';
   }
 
-  // With no configured CRON_SECRET, only a verified Supabase Google admin token is allowed.
-  const verifiedAdmin = await verifyAdminForExpress(authHeader);
+  // With no configured CRON_SECRET, only a verified admin session cookie is allowed.
+  const verifiedAdmin = await requireAdminAuth(req);
   return verifiedAdmin ? 'admin' : null;
 }
+
+app.post('/api/admin/auth/login', async (req, res) => {
+  const webReq = toWebRequest(req);
+  if (!isSameOriginAdminRequest(webReq)) {
+    res.status(403).json({ error: 'Forbidden cross-origin request.' });
+    return;
+  }
+  const config = await resolveAdminAuthConfig(getExpressAdminEnv());
+  if (!config.configured) {
+    res.status(503).json({
+      ok: false,
+      authenticated: false,
+      configured: false,
+      error: 'Admin authentication is not configured. Please set admin secrets.',
+    });
+    return;
+  }
+  const retryAfter = consumeAdminLoginRateLimit(webReq);
+  if (retryAfter > 0) {
+    res.setHeader('Retry-After', String(retryAfter));
+    res.status(429).json({ error: 'Too many login attempts. Please wait before trying again.' });
+    return;
+  }
+  const username = typeof req.body?.username === 'string' ? req.body.username : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!username.trim() || !password) {
+    res.status(401).json({ error: 'Invalid admin username or password.' });
+    return;
+  }
+  const valid = await verifyAdminCredentials(username, password, config);
+  if (!valid) {
+    res.status(401).json({ error: 'Invalid admin username or password.' });
+    return;
+  }
+  clearAdminLoginRateLimitForRequest(webReq);
+  const { token, payload } = await signAdminSessionToken(config.username, config.sessionSecret);
+  res.setHeader('Set-Cookie', buildAdminSessionSetCookieHeader(token));
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    authenticated: true,
+    configured: true,
+    admin: {
+      uid: `cf-admin:${payload.sub}`,
+      username: payload.sub,
+      displayName: 'TrendKhabar Admin',
+      role: 'admin',
+      expiresAt: new Date(payload.exp * 1000).toISOString(),
+    },
+  });
+});
+
+app.get('/api/admin/auth/session', async (req, res) => {
+  const { session, configured } = await verifyAdminSessionFromRequest(
+    toWebRequest(req),
+    getExpressAdminEnv(),
+  );
+  res.setHeader('Cache-Control', 'no-store');
+  if (!configured) {
+    res.status(503).json({
+      authenticated: false,
+      configured: false,
+      error: 'Admin authentication is not configured.',
+    });
+    return;
+  }
+  if (!session) {
+    res.status(401).json({
+      authenticated: false,
+      configured: true,
+      error: 'Admin session required.',
+    });
+    return;
+  }
+  res.json({
+    authenticated: true,
+    configured: true,
+    admin: {
+      uid: session.uid,
+      username: session.username,
+      displayName: session.displayName,
+      role: session.role,
+      expiresAt: new Date(session.exp * 1000).toISOString(),
+    },
+  });
+});
+
+app.post('/api/admin/auth/logout', async (req, res) => {
+  const webReq = toWebRequest(req);
+  if (!isSameOriginAdminRequest(webReq)) {
+    res.status(403).json({ error: 'Forbidden cross-origin request.' });
+    return;
+  }
+  const { session } = await verifyAdminSessionFromRequest(webReq, getExpressAdminEnv());
+  if (session) {
+    revokeAdminSessionId(session.jti, session.exp);
+  }
+  res.setHeader('Set-Cookie', buildAdminSessionClearCookieHeader());
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, authenticated: false });
+});
 
 app.all('/api/admin/indexing-config', (_req, res) =>
   res.status(410).json({
@@ -214,12 +367,11 @@ app.all('/api/admin/indexing/publish', (_req, res) =>
 );
 
 app.post('/api/seo/invalidate-cache', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
+  if (!(await ensureAdminAuthOrRespond(req, res))) {
     return;
   }
   invalidateSeoSnapshotCache();
@@ -232,11 +384,7 @@ app.post('/api/seo/invalidate-cache', async (req, res) => {
       const snap = await getPublicSeoSnapshot(undefined, { env: process.env }).catch(() => null);
       const trigger = typeof req.body?.trigger === 'string' ? req.body.trigger : 'cms-update';
       const entry = await submitSitemapsToGsc(getBaseUrl(req), trigger, process.env, snap?.settings);
-      await appendSitemapSubmissionLog(entry, {
-        adminBearerHeader: req.headers.authorization,
-        adminBearerIsVerified: true,
-        env: process.env,
-      });
+      await appendSitemapSubmissionLog(entry, { env: process.env });
       gscResult = entry;
     } catch (gscErr) {
       gscError = gscErr instanceof Error ? gscErr.message : 'Google Search Console submission failed.';
@@ -248,8 +396,7 @@ app.post('/api/seo/invalidate-cache', async (req, res) => {
 });
 
 app.get('/api/admin/seo/health', async (req, res) => {
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
+  if (!(await ensureAdminAuthOrRespond(req, res))) {
     return;
   }
   try {
@@ -269,8 +416,7 @@ const OAUTH_STATE_COOKIE_OPTIONS = {
 };
 
 app.get('/api/admin/google-oauth/url', async (req, res) => {
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
+  if (!(await ensureAdminAuthOrRespond(req, res))) {
     return;
   }
   const cfg = resolveGoogleEnvConfig(process.env);
@@ -365,8 +511,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
 });
 
 app.get('/api/admin/seo-reports', async (req, res) => {
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
+  if (!(await ensureAdminAuthOrRespond(req, res))) {
     return;
   }
   try {
@@ -374,8 +519,6 @@ app.get('/api/admin/seo-reports', async (req, res) => {
     const report = await loadCachedSeoReport({
       env: process.env,
       settingsFallback: settingsFallback || undefined,
-      adminBearerHeader: req.headers.authorization,
-        adminBearerIsVerified: true,
     });
     res.json(report);
   } catch (err) {
@@ -384,12 +527,11 @@ app.get('/api/admin/seo-reports', async (req, res) => {
 });
 
 app.post('/api/admin/seo-reports/sync', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
+  if (!(await ensureAdminAuthOrRespond(req, res))) {
     return;
   }
   try {
@@ -399,8 +541,6 @@ app.post('/api/admin/seo-reports/sync', async (req, res) => {
       articles: snap.posts,
       settingsFallback: snap.settings,
       env: process.env,
-      adminBearerHeader: req.headers.authorization,
-        adminBearerIsVerified: true,
     });
     res.json(report);
   } catch (err) {
@@ -409,8 +549,7 @@ app.post('/api/admin/seo-reports/sync', async (req, res) => {
 });
 
 app.get('/api/admin/ga4/realtime', async (req, res) => {
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
+  if (!(await ensureAdminAuthOrRespond(req, res))) {
     return;
   }
   try {
@@ -423,8 +562,7 @@ app.get('/api/admin/ga4/realtime', async (req, res) => {
 });
 
 app.get('/api/admin/ga4/traffic', async (req, res) => {
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
+  if (!(await ensureAdminAuthOrRespond(req, res))) {
     return;
   }
   try {
@@ -437,12 +575,11 @@ app.get('/api/admin/ga4/traffic', async (req, res) => {
 });
 
 app.post('/api/admin/gsc/submit-sitemaps', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
+  if (!(await ensureAdminAuthOrRespond(req, res))) {
     return;
   }
   try {
@@ -450,11 +587,7 @@ app.post('/api/admin/gsc/submit-sitemaps', async (req, res) => {
     const snap = await getPublicSeoSnapshot(undefined, { env: process.env }).catch(() => null);
     const trigger = typeof req.body?.trigger === 'string' ? req.body.trigger : 'manual';
     const entry = await submitSitemapsToGsc(getBaseUrl(req), trigger, process.env, snap?.settings);
-    await appendSitemapSubmissionLog(entry, {
-      adminBearerHeader: req.headers.authorization,
-        adminBearerIsVerified: true,
-      env: process.env,
-    });
+    await appendSitemapSubmissionLog(entry, { env: process.env });
     res.json({ ok: true, entry });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to submit sitemaps.' });
@@ -462,12 +595,11 @@ app.post('/api/admin/gsc/submit-sitemaps', async (req, res) => {
 });
 
 app.post('/api/admin/seo/publish-workflow', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
+  if (!(await ensureAdminAuthOrRespond(req, res))) {
     return;
   }
   const body = (req.body || {}) as {
@@ -498,8 +630,6 @@ app.post('/api/admin/seo/publish-workflow', async (req, res) => {
           ? (body.article as unknown as Parameters<typeof executePublishingSeoWorkflow>[0]['article'])
           : undefined,
       baseUrl: getBaseUrl(req),
-      adminBearerHeader: req.headers.authorization,
-      adminBearerIsVerified: true,
       env: process.env,
       supabaseEnv: process.env as Record<string, string | undefined>,
       forceGscSubmit: Boolean(body.forceGscSubmit),
@@ -513,12 +643,11 @@ app.post('/api/admin/seo/publish-workflow', async (req, res) => {
 });
 
 app.post('/api/admin/seo/health-check', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
+  if (!(await ensureAdminAuthOrRespond(req, res))) {
     return;
   }
   try {
@@ -526,18 +655,10 @@ app.post('/api/admin/seo/health-check', async (req, res) => {
     const baseUrl = getBaseUrl(req);
     const snap = await getPublicSeoSnapshot(undefined, { env: process.env });
     const sitemapHealth = auditXmlSitemapsAndRobots(baseUrl, snap);
-    const current = await loadWorkflowTelemetry({
-      adminBearerHeader: req.headers.authorization,
-      adminBearerIsVerified: true,
-      env: process.env,
-    });
+    const current = await loadWorkflowTelemetry({ env: process.env });
     const updatedTelemetry = await saveWorkflowTelemetry(
       { ...current, sitemapHealth },
-      {
-        adminBearerHeader: req.headers.authorization,
-        adminBearerIsVerified: true,
-        env: process.env,
-      },
+      { env: process.env },
     );
     res.json({ ok: true, sitemapHealth, telemetry: updatedTelemetry });
   } catch (err) {
@@ -546,12 +667,11 @@ app.post('/api/admin/seo/health-check', async (req, res) => {
 });
 
 app.post('/api/admin/seo/retry-tasks', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
+  if (!(await ensureAdminAuthOrRespond(req, res))) {
     return;
   }
   try {
@@ -987,20 +1107,15 @@ app.put('/api/submissions/:id', async (req, res) => {
 });
 
 app.post('/api/admin/submissions/:id/approve', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  const admin = await verifyAuthorizedSupabaseAdminBearer(req.headers.authorization, {
-    env: process.env,
-  });
-  if (!admin) {
-    res.status(401).json({ error: 'Authorized administrator session required.' });
-    return;
-  }
+  const admin = await ensureAdminAuthOrRespond(req, res);
+  if (!admin) return;
   try {
     const row = await approveUserSubmission({
-      admin,
+      admin: { id: admin.uid },
       submissionId: String(req.params['id'] || ''),
       env: process.env,
     });
@@ -1018,21 +1133,16 @@ app.post('/api/admin/submissions/:id/approve', async (req, res) => {
 });
 
 app.post('/api/admin/submissions/:id/reject', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  const admin = await verifyAuthorizedSupabaseAdminBearer(req.headers.authorization, {
-    env: process.env,
-  });
-  if (!admin) {
-    res.status(401).json({ error: 'Authorized administrator session required.' });
-    return;
-  }
+  const admin = await ensureAdminAuthOrRespond(req, res);
+  if (!admin) return;
   try {
     const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
     const row = await rejectUserSubmission({
-      admin,
+      admin: { id: admin.uid },
       submissionId: String(req.params['id'] || ''),
       reason,
       env: process.env,
@@ -1049,25 +1159,24 @@ app.post('/api/admin/submissions/:id/reject', async (req, res) => {
 });
 
 app.get('/api/admin/supabase/status', async (req, res) => {
-  const admin = await requireAdminAuth(req);
-  if (!admin) {
-    res.status(401).json({ error: 'Unauthorized: authorized Supabase Google admin token required.' });
-    return;
-  }
+  const admin = await ensureAdminAuthOrRespond(req, res);
+  if (!admin) return;
   const status = await resolveSupabaseStatusPayload(process.env);
   res.setHeader('Cache-Control', 'no-store');
   res.json(status);
 });
 
 app.get('/api/admin/supabase/posts', async (req, res) => {
+  const admin = await ensureAdminAuthOrRespond(req, res);
+  if (!admin) return;
   const adapter = createSupabaseParallelAdapter({
     env: process.env,
-    verifyAdmin: verifyAdminForExpress,
+    verifyAdmin: async () => admin,
   });
   const rawLimit = Number(req.query.limit || 200);
   try {
     const rows = await adapter.listAdminPosts(
-      req.headers.authorization,
+      undefined,
       Number.isFinite(rawLimit) ? rawLimit : 200,
     );
     res.setHeader('Cache-Control', 'no-store');
@@ -1082,16 +1191,21 @@ app.get('/api/admin/supabase/posts', async (req, res) => {
 });
 
 app.get('/api/admin/supabase/table/:table', async (req, res) => {
+  const admin = await ensureAdminAuthOrRespond(req, res);
+  if (!admin) return;
   const tableName = String(req.params['table'] || '').trim();
   if (!ADMIN_READABLE_TABLES.has(tableName)) {
     res.status(400).json({ error: 'Unsupported admin table.' });
     return;
   }
-  const adapter = createSupabaseParallelAdapter({ env: process.env });
+  const adapter = createSupabaseParallelAdapter({
+    env: process.env,
+    verifyAdmin: async () => admin,
+  });
   const rawLimit = Number(req.query.limit || 200);
   try {
     const rows = await adapter.listAdminTable(
-      req.headers.authorization,
+      undefined,
       tableName as AdminReadableSupabaseTable,
       Number.isFinite(rawLimit) ? rawLimit : 200,
     );
@@ -1208,10 +1322,7 @@ app.get('/api/public/posts/:slug', async (req, res) => {
 });
 
 app.get('/api/admin/posts', async (req, res) => {
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
-    return;
-  }
+  if (!(await ensureAdminAuthOrRespond(req, res))) return;
   const rawLimit = Number(req.query.limit || 500);
   try {
     const result = await listCutoverPosts({
@@ -1231,20 +1342,17 @@ app.get('/api/admin/posts', async (req, res) => {
 });
 
 app.post('/api/admin/posts', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
-    return;
-  }
+  const admin = await ensureAdminAuthOrRespond(req, res);
+  if (!admin) return;
   try {
     const saved = await upsertCutoverPost({
       env: process.env,
-      authHeader: req.headers.authorization,
       payload: (req.body || {}) as CutoverPostSaveInput,
-      verifyAdmin: verifyAdminForExpress,
+      verifyAdmin: async () => admin,
     });
     clearDeletedSlug(saved.slug);
     invalidateSeoSnapshotCache();
@@ -1259,14 +1367,12 @@ app.post('/api/admin/posts', async (req, res) => {
 });
 
 app.post('/api/admin/posts/:id/trending', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
-    return;
-  }
+  const admin = await ensureAdminAuthOrRespond(req, res);
+  if (!admin) return;
   const body = (req.body || {}) as {
     action?: unknown;
     days?: unknown;
@@ -1279,12 +1385,11 @@ app.post('/api/admin/posts/:id/trending', async (req, res) => {
   try {
     const updated = await updateCutoverTrending({
       env: process.env,
-      authHeader: req.headers.authorization,
       idOrSlug: String(req.params['id'] || ''),
       action,
       days: typeof body.days === 'number' ? body.days : undefined,
       existingPostFallback: body.existingPostFallback,
-      verifyAdmin: verifyAdminForExpress,
+      verifyAdmin: async () => admin,
     });
     invalidateSeoSnapshotCache();
     res.json({ ok: true, ...updated });
@@ -1298,20 +1403,17 @@ app.post('/api/admin/posts/:id/trending', async (req, res) => {
 });
 
 app.delete('/api/admin/posts/:id', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
-    return;
-  }
+  const admin = await ensureAdminAuthOrRespond(req, res);
+  if (!admin) return;
   try {
     const result = await deleteCutoverPost({
       env: process.env,
-      authHeader: req.headers.authorization,
       idOrSlug: String(req.params['id'] || ''),
-      verifyAdmin: verifyAdminForExpress,
+      verifyAdmin: async () => admin,
     });
     if (result.slug) {
       markSlugDeleted(result.slug);
@@ -1328,17 +1430,14 @@ app.delete('/api/admin/posts/:id', async (req, res) => {
 });
 
 app.get('/api/admin/media', async (req, res) => {
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
-    return;
-  }
+  const admin = await ensureAdminAuthOrRespond(req, res);
+  if (!admin) return;
   const rawLimit = Number(req.query.limit || 250);
   try {
     const rows = await listCutoverMediaAssets({
       env: process.env,
-      authHeader: req.headers.authorization,
       limit: Number.isFinite(rawLimit) ? rawLimit : 250,
-      verifyAdmin: verifyAdminForExpress,
+      verifyAdmin: async () => admin,
     });
     res.setHeader('Cache-Control', 'no-store');
     res.json({ rows });
@@ -1352,14 +1451,12 @@ app.get('/api/admin/media', async (req, res) => {
 });
 
 app.post('/api/admin/media', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
-    return;
-  }
+  const admin = await ensureAdminAuthOrRespond(req, res);
+  if (!admin) return;
   const body = (req.body || {}) as {
     id?: string;
     filename?: string;
@@ -1371,8 +1468,7 @@ app.post('/api/admin/media', async (req, res) => {
   try {
     const created = await addCutoverMediaAsset({
       env: process.env,
-      authHeader: req.headers.authorization,
-      verifyAdmin: verifyAdminForExpress,
+      verifyAdmin: async () => admin,
       input: {
         id: typeof body.id === 'string' ? body.id : undefined,
         filename: typeof body.filename === 'string' ? body.filename : 'image.jpg',
@@ -1393,14 +1489,12 @@ app.post('/api/admin/media', async (req, res) => {
 });
 
 app.post('/api/admin/media/upload', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
-    return;
-  }
+  const admin = await ensureAdminAuthOrRespond(req, res);
+  if (!admin) return;
   const body = (req.body || {}) as {
     filename?: unknown;
     mimeType?: unknown;
@@ -1412,8 +1506,7 @@ app.post('/api/admin/media/upload', async (req, res) => {
   try {
     const uploaded = await uploadCutoverMediaToStorage({
       env: process.env,
-      authHeader: req.headers.authorization,
-      verifyAdmin: verifyAdminForExpress,
+      verifyAdmin: async () => admin,
       filename: typeof body.filename === 'string' ? body.filename : 'image.webp',
       mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
       dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : '',
@@ -1432,21 +1525,18 @@ app.post('/api/admin/media/upload', async (req, res) => {
 });
 
 app.delete('/api/admin/media/:id', async (req, res) => {
-  if (!isTrustedRequest(req)) {
+  if (!isSameOriginExpressAdminRequest(req)) {
     res.status(403).json({ error: 'Forbidden request origin.' });
     return;
   }
-  if (!(await requireAdminAuth(req))) {
-    res.status(401).json({ error: 'Authorized publisher session required.' });
-    return;
-  }
+  const admin = await ensureAdminAuthOrRespond(req, res);
+  if (!admin) return;
   const imageUrlParam = typeof req.query['imageUrl'] === 'string' ? req.query['imageUrl'] : undefined;
   const bodyImageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl : undefined;
   try {
     const deleted = await deleteCutoverMediaAsset({
       env: process.env,
-      authHeader: req.headers.authorization,
-      verifyAdmin: verifyAdminForExpress,
+      verifyAdmin: async () => admin,
       mediaId: String(req.params['id'] || ''),
       imageUrl: bodyImageUrl || imageUrlParam,
     });

@@ -50,6 +50,10 @@ const AdminDashboardPage = lazyWithRetry(() =>
   import('./pages/AdminDashboardPage.tsx').then((m) => ({ default: m.AdminDashboardPage })),
 );
 
+const AdminLoginPage = lazyWithRetry(() =>
+  import('./pages/AdminLoginPage.tsx').then((m) => ({ default: m.AdminLoginPage })),
+);
+
 function RouteLoadingFallback({ dark = false }: { dark?: boolean }) {
   return (
     <div
@@ -98,7 +102,16 @@ function AppRoutes({ initialBootstrap }: { initialBootstrap: BootstrapData | nul
     return trackPublicPageView({ path: pathname });
   }, [pathname]);
 
-  if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+  const normalizedPathname = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname || '/';
+  if (normalizedPathname === '/admin/login') {
+    return (
+      <Suspense fallback={<RouteLoadingFallback dark />}>
+        <AdminLoginPage />
+      </Suspense>
+    );
+  }
+
+  if (normalizedPathname === '/admin' || normalizedPathname.startsWith('/admin/')) {
     return (
       <Suspense fallback={<RouteLoadingFallback dark />}>
         <AdminDashboardPage onRefreshBootstrap={refreshBootstrapFromServer} />

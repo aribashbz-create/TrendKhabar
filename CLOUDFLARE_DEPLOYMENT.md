@@ -62,6 +62,16 @@ This writes `.google-oauth-credentials.local.json` (Git-ignored, mode `0600`). U
 
 These variables must be configured in the Cloudflare **Production** environment and a new production deployment created after saving them.
 
+### Admin Panel Login (`/admin/login`)
+
+Admin Panel authentication is completely separate from normal user Supabase Google OAuth login. Configure these encrypted **Secret** values under **Cloudflare Dashboard → Workers & Pages → TrendKhabar → Settings → Variables and Secrets → Production**:
+
+- `ADMIN_USERNAME`: Administrator login username (Secret).
+- `ADMIN_PASSWORD`: Strong administrator login password (Secret).
+- `ADMIN_SESSION_SECRET`: High-entropy random secret (at least 16 characters; 32+ random bytes / 64 hex chars recommended) used to sign the `tk_admin_session` HMAC-SHA256 HttpOnly cookie (Secret). If `SESSION_SECRET` is already configured and suitable (16+ characters), it is reused as a fallback when `ADMIN_SESSION_SECRET` is not set.
+
+Never place real credentials in source code, `VITE_*` variables, or `wrangler.toml`. If these secrets are missing in Production, admin login and protected `/api/admin/*` endpoints fail closed with HTTP `503`. Redeploy Production after saving or rotating these secrets.
+
 ## Supabase Google sign-in
 
 Configure Google sign-in in **Supabase → Authentication → Sign In / Providers → Google** using the Web OAuth Client ID and Client Secret. Keep the Client Secret in Supabase only; it is not a Vite variable or a Cloudflare Pages secret. In the matching Google Cloud OAuth client, add these authorized JavaScript origins:

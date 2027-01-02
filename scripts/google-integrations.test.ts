@@ -1186,12 +1186,18 @@ async function main() {
       const prevClientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
       try {
         process.env.GOOGLE_OAUTH_CLIENT_ID = 'should-not-leak-from-process-env';
+        const { signAdminSessionToken, ADMIN_SESSION_COOKIE_NAME } = await import('../server/adminAuth.ts');
+        const testAdminSecret = 'cf-admin-session-secret-for-google-test-123456';
+        const { token: adminCookieToken } = await signAdminSessionToken('test-admin', testAdminSecret);
         const cfRes = await onRequest({
           request: new Request('https://www.trendkhabar.com/api/admin/seo/health', {
             method: 'GET',
-            headers: { Authorization: `Bearer ${adminJwt}` },
+            headers: { Cookie: `${ADMIN_SESSION_COOKIE_NAME}=${adminCookieToken}` },
           }),
           env: {
+            ADMIN_USERNAME: 'test-admin',
+            ADMIN_PASSWORD: 'test-admin-password',
+            ADMIN_SESSION_SECRET: testAdminSecret,
             SUPABASE_URL: 'https://nkmoxmdvkfrfqiyaeukq.supabase.co',
             SUPABASE_ANON_KEY: 'test-public-anon-key',
             GOOGLE_OAUTH_CLIENT_ID: { get: async () => 'cf-secrets-store-client-id' },

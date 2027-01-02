@@ -777,8 +777,10 @@ export async function updateUserSubmission(options: {
   return mapRowToOwnerDto(updated[0] || { ...existing, ...patchPayload });
 }
 
+const UUID_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function approveUserSubmission(options: {
-  admin: VerifiedSupabaseUser;
+  admin: Pick<VerifiedSupabaseUser, 'id'>;
   submissionId: string;
   env?: ServerEnvMap;
   fetchImpl?: typeof fetch;
@@ -796,6 +798,8 @@ export async function approveUserSubmission(options: {
   const patchUrl = new URL(`${cfg.supabaseUrl}/rest/v1/posts`);
   patchUrl.searchParams.set('id', `eq.${cleanId}`);
 
+  const reviewerId = UUID_ID_RE.test(options.admin.id) ? options.admin.id : null;
+
   const res = await fetchImpl(patchUrl.toString(), {
     method: 'PATCH',
     headers: {
@@ -806,7 +810,7 @@ export async function approveUserSubmission(options: {
     body: JSON.stringify({
       status: 'published',
       published_at_ms: nowMs,
-      reviewed_by_user_id: options.admin.id,
+      reviewed_by_user_id: reviewerId,
       reviewed_at: nowIso,
       rejection_reason: '',
       updated_at: nowIso,
@@ -827,7 +831,7 @@ export async function approveUserSubmission(options: {
 }
 
 export async function rejectUserSubmission(options: {
-  admin: VerifiedSupabaseUser;
+  admin: Pick<VerifiedSupabaseUser, 'id'>;
   submissionId: string;
   reason?: string;
   env?: ServerEnvMap;
@@ -846,6 +850,8 @@ export async function rejectUserSubmission(options: {
   const patchUrl = new URL(`${cfg.supabaseUrl}/rest/v1/posts`);
   patchUrl.searchParams.set('id', `eq.${cleanId}`);
 
+  const reviewerId = UUID_ID_RE.test(options.admin.id) ? options.admin.id : null;
+
   const res = await fetchImpl(patchUrl.toString(), {
     method: 'PATCH',
     headers: {
@@ -856,7 +862,7 @@ export async function rejectUserSubmission(options: {
     body: JSON.stringify({
       status: 'rejected',
       rejection_reason: safeReason,
-      reviewed_by_user_id: options.admin.id,
+      reviewed_by_user_id: reviewerId,
       reviewed_at: nowIso,
       updated_at: nowIso,
     }),

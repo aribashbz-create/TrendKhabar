@@ -69,10 +69,23 @@ import {
 } from '../server/seoWorkflow.ts';
 import {
   resolvePublicSupabaseConfigPayload,
-  verifyAuthorizedSupabaseAdminBearer,
   verifySupabaseUserFromHeader,
   type ServerEnvMap,
 } from '../server/supabaseAuth.ts';
+import {
+  type AdminEnvBindingMap,
+  type VerifiedAdminSession,
+  buildAdminSessionClearCookieHeader,
+  buildAdminSessionSetCookieHeader,
+  clearAdminLoginRateLimitForRequest,
+  consumeAdminLoginRateLimit,
+  isSameOriginAdminRequest,
+  resolveAdminAuthConfig,
+  revokeAdminSessionId,
+  signAdminSessionToken,
+  verifyAdminCredentials,
+  verifyAdminSessionFromRequest,
+} from '../server/adminAuth.ts';
 import {
   approveUserSubmission,
   createUserSubmission,
@@ -399,21 +412,29 @@ async function readBoundedJsonBody(
   }
 }
 
-async function requireAdmin(request: Request, env?: ServerEnvMap): Promise<boolean> {
-  return Boolean(
-    await verifyAuthorizedSupabaseAdminBearer(request.headers.get('Authorization') || undefined, {
-      env,
-    }),
-  );
+async function requireAdminSession(
+  request: Request,
+  env?: AdminEnvBindingMap,
+): Promise<{ session: VerifiedAdminSession } | { errorResponse: Response }> {
+  const { session, configured } = await verifyAdminSessionFromRequest(request, env);
+  if (!configured) {
+    return {
+      errorResponse: json(
+        { error: 'Admin authentication is not configured. Please set Cloudflare admin secrets.' },
+        503,
+      ),
+    };
+  }
+  if (!session) {
+    return {
+      errorResponse: json({ error: 'Authorized administrator session required.' }, 401),
+    };
+  }
+  return { session };
 }
 
-async function verifyAdminForCutover(
-  authHeader: string | undefined,
-  env?: ServerEnvMap,
-): Promise<{ uid: string; email: string } | null> {
-  const admin = await verifyAuthorizedSupabaseAdminBearer(authHeader, { env });
-  if (!admin) return null;
-  return { uid: admin.id, email: admin.email };
+function makeVerifiedCutoverAdmin(session: VerifiedAdminSession) {
+  return async () => ({ uid: session.uid, email: session.email });
 }
 
 async function timingSafeSecretMatch(actual: string, expected: string): Promise<boolean> {
@@ -434,7 +455,7 @@ type CronCaller = 'cron' | 'admin' | null;
 async function isAuthorizedCronCaller(
   request: Request,
   env: RuntimeEnvMap,
-  supabaseEnv?: ServerEnvMap,
+  adminEnv?: AdminEnvBindingMap,
 ): Promise<CronCaller> {
   const cronSecret = (env.CRON_SECRET || '').trim();
   const authHeader = request.headers.get('Authorization') || '';
@@ -444,10 +465,10 @@ async function isAuthorizedCronCaller(
     return 'cron';
   }
 
-  // A missing CRON_SECRET disables shared-secret auth; a verified Supabase Google
-  // admin session remains the only permitted caller in that configuration.
-  const verifiedAdmin = await verifyAuthorizedSupabaseAdminBearer(authHeader, { env: supabaseEnv });
-  return verifiedAdmin ? 'admin' : null;
+  // A missing CRON_SECRET disables shared-secret auth; a verified Cloudflare
+  // admin session cookie remains the only permitted manual caller.
+  const { session } = await verifyAdminSessionFromRequest(request, adminEnv);
+  return session ? 'admin' : null;
 }
 
 async function handleApi(context: PagesContext): Promise<Response> {
@@ -463,7 +484,131 @@ async function handleApi(context: PagesContext): Promise<Response> {
   const env = needsGoogleEnv ? (await resolveRuntimeEnvMap(context.env)) ?? {} : {};
   const supabaseEnv = (context.env || {}) as SupabaseEnvMap;
   const authEnv = (context.env || {}) as ServerEnvMap;
+  const adminEnv = (context.env || {}) as AdminEnvBindingMap;
   const baseUrl = getBaseUrl(request, context.env);
+
+  // Dedicated Cloudflare Admin Username/Password Authentication endpoints.
+  // Completely separate from normal user Supabase Google OAuth login.
+  if (pathname === '/api/admin/auth/login' && request.method === 'POST') {
+    if (!isSameOriginAdminRequest(request)) {
+      return json({ error: 'Forbidden cross-origin request.' }, 403);
+    }
+    const adminConfig = await resolveAdminAuthConfig(adminEnv);
+    if (!adminConfig.configured) {
+      return json(
+        {
+          ok: false,
+          authenticated: false,
+          configured: false,
+          error: 'Admin authentication is not configured. Please set Cloudflare admin secrets.',
+        },
+        503,
+      );
+    }
+    const retryAfter = consumeAdminLoginRateLimit(request);
+    if (retryAfter > 0) {
+      return json(
+        { error: 'Too many login attempts. Please wait before trying again.' },
+        429,
+        { 'Retry-After': String(retryAfter) },
+      );
+    }
+    const parsedBody = await readBoundedJsonBody(request, 4 * 1024);
+    if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
+    if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
+    const username = typeof parsedBody.data?.username === 'string' ? parsedBody.data.username : '';
+    const password = typeof parsedBody.data?.password === 'string' ? parsedBody.data.password : '';
+    if (!username.trim() || !password) {
+      return json({ error: 'Invalid admin username or password.' }, 401);
+    }
+    const valid = await verifyAdminCredentials(username, password, adminConfig);
+    if (!valid) {
+      return json({ error: 'Invalid admin username or password.' }, 401);
+    }
+    clearAdminLoginRateLimitForRequest(request);
+    const { token, payload } = await signAdminSessionToken(
+      adminConfig.username,
+      adminConfig.sessionSecret,
+    );
+    return json(
+      {
+        ok: true,
+        authenticated: true,
+        configured: true,
+        admin: {
+          uid: `cf-admin:${payload.sub}`,
+          username: payload.sub,
+          displayName: 'TrendKhabar Admin',
+          role: 'admin',
+          expiresAt: new Date(payload.exp * 1000).toISOString(),
+        },
+      },
+      200,
+      {
+        'Set-Cookie': buildAdminSessionSetCookieHeader(token),
+        'Cache-Control': 'no-store',
+      },
+    );
+  }
+
+  if (pathname === '/api/admin/auth/session' && request.method === 'GET') {
+    const { session, configured } = await verifyAdminSessionFromRequest(request, adminEnv);
+    if (!configured) {
+      return json(
+        {
+          authenticated: false,
+          configured: false,
+          error: 'Admin authentication is not configured.',
+        },
+        503,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    if (!session) {
+      return json(
+        {
+          authenticated: false,
+          configured: true,
+          error: 'Admin session required.',
+        },
+        401,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    return json(
+      {
+        authenticated: true,
+        configured: true,
+        admin: {
+          uid: session.uid,
+          username: session.username,
+          displayName: session.displayName,
+          role: session.role,
+          expiresAt: new Date(session.exp * 1000).toISOString(),
+        },
+      },
+      200,
+      { 'Cache-Control': 'no-store' },
+    );
+  }
+
+  if (pathname === '/api/admin/auth/logout' && request.method === 'POST') {
+    if (!isSameOriginAdminRequest(request)) {
+      return json({ error: 'Forbidden cross-origin request.' }, 403);
+    }
+    const { session } = await verifyAdminSessionFromRequest(request, adminEnv);
+    if (session) {
+      revokeAdminSessionId(session.jti, session.exp);
+    }
+    return json(
+      { ok: true, authenticated: false },
+      200,
+      {
+        'Set-Cookie': buildAdminSessionClearCookieHeader(),
+        'Cache-Control': 'no-store',
+      },
+    );
+  }
 
   if (pathname === '/api/guest-posts/invalidate') {
     return json(
@@ -618,15 +763,12 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   const adminSubmissionApproveMatch = pathname.match(/^\/api\/admin\/submissions\/([^/]+)\/approve$/);
   if (adminSubmissionApproveMatch && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    const admin = await verifyAuthorizedSupabaseAdminBearer(
-      request.headers.get('Authorization') || undefined,
-      { env: authEnv },
-    );
-    if (!admin) return json({ error: 'Authorized administrator session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     try {
       const row = await approveUserSubmission({
-        admin,
+        admin: { id: adminCheck.session.uid },
         submissionId: decodeURIComponent(adminSubmissionApproveMatch[1]),
         env: authEnv,
       });
@@ -645,19 +787,16 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   const adminSubmissionRejectMatch = pathname.match(/^\/api\/admin\/submissions\/([^/]+)\/reject$/);
   if (adminSubmissionRejectMatch && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    const admin = await verifyAuthorizedSupabaseAdminBearer(
-      request.headers.get('Authorization') || undefined,
-      { env: authEnv },
-    );
-    if (!admin) return json({ error: 'Authorized administrator session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const parsedBody = await readBoundedJsonBody(request, 8 * 1024);
     if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
     if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
     try {
       const reason = typeof parsedBody.data?.reason === 'string' ? parsedBody.data.reason : '';
       const row = await rejectUserSubmission({
-        admin,
+        admin: { id: adminCheck.session.uid },
         submissionId: decodeURIComponent(adminSubmissionRejectMatch[1]),
         reason,
         env: authEnv,
@@ -674,8 +813,9 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/seo/invalidate-cache' && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const parsedBody = await readBoundedJsonBody(request);
     if (parsedBody.error === 'too-large') {
       return json({ error: 'Request body is too large.' }, 413);
@@ -702,11 +842,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
         const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv }).catch(() => null);
         const trigger = typeof body.trigger === 'string' ? body.trigger : 'cache-invalidation';
         const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
-        await appendSitemapSubmissionLog(entry, {
-          adminBearerHeader: request.headers.get('Authorization') || undefined,
-          adminBearerIsVerified: true,
-          env,
-        });
+        await appendSitemapSubmissionLog(entry, { env });
         gscResult = entry;
       } catch (gscErr) {
         gscError = gscErr instanceof Error ? gscErr.message : 'Google Search Console submission failed.';
@@ -717,7 +853,8 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/seo/health' && request.method === 'GET') {
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     try {
       const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
       const health = await checkGoogleConnectionsHealth(env, settingsFallback || undefined);
@@ -728,14 +865,13 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/seo-reports' && request.method === 'GET') {
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     try {
       const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
       const report = await loadCachedSeoReport({
         env,
         settingsFallback: settingsFallback || undefined,
-        adminBearerHeader: request.headers.get('Authorization') || undefined,
-        adminBearerIsVerified: true,
       });
       return json(report);
     } catch (err) {
@@ -744,8 +880,9 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/seo-reports/sync' && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     try {
       const edgeCache = getDefaultEdgeCache();
       const edgeGen = await getEdgeCacheGeneration(edgeCache, url.origin);
@@ -761,8 +898,6 @@ async function handleApi(context: PagesContext): Promise<Response> {
         articles: snap.posts,
         settingsFallback: snap.settings,
         env,
-        adminBearerHeader: request.headers.get('Authorization') || undefined,
-        adminBearerIsVerified: true,
       });
       return json(report);
     } catch (err) {
@@ -771,7 +906,8 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/ga4/realtime' && request.method === 'GET') {
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     try {
       const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
       const snapshot = await fetchGa4RealtimeSnapshot(env, settingsFallback || undefined);
@@ -782,7 +918,8 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/ga4/traffic' && request.method === 'GET') {
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     try {
       const settingsFallback = await getPublicSiteSettingsCached().catch(() => null);
       const snapshot = await fetchGa4TrafficSnapshot(env, settingsFallback || undefined);
@@ -793,8 +930,9 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/gsc/submit-sitemaps' && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const parsedBody = await readBoundedJsonBody(request);
     if (parsedBody.error === 'too-large') {
       return json({ error: 'Request body is too large.' }, 413);
@@ -816,11 +954,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
       const body = parsedBody.data as { trigger?: unknown };
       const trigger = typeof body.trigger === 'string' ? body.trigger : 'manual';
       const entry = await submitSitemapsToGsc(baseUrl, trigger, env, snap?.settings);
-      await appendSitemapSubmissionLog(entry, {
-        adminBearerHeader: request.headers.get('Authorization') || undefined,
-        adminBearerIsVerified: true,
-        env,
-      });
+      await appendSitemapSubmissionLog(entry, { env });
       return json({ ok: true, entry });
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : 'Unable to submit sitemaps.' }, 500);
@@ -828,8 +962,9 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/seo/publish-workflow' && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const parsedBody = await readBoundedJsonBody(request, 256 * 1024);
     if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
     if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
@@ -888,8 +1023,6 @@ async function handleApi(context: PagesContext): Promise<Response> {
             ? (body.article as unknown as Parameters<typeof executePublishingSeoWorkflow>[0]['article'])
             : undefined,
         baseUrl,
-        adminBearerHeader: request.headers.get('Authorization') || undefined,
-        adminBearerIsVerified: true,
         env,
         supabaseEnv: (context.env || {}) as SupabaseEnvMap,
         forceGscSubmit: Boolean(body.forceGscSubmit),
@@ -901,8 +1034,9 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/seo/health-check' && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     try {
       invalidateSeoSnapshotCache();
       const edgeCache = getDefaultEdgeCache();
@@ -915,11 +1049,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
       );
       const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv });
       const sitemapHealth = auditXmlSitemapsAndRobots(baseUrl, snap);
-      const authOpts = {
-        adminBearerHeader: request.headers.get('Authorization') || undefined,
-        adminBearerIsVerified: true,
-        env,
-      };
+      const authOpts = { env };
       const current = await loadWorkflowTelemetry(authOpts);
       const updatedTelemetry = await saveWorkflowTelemetry({ ...current, sitemapHealth }, authOpts);
       return json({ ok: true, sitemapHealth, telemetry: updatedTelemetry });
@@ -929,8 +1059,9 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/seo/retry-tasks' && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     try {
       const result = await runScheduledSeoMaintenance({
         baseUrl,
@@ -949,9 +1080,9 @@ async function handleApi(context: PagesContext): Promise<Response> {
     if (request.method !== 'POST' && request.method !== 'GET') {
       return json({ error: 'Method not allowed.' }, 405);
     }
-    const cronCaller = await isAuthorizedCronCaller(request, env, authEnv);
+    const cronCaller = await isAuthorizedCronCaller(request, env, adminEnv);
     if (!cronCaller) {
-      return json({ error: 'Unauthorized: invalid or missing CRON_SECRET / admin token.' }, 401);
+      return json({ error: 'Unauthorized: invalid or missing CRON_SECRET / admin session.' }, 401);
     }
     if (inFlightCronSync) {
       try {
@@ -1163,7 +1294,8 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/posts' && request.method === 'GET') {
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const rawLimit = Number(url.searchParams.get('limit') || 500);
     try {
       const result = await listCutoverPosts({
@@ -1181,16 +1313,16 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/posts' && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const parsedBody = await readBoundedJsonBody(request, 3 * 1024 * 1024);
     if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
     if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
     try {
       const saved = await upsertCutoverPost({
         env: supabaseEnv,
-        authHeader: request.headers.get('Authorization') || undefined,
-        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
+        verifyAdmin: makeVerifiedCutoverAdmin(adminCheck.session),
         payload: parsedBody.data as unknown as CutoverPostSaveInput,
       });
       clearDeletedSlug(saved.slug);
@@ -1213,8 +1345,9 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   const adminPostTrendingMatch = pathname.match(/^\/api\/admin\/posts\/([^/]+)\/trending$/);
   if (adminPostTrendingMatch && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const parsedBody = await readBoundedJsonBody(request, 512 * 1024);
     if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
     if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
@@ -1230,8 +1363,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
     try {
       const updated = await updateCutoverTrending({
         env: supabaseEnv,
-        authHeader: request.headers.get('Authorization') || undefined,
-        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
+        verifyAdmin: makeVerifiedCutoverAdmin(adminCheck.session),
         idOrSlug: decodeURIComponent(adminPostTrendingMatch[1]),
         action,
         days: typeof body.days === 'number' ? body.days : undefined,
@@ -1250,13 +1382,13 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   const adminPostIdMatch = pathname.match(/^\/api\/admin\/posts\/([^/]+)$/);
   if (adminPostIdMatch && request.method === 'DELETE') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     try {
       const result = await deleteCutoverPost({
         env: supabaseEnv,
-        authHeader: request.headers.get('Authorization') || undefined,
-        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
+        verifyAdmin: makeVerifiedCutoverAdmin(adminCheck.session),
         idOrSlug: decodeURIComponent(adminPostIdMatch[1]),
       });
       const edgeCache = getDefaultEdgeCache();
@@ -1283,13 +1415,13 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/media' && request.method === 'GET') {
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const rawLimit = Number(url.searchParams.get('limit') || 250);
     try {
       const rows = await listCutoverMediaAssets({
         env: supabaseEnv,
-        authHeader: request.headers.get('Authorization') || undefined,
-        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
+        verifyAdmin: makeVerifiedCutoverAdmin(adminCheck.session),
         limit: Number.isFinite(rawLimit) ? rawLimit : 250,
       });
       return json({ rows }, 200, { 'Cache-Control': 'no-store' });
@@ -1302,8 +1434,9 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/media' && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const parsedBody = await readBoundedJsonBody(request, 32 * 1024);
     if (parsedBody.error === 'too-large') return json({ error: 'Request body is too large.' }, 413);
     if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
@@ -1318,8 +1451,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
     try {
       const created = await addCutoverMediaAsset({
         env: supabaseEnv,
-        authHeader: request.headers.get('Authorization') || undefined,
-        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
+        verifyAdmin: makeVerifiedCutoverAdmin(adminCheck.session),
         input: {
           id: typeof body.id === 'string' ? body.id : undefined,
           filename: typeof body.filename === 'string' ? body.filename : 'image.jpg',
@@ -1339,8 +1471,9 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/media/upload' && request.method === 'POST') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const parsedBody = await readBoundedJsonBody(request, 3 * 1024 * 1024);
     if (parsedBody.error === 'too-large') return json({ error: 'Image upload request is too large.' }, 413);
     if (parsedBody.error === 'invalid') return json({ error: 'Invalid JSON request body.' }, 400);
@@ -1355,8 +1488,7 @@ async function handleApi(context: PagesContext): Promise<Response> {
     try {
       const uploaded = await uploadCutoverMediaToStorage({
         env: supabaseEnv,
-        authHeader: request.headers.get('Authorization') || undefined,
-        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
+        verifyAdmin: makeVerifiedCutoverAdmin(adminCheck.session),
         filename: typeof body.filename === 'string' ? body.filename : 'image.webp',
         mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
         dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : '',
@@ -1375,14 +1507,14 @@ async function handleApi(context: PagesContext): Promise<Response> {
 
   const adminMediaIdMatch = pathname.match(/^\/api\/admin\/media\/([^/]+)$/);
   if (adminMediaIdMatch && request.method === 'DELETE') {
-    if (!isTrustedRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
-    if (!(await requireAdmin(request, authEnv))) return json({ error: 'Authorized publisher session required.' }, 401);
+    if (!isSameOriginAdminRequest(request)) return json({ error: 'Forbidden request origin.' }, 403);
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const imageUrlParam = url.searchParams.get('imageUrl') || undefined;
     try {
       const deleted = await deleteCutoverMediaAsset({
         env: supabaseEnv,
-        authHeader: request.headers.get('Authorization') || undefined,
-        verifyAdmin: (h) => verifyAdminForCutover(h, authEnv),
+        verifyAdmin: makeVerifiedCutoverAdmin(adminCheck.session),
         mediaId: decodeURIComponent(adminMediaIdMatch[1]),
         imageUrl: imageUrlParam,
       });
@@ -1396,22 +1528,22 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
 
   if (pathname === '/api/admin/supabase/status' && request.method === 'GET') {
-    const admin = await verifyAuthorizedSupabaseAdminBearer(
-      request.headers.get('Authorization') || undefined,
-      { env: authEnv },
-    );
-    if (!admin) {
-      return json({ error: 'Unauthorized: authorized Supabase admin session required.' }, 401);
-    }
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const status = await resolveSupabaseStatusPayload(supabaseEnv);
     return json(status);
   }
   if (pathname === '/api/admin/supabase/posts' && request.method === 'GET') {
-    const adapter = createSupabaseParallelAdapter({ env: supabaseEnv });
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
+    const adapter = createSupabaseParallelAdapter({
+      env: supabaseEnv,
+      verifyAdmin: makeVerifiedCutoverAdmin(adminCheck.session),
+    });
     const rawLimit = Number(url.searchParams.get('limit') || 200);
     try {
       const rows = await adapter.listAdminPosts(
-        request.headers.get('Authorization') || undefined,
+        undefined,
         Number.isFinite(rawLimit) ? rawLimit : 200,
       );
       return json({ rows });
@@ -1424,15 +1556,20 @@ async function handleApi(context: PagesContext): Promise<Response> {
   }
   const supaTableMatch = pathname.match(/^\/api\/admin\/supabase\/table\/([a-z_]+)$/);
   if (supaTableMatch && request.method === 'GET') {
+    const adminCheck = await requireAdminSession(request, adminEnv);
+    if ('errorResponse' in adminCheck) return adminCheck.errorResponse;
     const tableName = supaTableMatch[1];
     if (!ADMIN_READABLE_TABLES.has(tableName)) {
       return json({ error: 'Unsupported admin table.' }, 400);
     }
-    const adapter = createSupabaseParallelAdapter({ env: supabaseEnv });
+    const adapter = createSupabaseParallelAdapter({
+      env: supabaseEnv,
+      verifyAdmin: makeVerifiedCutoverAdmin(adminCheck.session),
+    });
     const rawLimit = Number(url.searchParams.get('limit') || 200);
     try {
       const rows = await adapter.listAdminTable(
-        request.headers.get('Authorization') || undefined,
+        undefined,
         tableName as AdminReadableSupabaseTable,
         Number.isFinite(rawLimit) ? rawLimit : 200,
       );

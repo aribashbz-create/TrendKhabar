@@ -1,4 +1,4 @@
-import { getSupabaseAccessToken } from './supabaseAuthClient.tsx';
+import { fetchWithAdminSession } from './adminSessionClient.ts';
 import type {
   GoogleIntegrationHealth,
   Ga4RealtimeSnapshot,
@@ -11,52 +11,15 @@ import type {
 } from '../types/news.ts';
 
 /**
- * Build a verified Supabase Google access-token header for privileged admin APIs.
- * Do not silently fall back to an unauthenticated request when Supabase is
- * still restoring the session or token refresh fails.
- */
-async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
-  const token = await getSupabaseAccessToken(forceRefresh);
-  if (!token) {
-    throw new Error('Your publisher session is not available. Please sign in with Google.');
-  }
-
-  return {
-    'Content-Type': 'application/json',
-    'X-Requested-With': 'XMLHttpRequest',
-    Authorization: `Bearer ${token}`,
-  };
-}
-
-/**
- * Retry exactly once with a freshly refreshed Firebase ID token if the server
- * rejects the cached token. The server-side UID, email, signature and
- * email-verification checks remain authoritative and unchanged.
+ * Send privileged admin API requests using the HttpOnly `tk_admin_session`
+ * cookie automatically attached by the browser on same-origin requests.
+ * Never reads or sends normal user Supabase Google OAuth tokens.
  */
 export async function fetchWithAdminAuth(
   input: RequestInfo | URL,
   init: RequestInit = {},
 ): Promise<Response> {
-  const send = async (forceRefresh: boolean): Promise<Response> => {
-    const headers = new Headers(init.headers);
-    const authHeaders = await getAdminAuthHeaders(forceRefresh);
-    for (const [name, value] of Object.entries(authHeaders)) {
-      headers.set(name, value);
-    }
-
-    return fetch(input, {
-      ...init,
-      credentials: init.credentials ?? 'include',
-      headers,
-    });
-  };
-
-  const firstResponse = await send(false);
-  if (firstResponse.status !== 401) {
-    return firstResponse;
-  }
-
-  return send(true);
+  return fetchWithAdminSession(input, init);
 }
 
 export async function invalidateSeoCache(options?: { submitGsc?: boolean; trigger?: string }): Promise<void> {
