@@ -21,6 +21,8 @@ import {
   createPendingCommentDoc,
   fetchUploadedImageDoc,
   getCachedSsrHtml,
+  getEmptyFallbackSeoSnapshot,
+  getPublicArticleSnapshotBySlug,
   getPublicSeoSnapshot,
   getPublicSiteSettingsCached,
   getSeoQuotaRetryAfterSeconds,
@@ -873,17 +875,36 @@ app.get('/api/public/posts/:slug', async (req, res) => {
     return;
   }
   try {
-    const snap = await getPublicSeoSnapshot(undefined, { env: process.env });
-    const articles = snapshotToArticles(snap, Date.now(), true);
-    const article = articles.find((a) => a.slug.toLowerCase() === slug);
+    let snap: Awaited<ReturnType<typeof getPublicSeoSnapshot>> | null = null;
+    try {
+      snap = await getPublicSeoSnapshot(undefined, { env: process.env });
+    } catch {
+      // The slug-specific read below can still serve an existing published article.
+    }
+    let resolvedSnapshot = snap;
+    let article = snap
+      ? snapshotToArticles(snap, Date.now(), true).find((a) => a.slug.toLowerCase() === slug)
+      : null;
+    if (!article || snap?.degraded) {
+      const articleSnapshot = await getPublicArticleSnapshotBySlug(slug, { env: process.env });
+      if (articleSnapshot) resolvedSnapshot = articleSnapshot;
+      article =
+        articleSnapshot &&
+        snapshotToArticles(articleSnapshot, Date.now(), true).find((a) => a.slug.toLowerCase() === slug);
+    }
     if (!article) {
       res.status(404).json({ error: 'Article not found.' });
       return;
     }
+    const relatedArticles = resolvedSnapshot
+      ? snapshotToArticles(resolvedSnapshot, Date.now(), false)
+          .filter((candidate) => candidate.slug !== slug)
+          .slice(0, 25)
+      : [];
     res
       .status(200)
       .set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120')
-      .json({ article });
+      .json({ article, relatedArticles });
   } catch (err) {
     if (err instanceof FirestoreQuotaError) {
       res
@@ -1444,10 +1465,42 @@ async function startServer() {
         const indexPath = path.resolve(process.cwd(), 'index.html');
         const template = fs.readFileSync(indexPath, 'utf-8');
         const skipSnapshot = shouldSkipSeoSnapshot(cleanPath);
-        const [transformed, snap] = await Promise.all([
+        const [transformed, loadedSnapshot] = await Promise.all([
           vite.transformIndexHtml(req.originalUrl, template),
           skipSnapshot ? Promise.resolve(null) : getPublicSeoSnapshot(undefined, { env: process.env }).catch(() => null),
         ]);
+        let snap = loadedSnapshot;
+        const articleRouteMatch = cleanPath.match(
+          /^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([a-z0-9-]+)$/i,
+        );
+        if (
+          articleRouteMatch &&
+          (!snap ||
+            snap.degraded ||
+            !snap.posts.some((post) => post.slug === articleRouteMatch[1].toLowerCase()))
+        ) {
+          try {
+            const articleSnapshot = await getPublicArticleSnapshotBySlug(articleRouteMatch[1], {
+              env: process.env,
+            });
+            if (articleSnapshot) {
+              snap = snap
+                ? {
+                    ...snap,
+                    posts: [
+                      ...snap.posts.filter((post) => post.slug !== articleRouteMatch[1].toLowerCase()),
+                      ...articleSnapshot.posts,
+                    ],
+                  }
+                : articleSnapshot;
+            } else if (!snap) {
+              snap = getEmptyFallbackSeoSnapshot();
+            }
+          } catch (error) {
+            console.error('[TrendKhabar SSR] Slug-specific article lookup failed.', error);
+            snap = null;
+          }
+        }
         if (cleanPath.toLowerCase() === '/author/admin') {
           const targetAuthorSlug = authorToSlug(snap?.settings.defaultAuthorName || '');
           const qsIndex = req.originalUrl.indexOf('?');
@@ -1513,9 +1566,40 @@ async function startServer() {
       }
       try {
         const rawHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
-        const snap = shouldSkipSeoSnapshot(cleanPath)
+        let snap = shouldSkipSeoSnapshot(cleanPath)
           ? null
           : await getPublicSeoSnapshot(undefined, { env: process.env }).catch(() => null);
+        const articleRouteMatch = cleanPath.match(
+          /^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([a-z0-9-]+)$/i,
+        );
+        if (
+          articleRouteMatch &&
+          (!snap ||
+            snap.degraded ||
+            !snap.posts.some((post) => post.slug === articleRouteMatch[1].toLowerCase()))
+        ) {
+          try {
+            const articleSnapshot = await getPublicArticleSnapshotBySlug(articleRouteMatch[1], {
+              env: process.env,
+            });
+            if (articleSnapshot) {
+              snap = snap
+                ? {
+                    ...snap,
+                    posts: [
+                      ...snap.posts.filter((post) => post.slug !== articleRouteMatch[1].toLowerCase()),
+                      ...articleSnapshot.posts,
+                    ],
+                  }
+                : articleSnapshot;
+            } else if (!snap) {
+              snap = getEmptyFallbackSeoSnapshot();
+            }
+          } catch (error) {
+            console.error('[TrendKhabar SSR] Slug-specific article lookup failed.', error);
+            snap = null;
+          }
+        }
         if (cleanPath.toLowerCase() === '/author/admin') {
           const targetAuthorSlug = authorToSlug(snap?.settings.defaultAuthorName || '');
           const qsIndex = req.originalUrl.indexOf('?');

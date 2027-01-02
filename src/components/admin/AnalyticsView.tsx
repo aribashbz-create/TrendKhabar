@@ -19,6 +19,10 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { validateArticleForPublishing } from '../../lib/articleSeoValidation.ts';
+import {
+  checkCanonicalArticleAvailability,
+  type ArticleAvailabilityResult,
+} from '../../lib/articleAvailability.ts';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase.ts';
 import { PRODUCTION_CANONICAL_ORIGIN } from '../../lib/seo.ts';
 import type {
@@ -71,11 +75,10 @@ function formatDateTime(ms?: number | null): string {
 }
 
 function resolveArticleDisplayStatus(
-  article: Article,
+  _article: Article,
   inspection: ArticleInspectionItem | undefined,
-  inMainSitemap: boolean,
 ): ArticleSeoStatusLabel {
-  if (inspection?.displayStatus) {
+  if (inspection?.displayStatus && inspection.displayStatus !== 'Sitemap Included') {
     return inspection.displayStatus;
   }
   if (inspection) {
@@ -91,8 +94,17 @@ function resolveArticleDisplayStatus(
     }
     return 'Not Yet Verified';
   }
-  if (inMainSitemap) return 'Sitemap Included';
-  return 'Unknown';
+  return 'Not Yet Verified';
+}
+
+function availabilityBadgeStyle(result?: ArticleAvailabilityResult): string {
+  if (result?.state === 'available') {
+    return 'bg-[#ECFDF5] text-[#15803D] border-[#A7F3D0]';
+  }
+  if (result?.state === 'critical') {
+    return 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]';
+  }
+  return 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]';
 }
 
 function statusBadgeStyle(label: ArticleSeoStatusLabel): string {
@@ -127,6 +139,11 @@ export function AnalyticsView({
   const [seoSearch, setSeoSearch] = useState('');
   const [selectedSlug, setSelectedSlug] = useState<string>('');
   const [nowMs] = useState(() => Date.now());
+  const [availabilityBySlug, setAvailabilityBySlug] = useState<
+    Record<string, ArticleAvailabilityResult>
+  >({});
+  const [availabilityBusy, setAvailabilityBusy] = useState(false);
+  const [availabilityProgress, setAvailabilityProgress] = useState<{ completed: number; total: number } | null>(null);
 
   useEffect(() => {
     const postsRef = collection(db, 'posts');
@@ -250,7 +267,7 @@ export function AnalyticsView({
       const inNewsWindow = pubMs > 0 && nowMs - pubMs <= NEWS_SITEMAP_WINDOW_MS && pubMs <= nowMs;
       const inMainSitemap = inspection?.inMainSitemap ?? true;
       const inNewsSitemap = inspection?.inNewsSitemap ?? inNewsWindow;
-      const displayStatus = resolveArticleDisplayStatus(art, inspection, inMainSitemap);
+      const displayStatus = resolveArticleDisplayStatus(art, inspection);
       const isVerifiedIndexed =
         inspection?.status === 'indexed' || displayStatus === 'Indexed';
       const searchPerf = searchPageBySlug.get(slug);
@@ -262,11 +279,44 @@ export function AnalyticsView({
         inMainSitemap,
         inNewsSitemap,
         displayStatus,
+        availability: availabilityBySlug[slug],
         isVerifiedIndexed,
         searchPerf,
       };
     });
-  }, [publishedArticles, inspectionBySlug, searchPageBySlug, nowMs]);
+  }, [publishedArticles, inspectionBySlug, searchPageBySlug, nowMs, availabilityBySlug]);
+
+  const checkPublishedArticleAvailability = async () => {
+    if (availabilityBusy || articleSeoStatuses.length === 0) return;
+    setAvailabilityBusy(true);
+    setAvailabilityProgress({ completed: 0, total: articleSeoStatuses.length });
+    let nextIndex = 0;
+    let completed = 0;
+    const workers = Array.from(
+      { length: Math.min(4, articleSeoStatuses.length) },
+      async () => {
+        while (nextIndex < articleSeoStatuses.length) {
+          const item = articleSeoStatuses[nextIndex++];
+          const result = await checkCanonicalArticleAvailability(
+            item.canonicalUrl,
+            item.article.title,
+          );
+          setAvailabilityBySlug((current) => ({
+            ...current,
+            [item.article.slug.toLowerCase()]: result,
+          }));
+          completed += 1;
+          setAvailabilityProgress({ completed, total: articleSeoStatuses.length });
+        }
+      },
+    );
+    try {
+      await Promise.all(workers);
+    } finally {
+      setAvailabilityBusy(false);
+      setAvailabilityProgress(null);
+    }
+  };
 
   const sitemapIncludedCount =
     seoReport?.workflow?.sitemapHealth?.mainSitemapUrlCount ??
@@ -747,16 +797,28 @@ export function AnalyticsView({
               <span>Individual Article SEO &amp; Indexing Status</span>
             </h3>
             <p className="text-xs text-[#6E6E73] mt-0.5">
-              Select any published article to inspect canonical URL, sitemap membership, schema readiness, and Google Search Console verdict.
+              Sitemap membership, live canonical availability, and Google Search Console verification are separate checks.
             </p>
           </div>
-          <input
-            type="search"
-            value={seoSearch}
-            onChange={(e) => setSeoSearch(e.target.value)}
-            placeholder="Filter articles by headline, slug, or status..."
-            className="min-h-[36px] rounded-xl border border-[#D2D2D7] bg-white px-3 py-1.5 text-sm text-[#1D1D1F] w-full sm:w-72 focus:outline-none focus:border-[#0071E3]"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void checkPublishedArticleAvailability()}
+              disabled={availabilityBusy || articleSeoStatuses.length === 0}
+              className="min-h-[36px] rounded-xl border border-[#0071E3] bg-white px-3 py-1.5 text-sm font-medium text-[#0071E3] disabled:opacity-50"
+            >
+              {availabilityBusy && availabilityProgress
+                ? `Checking ${availabilityProgress.completed}/${availabilityProgress.total}...`
+                : 'Check Live Availability'}
+            </button>
+            <input
+              type="search"
+              value={seoSearch}
+              onChange={(e) => setSeoSearch(e.target.value)}
+              placeholder="Filter articles by headline, slug, or status..."
+              className="min-h-[36px] rounded-xl border border-[#D2D2D7] bg-white px-3 py-1.5 text-sm text-[#1D1D1F] w-full sm:w-72 focus:outline-none focus:border-[#0071E3]"
+            />
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12">
@@ -766,13 +828,14 @@ export function AnalyticsView({
                 <tr>
                   <th className="py-2.5 px-4">Article</th>
                   <th className="py-2.5 px-3">Sitemaps</th>
-                  <th className="py-2.5 px-4 text-right">Google Status</th>
+                  <th className="py-2.5 px-3">Availability</th>
+                  <th className="py-2.5 px-4 text-right">Search Console</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E5EA] text-sm">
                 {filteredSeoArticles.length === 0 ? (
                   <tr>
-                    <td colSpan={3} className="py-8 px-4 text-center text-[#86868B]">
+                    <td colSpan={4} className="py-8 px-4 text-center text-[#86868B]">
                       No matching published articles found.
                     </td>
                   </tr>
@@ -798,6 +861,19 @@ export function AnalyticsView({
                         <td className="py-3 px-3 text-xs whitespace-nowrap font-tabular text-[#424245]">
                           {item.inMainSitemap ? 'Main' : '—'}
                           {item.inNewsSitemap ? ' + 48h News' : ''}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${availabilityBadgeStyle(
+                              item.availability,
+                            )}`}
+                          >
+                            {item.availability?.state === 'available'
+                              ? `HTTP ${item.availability.httpStatus}`
+                              : item.availability?.state === 'critical'
+                                ? 'Critical'
+                                : 'Not checked'}
+                          </span>
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           <span
@@ -863,6 +939,27 @@ export function AnalyticsView({
                       {selectedArticleStatus.inNewsSitemap ? 'Active (< 48h)' : 'Expired (> 48h)'}
                     </div>
                   </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-white border border-[#E5E5EA] text-xs space-y-1">
+                  <div className="font-semibold text-[#1D1D1F]">Live Canonical Availability</div>
+                  <div
+                    className={
+                      selectedArticleStatus.availability?.state === 'critical'
+                        ? 'text-[#DC2626]'
+                        : selectedArticleStatus.availability?.state === 'available'
+                          ? 'text-[#15803D]'
+                          : 'text-[#6E6E73]'
+                    }
+                  >
+                    {selectedArticleStatus.availability?.message ||
+                      'Not checked. Sitemap membership does not verify the canonical URL response.'}
+                  </div>
+                  {selectedArticleStatus.availability && (
+                    <div className="text-[#6E6E73]">
+                      Checked {formatDateTime(selectedArticleStatus.availability.checkedAtMs)}
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-3 rounded-xl bg-white border border-[#E5E5EA] text-xs space-y-1.5">

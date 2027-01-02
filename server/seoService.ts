@@ -8,7 +8,9 @@ import {
   type RuntimeEnvMap,
 } from './googleAnalyticsGsc.ts';
 import {
+  getCutoverPostBySlug,
   listCutoverPosts,
+  resolveSupabaseRuntimeConfig,
   type SupabaseEnvMap,
 } from './supabaseAdapter.ts';
 import { renderPublicAppHtml } from '../src/entry-server.tsx';
@@ -1039,6 +1041,115 @@ async function fetchPublishedPostPages(
   return rows;
 }
 
+async function fetchFirestorePublishedPostBySlug(slug: string): Promise<FirestorePost | null> {
+  const { projectId, apiKey, firestoreDatabaseId } = getFirebaseConfig();
+  const cleanSlug = slug.trim().toLowerCase();
+  if (!cleanSlug || !VALID_POST_SLUG_RE.test(cleanSlug) || isSlugDeleted(cleanSlug)) {
+    return null;
+  }
+
+  const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents`;
+  const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
+  const response = await fetchWithTimeout(
+    `${base}/posts/${encodeURIComponent(cleanSlug)}${keyParam}`,
+    { headers: { Referer: PUBLIC_SITE_REFERER } },
+  );
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    const responseBody = await response.text().catch(() => '');
+    const summary = summarizeFirestoreErrorBody(responseBody);
+    if (response.status === 429) {
+      throw new FirestoreQuotaError(
+        `Firestore article lookup failed (429)${summary ? `: ${summary}` : ''}.`,
+        parseRetryAfterMs(response.headers.get('Retry-After')),
+      );
+    }
+    throw new Error(
+      `Firestore article lookup failed (${response.status})${summary ? `: ${summary}` : ''}.`,
+    );
+  }
+
+  const document = (await response.json()) as {
+    name?: string;
+    createTime?: string;
+    updateTime?: string;
+    fields?: Record<string, FirestoreFieldVal>;
+  };
+  const fields = document.fields;
+  if (!fields) return null;
+  const documentId = document.name?.split('/').pop()?.trim() || '';
+  const documentSlug = readStr(fields, 'slug').trim();
+  const status = readStr(fields, 'status').trim().toLowerCase();
+  const hasRemovalMarker =
+    ['deleted', 'isDeleted', 'removed', 'isRemoved'].some((key) => readBool(fields, key, false)) ||
+    ['deletedAt', 'deleted_at', 'removedAt', 'removed_at'].some((key) => {
+      const marker = fields[key];
+      return Boolean(
+        marker &&
+          (marker.booleanValue === true ||
+            Boolean(marker.stringValue?.trim()) ||
+            Boolean(marker.timestampValue?.trim()) ||
+            Number(marker.integerValue || 0) > 0 ||
+            Number(marker.doubleValue || 0) > 0),
+      );
+    });
+  if (
+    documentId !== cleanSlug ||
+    documentSlug !== cleanSlug ||
+    status !== 'published' ||
+    hasRemovalMarker ||
+    isSlugDeleted(cleanSlug)
+  ) {
+    return null;
+  }
+
+  const createdAtIso = readIso(fields, 'createdAt', document.createTime || new Date().toISOString());
+  const updatedAtIso = readIso(fields, 'updatedAt', document.updateTime || createdAtIso);
+  const publishedAtMs = Math.max(
+    0,
+    Math.floor(readTimestampMs(fields, 'publishedAtMs') || readTimestampMs(fields, 'publishedAt') || 0),
+  );
+  const publishedAtIso = publishedAtMs > 0 ? new Date(publishedAtMs).toISOString() : createdAtIso;
+  const content = readStr(fields, 'content', '');
+  const readingTime = Math.floor(readNum(fields, 'readingTimeMinutes', 0));
+
+  return {
+    id: cleanSlug,
+    title: normalizeSingleSpaces(readStr(fields, 'title', '')),
+    slug: cleanSlug,
+    excerpt: normalizeSingleSpaces(readStr(fields, 'excerpt', '')),
+    content,
+    featuredImage: readStr(fields, 'featuredImage', '').trim(),
+    featuredImageAlt: normalizeSingleSpaces(readStr(fields, 'featuredImageAlt', '')),
+    categorySlug: normalizeCategorySlug(
+      readStr(fields, 'categorySlug', ''),
+      readStr(fields, 'categoryName', ''),
+    ),
+    categoryName: normalizeSingleSpaces(readStr(fields, 'categoryName', '')),
+    tagSlugs: readStrArray(fields, 'tagSlugs'),
+    tagNames: readStrArray(fields, 'tagNames'),
+    authorName: normalizeSingleSpaces(readStr(fields, 'authorName', '')),
+    authorBio: normalizeSingleSpaces(readStr(fields, 'authorBio', '')),
+    authorPhoto: normalizeSingleSpaces(readStr(fields, 'authorPhoto', '')),
+    seoTitle: normalizeSingleSpaces(readStr(fields, 'seoTitle', '')),
+    seoDescription: normalizeSingleSpaces(readStr(fields, 'seoDescription', '')),
+    publishedAtMs,
+    createdAtIso,
+    updatedAtIso,
+    publishedAtIso,
+    isBreaking: readBool(fields, 'isBreaking', false),
+    isTrending: readBool(fields, 'isTrending', false),
+    isFeatured: readBool(fields, 'isFeatured', false),
+    editorsChoice: readBool(fields, 'editorsChoice', false),
+    viewsCount: Math.max(0, Math.floor(readNum(fields, 'viewsCount', 0))),
+    readingTimeMinutes:
+      readingTime > 0 ? readingTime : estimateReadingTimeMinutes(content),
+    trendingStartedAtMs: Math.max(0, Math.floor(readNum(fields, 'trendingStartedAtMs', 0))),
+    trendingExpiresAtMs: Math.max(0, Math.floor(readNum(fields, 'trendingExpiresAtMs', 0))),
+    status: 'published',
+  };
+}
+
 let cachedSiteSettingsOnly: { value: FirestoreSiteSettings; fetchedAtMs: number } | null = null;
 let inFlightSiteSettingsOnly: Promise<FirestoreSiteSettings | null> | null = null;
 
@@ -1237,6 +1348,80 @@ export function mapSupabaseRowToFirestorePost(
   };
 }
 
+export async function getPublicArticleSnapshotBySlug(
+  slug: string,
+  options?: { env?: SupabaseEnvMap },
+): Promise<PublicCatalogSnapshot | null> {
+  const cleanSlug = slug.trim().toLowerCase();
+  if (!cleanSlug || !VALID_POST_SLUG_RE.test(cleanSlug) || isSlugDeleted(cleanSlug)) {
+    return null;
+  }
+
+  const supabaseResult = await getCutoverPostBySlug(cleanSlug, { env: options?.env });
+  const post = supabaseResult.configured
+    ? supabaseResult.row &&
+      !(
+        supabaseResult.row.deleted === true ||
+        supabaseResult.row.is_deleted === true ||
+        supabaseResult.row.isDeleted === true ||
+        Boolean(supabaseResult.row.deleted_at) ||
+        Boolean(supabaseResult.row.removed_at) ||
+        Boolean(supabaseResult.row.deletedAt) ||
+        Boolean(supabaseResult.row.removedAt)
+      )
+      ? mapSupabaseRowToFirestorePost(supabaseResult.row)
+      : null
+    : await fetchFirestorePublishedPostBySlug(cleanSlug);
+  if (
+    !post ||
+    post.slug !== cleanSlug ||
+    post.status !== 'published' ||
+    isSlugDeleted(cleanSlug)
+  ) {
+    return null;
+  }
+
+  const snapshot = getEmptyFallbackSeoSnapshot();
+  const settings = await getPublicSiteSettingsCached();
+  if (settings) snapshot.settings = settings;
+  let relatedPosts: FirestorePost[] = [];
+  if (supabaseResult.configured) {
+    try {
+      const relatedResult = await listCutoverPosts({
+        env: options?.env,
+        status: 'published',
+        limit: 25,
+      });
+      relatedPosts = relatedResult.rows
+        .map((row) => mapSupabaseRowToFirestorePost(row))
+        .filter(
+          (candidate): candidate is FirestorePost =>
+            candidate !== null &&
+            candidate.slug !== cleanSlug &&
+            candidate.categorySlug === post.categorySlug &&
+            candidate.status === 'published' &&
+            !isSlugDeleted(candidate.slug),
+        );
+    } catch (error) {
+      console.warn('[TrendKhabar SEO] Related posts omitted from degraded article snapshot.', error);
+    }
+  }
+  const categorySlug = normalizeCategorySlug(post.categorySlug, post.categoryName);
+  if (categorySlug && !snapshot.categories.some((category) => category.slug === categorySlug)) {
+    snapshot.categories.push({
+      id: categorySlug,
+      name: toTitleCase(post.categoryName || categorySlug),
+      slug: categorySlug,
+      description: '',
+      displayOrder: snapshot.categories.length,
+    });
+  }
+  snapshot.posts = [post, ...relatedPosts];
+  snapshot.degraded = true;
+  snapshot.fetchedAtMs = Date.now();
+  return snapshot;
+}
+
 export function mergeLegacyAndSupabasePosts(
   legacyPosts: FirestorePost[],
   supabaseRows: Record<string, unknown>[],
@@ -1323,6 +1508,7 @@ async function loadPublicSeoSnapshotFromFirestore(
   supabaseEnv?: SupabaseEnvMap,
 ): Promise<PublicCatalogSnapshot> {
   const { projectId, apiKey, firestoreDatabaseId } = getFirebaseConfig();
+  const supabaseConfig = await resolveSupabaseRuntimeConfig(supabaseEnv);
   const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${firestoreDatabaseId}/documents`;
   const keyParam = apiKey ? `?key=${encodeURIComponent(apiKey)}` : '';
 
@@ -1376,13 +1562,23 @@ async function loadPublicSeoSnapshotFromFirestore(
         },
       }),
     }),
-    fetchPublishedPostPages(base, keyParam, projectId, firestoreDatabaseId),
-    listCutoverPosts({ env: supabaseEnv, status: 'all', limit: 1000 }),
+    supabaseConfig.configured
+      ? Promise.resolve([])
+      : fetchPublishedPostPages(base, keyParam, projectId, firestoreDatabaseId),
+    listCutoverPosts({ env: supabaseEnv, status: 'published', limit: 1000 }),
   ]);
 
   const supabaseAvailable =
     supabasePostsRes.status === 'fulfilled' && supabasePostsRes.value.configured;
   const supabaseRows = supabaseAvailable ? supabasePostsRes.value.rows : [];
+  if (supabaseConfig.configured && !supabaseAvailable) {
+    const reason =
+      supabasePostsRes.status === 'rejected'
+        ? supabasePostsRes.reason
+        : new Error('Supabase is configured but its public article query was unavailable.');
+    console.error('[TrendKhabar SEO] Supabase public-post query failed.', reason);
+    throw reason;
+  }
 
   if (postRowsResult.status === 'rejected' && !supabaseAvailable) {
     const reason = postRowsResult.reason;

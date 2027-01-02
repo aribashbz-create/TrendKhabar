@@ -9,6 +9,7 @@ import {
   decodeFirestoreDocument,
   decodeFirestoreValue,
   sanitizeMigrationError,
+  type PlainFirestoreDoc,
 } from './firestore-supabase-mapping.ts';
 import {
   runFirestoreToSupabaseMigration,
@@ -200,6 +201,18 @@ function buildSampleExport(): LocalExportData {
   };
 }
 
+function buildSafeSampleExport(): LocalExportData {
+  const sample = buildSampleExport();
+  for (const post of sample.posts || []) {
+    const data = post.data as Record<string, unknown>;
+    delete data.extraLegacyField;
+    if (data.viewsCount === null || data.viewsCount === undefined) {
+      data.viewsCount = 0;
+    }
+  }
+  return sample;
+}
+
 async function main() {
   await runTest('All 18 Firestore collections map to exact Supabase tables and primary/conflict keys', () => {
     assert.equal(FIRESTORE_COLLECTIONS.length, 18);
@@ -354,7 +367,7 @@ async function main() {
     assert.equal(report.totals.importedCount, 0);
     assert.equal(report.totals.incompatibleCount, 0);
     assert.equal(report.totals.failedCount, 0);
-    assert.equal(report.allReconciled, true);
+    assert.equal(report.allReconciled, false, 'unmapped fields must block migration reconciliation');
 
     const postsRep = report.collections.find((c) => c.collection === 'posts')!;
     assert.deepEqual(postsRep.unmappedFieldNames, ['extraLegacyField']);
@@ -391,9 +404,89 @@ async function main() {
     );
   });
 
+  await runTest('Execute preflight blocks all writes when source fields need review', async () => {
+    let fetchCalled = false;
+    await assert.rejects(
+      () =>
+        runFirestoreToSupabaseMigration(
+          {
+            source: 'file',
+            dryRun: false,
+            execute: true,
+            schemaVerified: true,
+            resume: false,
+            batchSize: 10,
+            pageSize: 50,
+            maxRetries: 0,
+            retryBaseDelayMs: 1,
+            statePath: '',
+            reportPath: '',
+            collections: ['posts'],
+            supabaseUrl: 'https://example.supabase.co',
+            supabaseServiceRoleKey: 'test-key',
+            fetchImpl: (async () => {
+              fetchCalled = true;
+              return new Response('', { status: 201 });
+            }) as typeof fetch,
+            logger: () => {},
+          },
+          buildSampleExport(),
+        ),
+      /preflight blocked/i,
+    );
+    assert.equal(fetchCalled, false, 'preflight must finish before any Supabase request');
+  });
+
+  await runTest('Execute preflight blocks writes when an existing Supabase article mismatches Firestore', async () => {
+    const source = buildSafeSampleExport();
+    const firstPost = source.posts?.[0] as PlainFirestoreDoc | undefined;
+    assert.ok(firstPost);
+    const expectedRow = COLLECTION_MAPPINGS.posts.transform(firstPost).row;
+    let writes = 0;
+    await assert.rejects(
+      () =>
+        runFirestoreToSupabaseMigration(
+          {
+            source: 'file',
+            dryRun: false,
+            execute: true,
+            schemaVerified: true,
+            resume: false,
+            batchSize: 10,
+            pageSize: 50,
+            maxRetries: 0,
+            retryBaseDelayMs: 1,
+            statePath: '',
+            reportPath: '',
+            collections: ['posts'],
+            supabaseUrl: 'https://example.supabase.co',
+            supabaseServiceRoleKey: 'test-key',
+            fetchImpl: (async (url: string, init?: RequestInit) => {
+              if (init?.method === 'POST') writes += 1;
+              if (url.includes('/rest/v1/posts?')) {
+                return new Response(
+                  JSON.stringify([{ ...expectedRow, title: 'Different existing title' }]),
+                  { status: 200, headers: { 'Content-Type': 'application/json' } },
+                );
+              }
+              return new Response(null, {
+                status: 200,
+                headers: { 'content-range': '0-0/1' },
+              });
+            }) as typeof fetch,
+            logger: () => {},
+          },
+          source,
+        ),
+      /existing post record\(s\) differ/i,
+    );
+    assert.equal(writes, 0, 'existing data mismatch must be detected before any upsert');
+  });
+
   await runTest('Execute mode retries 503, uses exact conflict keys (user_bookmarks: user_id,id), reconciles, and resumes', async () => {
     const tmpState = path.join(process.cwd(), `.tmp-mig-test-state-${Date.now()}.json`);
     let postAttempts = 0;
+    const supabasePosts = new Map<string, Record<string, unknown>>();
     const seenUrls: string[] = [];
     const seenPrefers: string[] = [];
     try {
@@ -406,7 +499,19 @@ async function main() {
           if (postAttempts === 1) {
             return new Response('temporary outage', { status: 503 });
           }
+          if (url.includes('/rest/v1/posts?')) {
+            const rows = JSON.parse(String(init.body || '[]')) as Record<string, unknown>[];
+            for (const row of rows) {
+              supabasePosts.set(String(row.id), row);
+            }
+          }
           return new Response('', { status: 201 });
+        }
+        if (init?.method === 'GET' && url.includes('/rest/v1/posts?')) {
+          return new Response(JSON.stringify(Array.from(supabasePosts.values())), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
         }
         if (init?.method === 'HEAD') {
           const isBookmarks = url.includes('/user_bookmarks?');
@@ -434,7 +539,7 @@ async function main() {
           fetchImpl: mockFetch,
           logger: () => {},
         },
-        buildSampleExport(),
+        buildSafeSampleExport(),
       );
       assert.equal(report1.allReconciled, true);
       assert.equal(report1.totals.importedCount, 4);
@@ -462,7 +567,7 @@ async function main() {
           fetchImpl: mockFetch,
           logger: () => {},
         },
-        buildSampleExport(),
+        buildSafeSampleExport(),
       );
       assert.equal(postAttempts, prevPosts);
       assert.equal(report2.totals.skippedResumedCount, 4);

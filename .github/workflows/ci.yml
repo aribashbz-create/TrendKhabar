@@ -36,8 +36,17 @@ jobs:
       - name: Firestore rules static security checks
         run: bun run test:rules
 
+      - name: Firestore to Supabase migration safety tests
+        run: bun run test:supabase-migration
+
+      - name: Supabase article integration tests
+        run: bun run test:supabase-integration
+
       - name: Google Analytics and Search Console integration tests
         run: bun run test:google-integrations
+
+      - name: Canonical article availability tests
+        run: bun run test:article-availability
 
       - name: Sitemap and SEO workflow regression tests
         run: bun run test:seo-workflow
@@ -53,3 +62,6 @@ jobs:
 
       - name: Vite production build
         run: bun run build
+
+      - name: Cloudflare Pages Functions build
+        run: bun x wrangler@3.114.17 pages functions build

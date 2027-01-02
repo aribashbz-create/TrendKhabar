@@ -19,6 +19,7 @@ import {
   resolveRouteHttpStatus,
   clearUploadedImageCacheForTesting,
   fetchUploadedImageDoc,
+  getPublicArticleSnapshotBySlug,
   getCachedSsrHtml,
   getPublicSeoSnapshot,
   getPublicSiteSettingsCached,
@@ -1032,6 +1033,204 @@ async function main() {
           { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '60' } },
         );
       await assert.rejects(() => getPublicSeoSnapshot(), (err: unknown) => err instanceof FirestoreQuotaError);
+    });
+
+    await runTest('Published article slug reads survive a failed catalog query without exposing nonpublished posts', async () => {
+      const edgeCache = makeInMemoryCache();
+      (globalThis as { caches?: unknown }).caches = { default: edgeCache };
+      const slug = 'recovered-supabase-story';
+      const supabaseRow = {
+        id: slug,
+        slug,
+        title: 'Recovered Supabase Story',
+        excerpt: 'A verified published article.',
+        content: '<p>Full article content is preserved.</p>',
+        status: 'published',
+        category_slug: 'world',
+        category_name: 'World',
+        author_name: 'Tariq Mahmood',
+        featured_image: 'https://images.example.test/story.webp',
+        published_at_ms: Date.now() - 60_000,
+        published_at: new Date(Date.now() - 60_000).toISOString(),
+      };
+      let fullCatalogCalls = 0;
+      let directArticleCalls = 0;
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        if (url.hostname === 'firestore.googleapis.com') {
+          if (url.pathname.endsWith('/documents/settings/site')) {
+            return new Response(JSON.stringify({ fields: {} }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response('[]', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.hostname === 'supabase.test') {
+          if (url.searchParams.get('slug') === `eq.${slug}`) {
+            directArticleCalls += 1;
+            return new Response(JSON.stringify([supabaseRow]), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (url.searchParams.get('limit') === '25') {
+            return new Response(JSON.stringify([supabaseRow]), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          fullCatalogCalls += 1;
+          return new Response('temporary database failure', { status: 503 });
+        }
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch;
+
+      const response = await onRequest(
+        makePagesCtx(`https://www.trendkhabar.com/api/public/posts/${slug}`, {
+          env: {
+            SUPABASE_URL: 'https://supabase.test',
+            SUPABASE_SERVICE_ROLE_KEY: 'test-only-secret',
+          },
+        }),
+      );
+      const payload = (await response.json()) as { article?: Article };
+      assert.equal(response.status, 200);
+      assert.equal(payload.article?.title, 'Recovered Supabase Story');
+      assert.equal(fullCatalogCalls, 1);
+      assert.equal(directArticleCalls, 1);
+    });
+
+    await runTest('Article SSR recovers from a failed collection snapshot with an exact published document read', async () => {
+      (globalThis as { caches?: unknown }).caches = undefined;
+      const slug = 'ssr-recovered-published-story';
+      const publishedDoc = makeFirestorePostDoc({
+        slug,
+        title: 'SSR Recovered Published Story',
+      }).document;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.hostname !== 'firestore.googleapis.com') {
+          return new Response('{}', { status: 200 });
+        }
+        if (url.pathname.endsWith('/documents/settings/site')) {
+          return new Response(JSON.stringify({ fields: {} }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.pathname.endsWith(':runQuery')) {
+          const body = init?.body ? JSON.parse(String(init.body)) : {};
+          if (body?.structuredQuery?.from?.[0]?.collectionId === 'posts') {
+            return new Response('collection query unavailable', { status: 503 });
+          }
+          return new Response('[]', { status: 200 });
+        }
+        if (url.pathname.endsWith(`/documents/posts/${slug}`)) {
+          return new Response(JSON.stringify(publishedDoc), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response('{}', { status: 404 });
+      }) as typeof fetch;
+
+      const response = await onRequest(makePagesCtx(`https://www.trendkhabar.com/post/${slug}`));
+      const html = await response.text();
+      assert.equal(response.status, 200);
+      assert.ok(html.includes('SSR Recovered Published Story'));
+      assert.ok(html.includes(`<link rel="canonical" href="https://www.trendkhabar.com/post/${slug}"`));
+      assert.ok(html.includes('application/ld+json'));
+    });
+
+    await runTest('Firestore slug fallback validates exact published documents and preserves transient failures', async () => {
+      const edgeCache = makeInMemoryCache();
+      (globalThis as { caches?: unknown }).caches = { default: edgeCache };
+      const slug = 'legacy-published-story';
+      const publishedDoc = makeFirestorePostDoc({ slug, title: 'Legacy Published Story' }).document;
+      let directStatus = 200;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.hostname !== 'firestore.googleapis.com') {
+          return new Response('{}', { status: 200 });
+        }
+        if (url.pathname.endsWith('/documents/settings/site')) {
+          return new Response(JSON.stringify({ fields: {} }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.pathname.endsWith(':runQuery')) {
+          const body = init?.body ? JSON.parse(String(init.body)) : {};
+          const collectionId = body?.structuredQuery?.from?.[0]?.collectionId;
+          if (collectionId === 'posts') {
+            return new Response('collection query unavailable', { status: 503 });
+          }
+          return new Response('[]', { status: 200 });
+        }
+        if (url.pathname.endsWith(`/documents/posts/${slug}`)) {
+          return new Response(JSON.stringify(publishedDoc), {
+            status: directStatus,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch;
+
+      const recovered = await getPublicArticleSnapshotBySlug(slug, { env: {} });
+      assert.equal(recovered?.posts[0]?.slug, slug);
+      assert.equal(recovered?.posts[0]?.status, 'published');
+
+      resetSeoSnapshotStateForTesting();
+      directStatus = 429;
+      await assert.rejects(
+        () => getPublicArticleSnapshotBySlug(slug, { env: {} }),
+        (error: unknown) => error instanceof FirestoreQuotaError,
+      );
+      const rateLimitedResponse = await onRequest(
+        makePagesCtx(`https://www.trendkhabar.com/api/public/posts/${slug}`),
+      );
+      assert.equal(rateLimitedResponse.status, 503);
+      directStatus = 503;
+      await assert.rejects(() => getPublicArticleSnapshotBySlug(slug, { env: {} }));
+      const upstreamErrorResponse = await onRequest(
+        makePagesCtx(`https://www.trendkhabar.com/api/public/posts/${slug}`),
+      );
+      assert.notEqual(upstreamErrorResponse.status, 404);
+    });
+
+    await runTest('Slug fallback rejects drafts, scheduled, removed and unknown documents', async () => {
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        if (url.hostname !== 'firestore.googleapis.com') {
+          return new Response('{}', { status: 200 });
+        }
+        if (url.pathname.endsWith('/documents/settings/site')) {
+          return new Response(JSON.stringify({ fields: {} }), { status: 200 });
+        }
+        const slug = url.pathname.split('/').pop() || '';
+        if (slug === 'unknown-story') return new Response('{}', { status: 404 });
+        const status = slug === 'draft-story' ? 'draft' : slug === 'scheduled-story' ? 'scheduled' : 'published';
+        const docSlug = slug === 'slug-mismatch' ? 'different-story' : slug;
+        const doc = makeFirestorePostDoc({ slug: docSlug, title: docSlug, status }).document;
+        if (slug === 'removed-story') {
+          Object.assign(doc.fields, { isDeleted: { booleanValue: true } });
+        }
+        return new Response(JSON.stringify(doc), { status: 200 });
+      }) as typeof fetch;
+
+      assert.equal(await getPublicArticleSnapshotBySlug('draft-story', { env: {} }), null);
+      resetSeoSnapshotStateForTesting();
+      assert.equal(await getPublicArticleSnapshotBySlug('scheduled-story', { env: {} }), null);
+      resetSeoSnapshotStateForTesting();
+      assert.equal(await getPublicArticleSnapshotBySlug('removed-story', { env: {} }), null);
+      resetSeoSnapshotStateForTesting();
+      assert.equal(await getPublicArticleSnapshotBySlug('unknown-story', { env: {} }), null);
+      resetSeoSnapshotStateForTesting();
+      assert.equal(await getPublicArticleSnapshotBySlug('slug-mismatch', { env: {} }), null);
     });
 
     // 11. Degraded cachedSnapshot must not lock getPublicSiteSettingsCached onto stale settings

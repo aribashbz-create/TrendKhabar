@@ -16,6 +16,8 @@ import {
   createPendingCommentDoc,
   fetchUploadedImageDoc,
   getCachedSsrHtml,
+  getEmptyFallbackSeoSnapshot,
+  getPublicArticleSnapshotBySlug,
   getPublicSeoSnapshot,
   getPublicSiteSettingsCached,
   getSeoQuotaRetryAfterSeconds,
@@ -891,6 +893,12 @@ async function handleApi(context: PagesContext): Promise<Response> {
   if (publicPostSlugMatch && request.method === 'GET') {
     const slug = publicPostSlugMatch[1].toLowerCase();
     const edgeCache = getDefaultEdgeCache();
+    const goneMarker = edgeCache
+      ? await edgeCache
+          .match(`${url.origin}/__tk_internal_cache/gone/${encodeURIComponent(slug)}`)
+          .catch(() => undefined)
+      : undefined;
+    if (goneMarker) return json({ error: 'Article not found.' }, 410);
     const edgeGen = await getEdgeCacheGeneration(edgeCache, url.origin);
     const sharedSnapshotAdapter = createSharedSnapshotCacheAdapter(
       edgeCache,
@@ -899,12 +907,31 @@ async function handleApi(context: PagesContext): Promise<Response> {
       context.waitUntil?.bind(context),
     );
     try {
-      const snap = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv });
-      const articles = snapshotToArticles(snap, Date.now(), true);
-      const article = articles.find((a) => a.slug.toLowerCase() === slug);
+      let snap: Awaited<ReturnType<typeof getPublicSeoSnapshot>> | null = null;
+      try {
+        snap = await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv });
+      } catch {
+        // A slug lookup below can still serve an existing published article.
+      }
+      let resolvedSnapshot = snap;
+      let article = snap
+        ? snapshotToArticles(snap, Date.now(), true).find((a) => a.slug.toLowerCase() === slug)
+        : null;
+      if (!article || snap?.degraded) {
+        const articleSnapshot = await getPublicArticleSnapshotBySlug(slug, { env: supabaseEnv });
+        if (articleSnapshot) resolvedSnapshot = articleSnapshot;
+        article =
+          articleSnapshot &&
+          snapshotToArticles(articleSnapshot, Date.now(), true).find((a) => a.slug.toLowerCase() === slug);
+      }
       if (!article) return json({ error: 'Article not found.' }, 404);
+      const relatedArticles = resolvedSnapshot
+        ? snapshotToArticles(resolvedSnapshot, Date.now(), false)
+            .filter((candidate) => candidate.slug !== slug)
+            .slice(0, 25)
+        : [];
       return json(
-        { article },
+        { article, relatedArticles },
         200,
         { 'Cache-Control': 'public, max-age=30, s-maxage=60, stale-while-revalidate=120' },
       );
@@ -1599,9 +1626,35 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     );
   }
   const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
-  const snapshot = shouldSkipSeoSnapshot(pathname)
+  let snapshot = shouldSkipSeoSnapshot(pathname)
     ? null
     : await getPublicSeoSnapshot(sharedSnapshotAdapter, { env: supabaseEnv }).catch(() => null);
+  const articleRouteMatch = pathname.match(
+    /^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([a-z0-9-]+)$/i,
+  );
+  if (articleRouteMatch && (!snapshot || snapshot.degraded || !snapshot.posts.some((post) => post.slug === articleRouteMatch[1].toLowerCase()))) {
+    try {
+      const articleSnapshot = await getPublicArticleSnapshotBySlug(articleRouteMatch[1], {
+        env: supabaseEnv,
+      });
+      if (articleSnapshot) {
+        snapshot = snapshot
+          ? {
+              ...snapshot,
+              posts: [
+                ...snapshot.posts.filter((post) => post.slug !== articleRouteMatch[1].toLowerCase()),
+                ...articleSnapshot.posts,
+              ],
+            }
+          : articleSnapshot;
+      } else if (!snapshot) {
+        snapshot = getEmptyFallbackSeoSnapshot();
+      }
+    } catch (err) {
+      console.error('[TrendKhabar SSR] Slug-specific article lookup failed.', err);
+      snapshot = null;
+    }
+  }
   if (pathname.toLowerCase() === '/author/admin') {
     const targetAuthorSlug = authorToSlug(snapshot?.settings.defaultAuthorName || '');
     return Response.redirect(`${baseUrl}/author/${targetAuthorSlug}${url.search}`, 301);
@@ -1634,7 +1687,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
   try {
     let httpStatus = resolveRouteHttpStatus(pathname, snapshot);
-    if (httpStatus === 404 && edgeCache) {
+    if (edgeCache) {
       const slugMatch = pathname.match(/^\/(?:post|posts|news|article|articles|blog|story|stories|dispatch|dispatches)\/([^/]+)$/i);
       if (slugMatch) {
         const deletedCheck = await edgeCache
