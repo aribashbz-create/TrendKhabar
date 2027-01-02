@@ -19,8 +19,9 @@
  *
  * Usage:
  *   1. Single quota-safe read-only export from Firestore to local JSON:
- *      GOOGLE_SERVICE_ACCOUNT_JSON="$(cat sa.json)" \
+ *      GOOGLE_ACCESS_TOKEN="$(gcloud auth print-access-token)" \
  *        npx tsx scripts/migrate-firestore-to-supabase.ts --source=firestore --export-only --export-out=.firestore-export-reviewed.json
+ *      (Alternatively, use GOOGLE_SERVICE_ACCOUNT_JSON with a read-only service account.)
  *
  *   2. Dry-run from local JSON export (zero Firestore reads, zero Supabase writes):
  *      npx tsx scripts/migrate-firestore-to-supabase.ts --source-file=.firestore-export-reviewed.json --dry-run
@@ -71,6 +72,8 @@ export interface MigrationOptions {
   supabaseUrl?: string;
   supabaseServiceRoleKey?: string;
   serviceAccountJson?: string;
+  /** Existing short-lived OAuth access token from gcloud auth print-access-token. */
+  firestoreAccessToken?: string;
   firestoreProjectId?: string;
   firestoreDatabaseId?: string;
   fetchImpl?: typeof fetch;
@@ -474,10 +477,17 @@ export async function runFirestoreToSupabaseMigration(
         '[migration] NOTE: Reading live Firestore consumes daily read quota. Prefer running once with --export-only and then using --source-file=<export.json> for dry-runs and import.',
       );
     }
-    if (!options.serviceAccountJson) {
-      throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON is required when using --source=firestore.');
+    const providedAccessToken = options.firestoreAccessToken?.trim();
+    if (providedAccessToken) {
+      // Reuse the authenticated Cloud Shell user session; no service-account key is needed.
+      firestoreToken = providedAccessToken;
+    } else if (options.serviceAccountJson) {
+      firestoreToken = await mintReadonlyFirestoreToken(options.serviceAccountJson, fetchImpl);
+    } else {
+      throw new Error(
+        'Provide GOOGLE_ACCESS_TOKEN from an authenticated gcloud session or GOOGLE_SERVICE_ACCOUNT_JSON for a read-only service account.',
+      );
     }
-    firestoreToken = await mintReadonlyFirestoreToken(options.serviceAccountJson, fetchImpl);
   }
 
   const projectId = options.firestoreProjectId || firebaseConfig.projectId;
@@ -754,6 +764,7 @@ function parseCliArgs(argv: string[]): MigrationOptions {
     supabaseUrl: process.env['SUPABASE_URL'],
     supabaseServiceRoleKey: process.env['SUPABASE_SERVICE_ROLE_KEY'],
     serviceAccountJson: process.env['GOOGLE_SERVICE_ACCOUNT_JSON'],
+    firestoreAccessToken: process.env['GOOGLE_ACCESS_TOKEN'],
     firestoreProjectId: process.env['FIREBASE_PROJECT_ID'] || firebaseConfig.projectId,
     firestoreDatabaseId: process.env['FIRESTORE_DATABASE_ID'] || firebaseConfig.firestoreDatabaseId,
   };

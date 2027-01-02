@@ -321,6 +321,68 @@ async function main() {
     assert.ok(!cleaned.includes('aGVsbG8='));
   });
 
+  await runTest('Firestore export-only accepts a gcloud OAuth access token without a service-account key', async () => {
+    const outputPath = path.join(process.cwd(), `.tmp-firestore-export-${Date.now()}.json`);
+    let authHeader = '';
+    try {
+      const mockFetch = (async (_url: string, init?: RequestInit) => {
+        const headers = (init?.headers || {}) as Record<string, string>;
+        authHeader = headers.Authorization || '';
+        return new Response(JSON.stringify([
+          {
+            document: {
+              name: 'projects/focused-theorem-b6t0w/databases/ai-studio-themeridiandispa-39acd049-b5b5-415e-a0da-84b0ea9e4b33/documents/posts/cloud-shell-export-test',
+              fields: {
+                title: { stringValue: 'Cloud Shell Export Test' },
+                slug: { stringValue: 'cloud-shell-export-test' },
+                content: { stringValue: '<p>Test story</p>' },
+                status: { stringValue: 'published' },
+              },
+              createTime: '2026-12-28T08:00:00.000Z',
+              updateTime: '2026-12-28T08:01:00.000Z',
+            },
+          },
+        ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }) as typeof fetch;
+
+      const report = await runFirestoreToSupabaseMigration({
+        source: 'firestore',
+        firestoreAccessToken: 'gcloud-user-access-token',
+        firestoreProjectId: 'focused-theorem-b6t0w',
+        firestoreDatabaseId: 'ai-studio-themeridiandispa-39acd049-b5b5-415e-a0da-84b0ea9e4b33',
+        exportOnly: true,
+        exportOutPath: outputPath,
+        dryRun: true,
+        execute: false,
+        schemaVerified: false,
+        resume: false,
+        batchSize: 50,
+        pageSize: 200,
+        maxRetries: 0,
+        retryBaseDelayMs: 1,
+        statePath: '',
+        reportPath: '',
+        collections: ['posts'],
+        fetchImpl: mockFetch,
+        logger: () => {},
+      });
+
+      assert.equal(authHeader, 'Bearer gcloud-user-access-token');
+      assert.equal(report.mode, 'export-only');
+      assert.equal(report.totals.sourceCount, 1);
+      assert.equal(report.totals.importedCount, 0);
+      const exported = JSON.parse(fs.readFileSync(outputPath, 'utf8')) as LocalExportData;
+      const exportedPost = exported.posts?.[0] as
+        | { id: string; data: Record<string, unknown>; createTime?: string }
+        | undefined;
+      assert.equal(exportedPost?.id, 'cloud-shell-export-test');
+      assert.equal(exportedPost?.data.title, 'Cloud Shell Export Test');
+      assert.equal(exportedPost?.createTime, '2026-12-28T08:00:00.000Z');
+    } finally {
+      if (fs.existsSync(outputPath)) fs.rmSync(outputPath);
+    }
+  });
+
   await runTest('Dry-run validates all 18 collections, detects unmapped fields & warnings, and performs zero Supabase writes', async () => {
     let fetchCalled = false;
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-mig-'));
